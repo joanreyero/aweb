@@ -27,8 +27,9 @@ agent has open. The person does not manage threads. You do.
   matter in 2 to 4 words, at most 28 characters, the thing first, a noun
   phrase. Never a question (the open question says that), never `Re:`,
   and never the first words of your message. aweb cannot change it after
-  the first mail, so make the first one right. The body is the matter in one line, and the person's words, quoted. The
-  command prints the `conversation_id`: link the new thread in the old one,
+  the first mail, so make the first one right. The body is the matter in
+  one line, and the person's words, quoted. The command prints the
+  `conversation_id`: link the new thread in the old one,
   in one line, `[<title>](thread:<conversation_id>)`. A later mail of yours
   in a thread, with no mail of the person's to reply to:
   `aweb mail send --conversation-id <conversation_id> --body-file <f>`.
@@ -57,9 +58,10 @@ agent has open. The person does not manage threads. You do.
 - **A question is for a short decision,** one or two lines. A plan, or
   anything else that the person answers in words, is a message, never the
   body of a question: send it, and when it waits for the person's word, ask
-  one short question under it in the same command, for example with the
-  choices "Go ahead" and "Change it". The person taps, or writes what to
-  change.
+  one short question under it, for example with the choices "Go ahead" and
+  "Change it": in a thread that exists, in the same command as the plan; in
+  a new thread, in the next command, with the `conversation_id` that
+  `aweb mail send` printed. The person taps, or writes what to change.
 - **When you cannot do your task, ask the person** what to do, with the
   reason. Never stop in silence. "Failed" is the app's word for an agent that
   broke, never for a task that did not work.
