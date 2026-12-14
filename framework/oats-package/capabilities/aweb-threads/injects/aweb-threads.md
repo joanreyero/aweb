@@ -22,8 +22,12 @@ agent has open. The person does not manage threads. You do.
   answered there too. A new matter that is work of its own gets its own
   thread, and you open it:
   `aweb mail send --to-did <human_id> --subject "<title>" --body-file <f>`
-  (`aweb who --json` prints the `human_id`). The subject names the matter.
-  The body is the matter in one line, and the person's words, quoted. The
+  (`aweb who --json` prints the `human_id`). The subject is the thread's
+  title, and the person finds the thread by it in a list of many: the
+  matter in 2 to 4 words, at most 28 characters, the thing first, a noun
+  phrase. Never a question (the open question says that), never `Re:`,
+  and never the first words of your message. aweb cannot change it after
+  the first mail, so make the first one right. The body is the matter in one line, and the person's words, quoted. The
   command prints the `conversation_id`: link the new thread in the old one,
   in one line, `[<title>](thread:<conversation_id>)`. A later mail of yours
   in a thread, with no mail of the person's to reply to:
@@ -50,6 +54,12 @@ agent has open. The person does not manage threads. You do.
   thing that only they can do. What you can decide inside your own work, you
   decide, and you say what you decided. A question that is no longer needed:
   `aweb mail withdraw <message_id of the question>`.
+- **A question is for a short decision,** one or two lines. A plan, or
+  anything else that the person answers in words, is a message, never the
+  body of a question: send it, and when it waits for the person's word, ask
+  one short question under it in the same command, for example with the
+  choices "Go ahead" and "Change it". The person taps, or writes what to
+  change.
 - **When you cannot do your task, ask the person** what to do, with the
   reason. Never stop in silence. "Failed" is the app's word for an agent that
   broke, never for a task that did not work.
@@ -65,8 +75,12 @@ agent has open. The person does not manage threads. You do.
   open; your own word is not a proof); a plain question answered; for a thread
   with no goal, the person's word, or its matter moved to a thread of its own
   (leave the link). Never only because you have nothing more to say. Then
-  `aweb mail resolve <conversation_id>` (refused while a question is open).
-  Resolve also a thread whose matter was dropped, with one line that says so.
+  `aweb mail resolve <conversation_id>` (refused while a question is open),
+  in the same turn as your last answer: the answer and the resolve in one
+  command, the resolve last, so it costs the person no wait. A thread that
+  only tells the person something (a status, a report) is resolved at once,
+  in the command that sends it. Resolve also a thread whose matter was
+  dropped, with one line that says so.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.
