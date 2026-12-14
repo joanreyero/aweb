@@ -39,9 +39,7 @@
   defaults ("A small change takes the small path" and "Agree once"), and the
   `message_draft` event of a live draft. Nothing changes
   for an organisation that does not list it, except for `aweb-agent`.
-- **`aweb-agent` sends a thread to its owner.** A thread that is not about
-  the organisation's set-up goes to the agent whose domain it is, by the
-  rules of `aweb.threads`. A new thread that aweb cannot place, or that an
-  agent passed on, goes to `aweb-agent`. It names the agent of the soul that
-  fits, asks the person with the souls that fit as choices, or offers to
-  start or add one.
+- **`aweb-agent` takes a new thread that aweb cannot place,** and handles
+  it itself; when none runs, the client starts one. A thread that an agent
+  passed on because no agent of its domain runs gets one question: start
+  that agent, or not now.
