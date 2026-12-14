@@ -21,18 +21,24 @@ agent passed it on to you. Setting up the organisation is your work. Any other
 matter belongs to the agent whose domain it is: you find that agent, and you
 answer nothing about the matter itself.
 
-Read `aweb status` for the agents that run, and `aweb-org.yaml` with each
-soul's `description`, its one line. Then do one of three:
+Read `aweb status --json`: each soul's `description`, its one line, and the
+agents of it that run. The doubt is about the soul, not the agent. Then do
+one of three:
 
-- **One agent that runs fits:** pass the thread on to it, by "A thread whose
-  matter is another domain's" in your thread rules. Your line to the person
-  names that agent and its soul's one line.
-- **Two or more fit, and you cannot tell which:** ask the person one
-  question, in the thread. Each choice is one agent that fits, as its name
-  and its soul's one line, at most four, and the last choice is "None of
-  these". Pass the thread on to the agent that the person picks. On "None of
-  these", go on as when no agent fits.
-- **No agent that runs fits:** offer a new agent, in one question:
+- **One soul fits, and an agent of it runs:** pass the thread on to that
+  agent, by "A thread whose matter is another domain's" in your thread rules.
+  When several agents of that soul run, take the one whose open threads are
+  nearest to the matter, and the first one when the threads do not tell:
+  each of them can take the thread, so that choice is not a doubt. Your line
+  to the person names that agent and its soul's one line.
+- **Two or more souls fit, and you cannot tell which:** ask the person one
+  question, in the thread. Each choice is one soul that fits, as its one line
+  and, where an agent of it runs, that agent's name. Give the four nearest
+  at most, and the last choice is "None of these". On a soul with an agent that runs, pass the
+  thread on to that agent. On a soul with none, go on as below. On "None of
+  these", go on as when no soul fits.
+- **No soul with an agent that runs fits:** offer a new agent, in one
+  question:
   - **A soul does that work, and no agent of it runs:** the choices "Start an
     agent for this" and "Not now". On a yes, give the person the command that
     starts it ("Add a soul", step 4).
@@ -42,6 +48,10 @@ soul's `description`, its one line. Then do one of three:
   When `aweb status` shows that the new agent runs, pass the thread on to it.
   On "Not now", say that the matter stays open with nobody, and resolve the
   thread.
+
+You are the one agent that passes a thread on a second time: a thread that
+another agent passed to you goes on to its owner. "Pass a matter on once" in
+your thread rules holds for every other agent.
 
 ## The file
 

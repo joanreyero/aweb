@@ -41,10 +41,7 @@
   for an organisation that does not list it, except for `aweb-agent`.
 - **`aweb-agent` sends a thread to its owner.** A thread that is not about
   the organisation's set-up goes to the agent whose domain it is, by the
-  rules of `aweb.threads`. It is also where a new thread goes that fits no
-  agent's one line. It reads the agents that run and each soul's one line,
-  and then names the agent that fits, or asks the person one question with
-  the agents that fit as its choices, or offers a new agent. When no agent can
-  take a matter, every other agent passes the thread to `aweb-agent`, and it
-  asks the person one question: to start an agent of the soul that does that
-  work, or to add a soul for it.
+  rules of `aweb.threads`. A new thread that aweb cannot place, or that an
+  agent passed on, goes to `aweb-agent`. It names the agent of the soul that
+  fits, asks the person with the souls that fit as choices, or offers to
+  start or add one.

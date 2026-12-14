@@ -178,7 +178,7 @@ small model answers "not sure" for every soul that has two agents.
 | **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
 | **It decides alone** | `to`, with `into` null: the message goes to that agent, as a new thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
 | **It only proposes** | `into`: the client opens that thread with the message in its composer, not sent, and the person's own send sends it. `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
-| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent). It names the agent that fits, or asks the person one question with the agents that fit as its choices, or offers a new agent. | Nothing happens, and the 7 days decide. |
+| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent). It names the agent of the soul that fits, or asks the person one question with the souls that fit as its choices, or offers to start or add one. | Nothing happens, and the 7 days decide. |
 | **It never** | Answers the person, or does the work. Sends a message into a thread that exists. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
 
 **Why `into` is only a proposal.** A thread's title and its goal are text
