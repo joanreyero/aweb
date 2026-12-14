@@ -211,10 +211,12 @@ these answers it:
   need a key, and it is never required.
 - **Rules only, with no model.** A new thread with no agent picked goes to
   the organisation's aweb agent. It handles the thread itself: with no model,
-  aweb cannot decide on a soul. A thread is archived only by the two fixed rules above.
+  aweb cannot decide on a soul. A thread is archived only by the two fixed
+  rules above.
 
 So the step makes the two decisions faster and never carries them alone: with
-no model, every thread still finds its owner and still closes.
+no model, every thread still has an owner (the aweb agent, when aweb cannot
+place it) and still closes.
 
 A soul's one line is what the step routes by. Write it so that a stranger
 could send work by it: what the soul owns, in the words a person would use.
@@ -248,7 +250,9 @@ teams:
   When none runs, the client starts one, and the thread goes to it: an
   aweb agent that is stopped, not retired (`aweb start <name>`), and only
   when there is none, a new one (`aweb spawn aweb-agent --team <team>`). So
-  a stop and a later thread never make a second aweb agent.
+  a stop and a later thread never make a second aweb agent. It is the one
+  agent that a client starts without the person's yes, so that a thread that
+  aweb cannot place always has an owner.
 
 ## More than one person
 
