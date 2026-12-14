@@ -225,8 +225,10 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds: a person's signed read, as the
+app makes, holds it for moments. A home still held then stops the start with
+`seat_binding_unavailable`, admit `intended`.
 
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent

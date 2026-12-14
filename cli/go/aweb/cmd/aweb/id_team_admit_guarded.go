@@ -271,7 +271,8 @@ func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 // founderTeamAuthority opens. The founder lock is held from the key's
 // opening to its release, so the pin and key checks, the signature, the
 // kept record and its POST are all under it. A recovery holds the same lock
-// without the key.
+// without the key. Both wait for a home another run holds
+// (aloneInFounderHome).
 func founderAdmissionKeeper(home string) admissionKeeper {
 	return admissionKeeper{
 		root:       home,
@@ -309,7 +310,9 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
 		registered: func(record *admissionRecord) error { return markKeptRegistered(home, record) },
 		recovered: func(record *admissionRecord) error {
-			team, err := orgcreate.LockFounderTeam(home, record.TeamID)
+			team, err := aloneInFounderHome(context.Background(), func() (orgcreate.FounderTeam, error) {
+				return orgcreate.LockFounderTeam(home, record.TeamID)
+			})
 			if err != nil {
 				return founderAdmissionRefusal(home, err)
 			}
@@ -385,12 +388,13 @@ func checkSeatAdmissible(b seatBinding, seat seatBindingSeat, chain seatChain, m
 }
 
 // founderAdmissionRefusal is the guarded refusal of a founder home that
-// cannot answer: another run holding its lock is retried; anything else is
-// not this binding's admitter.
+// cannot answer: one that other runs still hold after the wait for them
+// (aloneInFounderHome) is retried; anything else is not this binding's
+// admitter.
 func founderAdmissionRefusal(home string, err error) error {
 	var refused *orgcreate.Error
 	if errors.As(err, &refused) && refused.Code == "founding_in_progress" {
-		return seatBindingUnavailable("founder home %s is held by another run; retry the same F once it ends", home)
+		return seatBindingUnavailable("founder home %s stayed held by other runs for the %s this command waits for them; retry the same F once they end", home, founderHomeWait)
 	}
 	return seatBindingMismatch("founder home %s cannot admit this seat: %v", home, err)
 }
