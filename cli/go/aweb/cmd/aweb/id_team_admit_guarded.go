@@ -215,8 +215,8 @@ type admissionKeeper struct {
 	// POST, while the issuer is open.
 	registered func(record *admissionRecord) error
 	// recovered marks the kept record registered in a recovery, which
-	// opens no key.
-	recovered func(record *admissionRecord) error
+	// opens no key. ctx is the run's: a wait for the home ends with it.
+	recovered func(ctx context.Context, record *admissionRecord) error
 }
 
 // homeAdmissionKeeper is the bound team-key home T: its records and its
@@ -262,7 +262,7 @@ func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 			return err
 		},
 		registered: mark,
-		recovered:  mark,
+		recovered:  func(_ context.Context, record *admissionRecord) error { return mark(record) },
 	}
 }
 
@@ -309,8 +309,8 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 		},
 		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
 		registered: func(record *admissionRecord) error { return markKeptRegistered(home, record) },
-		recovered: func(record *admissionRecord) error {
-			team, err := aloneInFounderHome(context.Background(), func() (orgcreate.FounderTeam, error) {
+		recovered: func(ctx context.Context, record *admissionRecord) error {
+			team, err := aloneInFounderHome(ctx, func() (orgcreate.FounderTeam, error) {
 				return orgcreate.LockFounderTeam(home, record.TeamID)
 			})
 			if err != nil {
@@ -532,7 +532,7 @@ func recoverAdmission(ctx context.Context, keeper admissionKeeper, effect seatBi
 		if record.State == admissionRegistered {
 			return admissionAnswer(effect, record, admissionStatusAlready, registrationCurrent), nil
 		}
-		if err := keeper.recovered(record); err != nil {
+		if err := keeper.recovered(ctx, record); err != nil {
 			return guardedAdmitOutput{}, err
 		}
 		return admissionAnswer(effect, record, admissionStatusRecovered, registrationCurrent), nil

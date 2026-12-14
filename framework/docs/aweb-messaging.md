@@ -469,6 +469,10 @@ home out.
   settled the same way. Only the founder home's own record of that attempt
   says how far it went, so retire runs the start's own request again
   (`aweb id team add-member --founder-home`), which answers from that record.
+  The founder home signs for what the request names, so retire first checks
+  that the request is the bytes that the receipt pins: one that changed, or
+  that cannot be read, runs nothing and keeps the home. The key holder's
+  request is checked the same way.
   The member that the answer names is then removed. Where the start had
   admitted nothing, this run admits the seat, and the same retire removes it.
   A certificate that the team's registry shows revoked, from an earlier

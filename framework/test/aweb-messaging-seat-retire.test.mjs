@@ -96,12 +96,14 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   const h = home(t), env = { OATS_SETTINGS: JSON.stringify({ team_key_holder: true }) };
   const team = { admission: "handoff", registry_url: "https://registry.example", api_base: "https://aweb.example" };
   const intent = join(h, "admit.json");
-  writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } }));
-  const asked = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const request = JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } });
+  writeFileSync(intent, request);
+  const pinned = createHash("sha256").update(request).digest("hex");
+  const asked = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: pinned } });
   const { binding } = asked;
   const answered = (fields = {}) => {
     const json = {
-      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: "0".repeat(64),
+      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: pinned,
       status: "already_admitted", registration: "current", ...fields,
       admission: { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: "did:key:z6MkSeat", certificate_id: CERTIFICATE },
     };
@@ -118,6 +120,14 @@ test("what the key holder was asked is asked again, once its time is past; a mem
     const kept = retire(h, asked, { env, answer: () => answered(not) });
     assert.deepEqual([kept.ran, kept.meta.reason], [[again], "seat_admission_unsettled"]);
   }
+  // A request that is not the bytes the receipt pins, or cannot be read, asks nothing.
+  const other = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const changed = retire(h, other, { env, answer: () => answered() });
+  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_admission_unsettled"]);
+  assert.match(changed.warning, /its admit request is not the one the receipt pins/);
+  const gone = retire(h, withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: join(h, "gone.json"), sha256: pinned } }), { env });
+  assert.deepEqual([gone.ran, gone.meta.reason], [[], "seat_admission_unsettled"]);
+  assert.match(gone.warning, /its admit request cannot be read/);
   const unknown = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada" } } }) });
   assert.equal(unknown.meta.reason, "seat_admission_unsettled");
   assert.match(unknown.warning, /waiting for Ada/);
@@ -133,12 +143,14 @@ test("a founder home's admission that did not end is asked again: the member it 
   const h = home(t);
   const team = { admission: "handoff", registry_url: "https://registry.example" };
   const intent = join(h, "admit.json");
-  writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } }));
-  const asked = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: "0".repeat(64) } });
+  const request = JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkSeat", name: "dev-1" } } });
+  writeFileSync(intent, request);
+  const pinned = createHash("sha256").update(request).digest("hex");
+  const asked = withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: pinned } });
   const { binding } = asked;
   const answered = (fields = {}, admission = {}) => {
     const json = {
-      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: "0".repeat(64),
+      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: pinned,
       status: "admitted", registration: "current", ...fields,
       admission: { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: "did:key:z6MkSeat", certificate_id: CERTIFICATE, ...admission },
     };
@@ -185,6 +197,14 @@ test("a founder home's admission that did not end is asked again: the member it 
   // The removal that fails keeps the home, and the next retire asks and removes again.
   const failing = retire(h, asked, { answer: (argv) => argv.includes("add-member") ? answered({ status: "already_admitted" }) : { status: 1, json: { error: { code: "x", message: "rate limit exceeded" } } } });
   assert.deepEqual([failing.ran, failing.meta.reason], [[again, remove], "seat_member"]);
+
+  // A request that is not the bytes the receipt pins asks nothing: the founder home would sign for
+  // whatever the file names now.
+  const other = join(h, "other.json");
+  writeFileSync(other, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkOther", name: "x" } } }));
+  const changed = retire(h, withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: other, sha256: pinned } }), admission(answered()));
+  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_admission_unsettled"]);
+  assert.match(changed.warning, /its admit request is not the one the receipt pins/);
 
   // A request that cannot be read asks nothing.
   const lost = retire(h, withStep(startedSeat(h, "import", team), "admit", { state: "intended", attempt_key: "k", intent: { path: join(h, "gone.json"), sha256: "0".repeat(64) } }));

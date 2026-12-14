@@ -38,8 +38,10 @@
 - A command that opens a team's key from a founder home waits for a home
   that another run holds (this fork): `aweb team invite`, and `aweb id team
   add-member`, `remove-member`, `register` and `set-server`, each with
-  `--founder-home`, and the guarded admission of a seat. It asks again every
-  20 milliseconds for up to 15 seconds. Before, one try refused
+  `--founder-home`; the guarded admission of a seat, also the key holder's;
+  and the service step of `aweb org create` and of `aweb id team create
+  --founder-home`. It asks again every 20 milliseconds for up to 15 seconds,
+  and never past the command's own time. Before, one try refused
   (`founding_in_progress`, or `seat_binding_unavailable` for a seat), so a
   person's signed read (`aweb mail threads --human`), which holds the home
   for moments, could fail the start of an agent. The refusal after the wait

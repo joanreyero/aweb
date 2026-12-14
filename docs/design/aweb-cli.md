@@ -2130,18 +2130,23 @@ controller at its pinned registry, once the domain's `_awid` record names
 both. The new team's key is kept in HOME's `team-keys/`, and `--founder-home`
 then acts for that team as it does for the admin team: invite, register,
 set-server and the hand-off admission. The founder lock is held throughout.
-A command that opens a team's key from the home (invite, add-member,
-remove-member, register, set-server and the hand-off admission) and finds the
-founder lock held by another run asks for it again, every 20 milliseconds for
+A command that opens a team's key from the home and finds the founder lock
+held by another run asks for it again: invite, add-member, remove-member,
+register, set-server and the hand-off admission, the service step of `aweb
+org create` and of `aweb id team create --founder-home`, and the key
+holder's admission (the wake service on the founder's computer, section
+2.8). It asks every 20 milliseconds for
 up to 15 seconds (`aloneInFounderHome`): a person's signed read (`aweb mail
 threads --human`, the opening of `aweb events stream --human`) holds the lock
 shared for moments, and one try refused every command that met one. Nothing
 is read or kept between two tries. A lock still held after the wait is the
 refusal it was before, `founding_in_progress`, or the guarded admission's
 `seat_binding_unavailable`. The wait is half of the 30 seconds for which a
-guarded admission's live read may decide. Every other use of the home keeps
-its one try: `aweb org prepare`, `aweb org create`, and `aweb id create` and
-`aweb id team create` with `--founder-home`.
+guarded admission's live read may decide, and it ends when the command's own
+time ends: in the key holder, with the request that it answers. Every other
+use of the home keeps its one try: `aweb org prepare`, the founding step of
+`aweb org create`, `aweb id create --founder-home`, and the creation step of
+`aweb id team create --founder-home`.
 The service the domain's admin team publishes then serves the team too, as
 `service_url` says, and the founder, if signed in here, is connected to it;
 with none, the team is left unserved. The same command again finishes it.

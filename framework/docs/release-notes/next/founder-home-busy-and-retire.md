@@ -11,5 +11,6 @@
   start that stopped with its admission `intended` left a home that every
   retire kept (`seat_admission_unsettled`). Retire now runs the same
   admission again, which answers from the founder home's record of that
-  attempt, and removes the member it names. An answer that does not settle
-  it keeps the home. See [Retire](../aweb-messaging.md#retire).
+  attempt, and removes the member it names. It runs only a request that is
+  the bytes the receipt pins. An answer that does not settle it keeps the
+  home. See [Retire](../aweb-messaging.md#retire).
