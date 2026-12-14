@@ -245,8 +245,10 @@ teams:
   `oats.framework/aweb-agent` (a repository's soul of the same name has
   another key). When exactly one agent of that row runs and takes threads,
   that is the organisation's aweb agent. When several run, it is the first.
-  When none runs, the client starts one (`aweb spawn aweb-agent --team
-  <team>`), and the thread goes to it.
+  When none runs, the client starts one, and the thread goes to it: an
+  aweb agent that is stopped, not retired (`aweb start <name>`), and only
+  when there is none, a new one (`aweb spawn aweb-agent --team <team>`). So
+  a stop and a later thread never make a second aweb agent.
 
 ## More than one person
 
