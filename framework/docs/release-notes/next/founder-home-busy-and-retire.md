@@ -7,3 +7,9 @@
   moments. Before, one try refused, and the start stopped with
   `seat_binding_unavailable`. See
   [A team whose key is held elsewhere](../aweb-messaging.md#a-team-whose-key-is-held-elsewhere).
+- **`aweb retire` settles a founder home's admission that did not end.** A
+  start that stopped with its admission `intended` left a home that every
+  retire kept (`seat_admission_unsettled`). Retire now runs the same
+  admission again, which answers from the founder home's record of that
+  attempt, and removes the member it names. An answer that does not settle
+  it keeps the home. See [Retire](../aweb-messaging.md#retire).

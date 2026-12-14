@@ -8,7 +8,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { runNative } from "./native.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
-import { KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
+import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
 
 const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
@@ -63,14 +63,34 @@ function undo(receipt, home, env, run) {
   }
   const s = JSON.parse(env.OATS_SETTINGS || "{}");
   let certificate = null;
+  // The start's own admit request, asked again of the admitter `how` selects: its answer, and how
+  // that answer reads as this attempt's (admittedSeat), or false when the command refused.
+  const askedAgain = (how, timeoutMs) => {
+    const { arguments: a } = JSON.parse(readFileSync(steps.admit.intent.path)).call;
+    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, ...how, "--json"], { timeoutMs });
+    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
+    return { answer, admitted: answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 }) };
+  };
   if (steps.admit.state === "intended" && s.team_key_holder) {
     // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
-    const { arguments: a } = JSON.parse(readFileSync(steps.admit.intent.path)).call;
-    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
-    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
-    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
+    const { answer, admitted } = askedAgain(["--key-holder"], KEY_HOLDER_TIMEOUT_MS);
     if (admitted && admitted.kept !== undefined) certificate = admitted.json.admission.certificate_id;
     if (!certificate && answer.json?.error?.code !== "key_holder_unanswered") return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
+  } else if (steps.admit.state === "intended" && s.team_founder_home) {
+    // The founder home's admission did not end, and only that home's own record of this attempt
+    // says how far it went. So the same request runs again (docs/design/aweb-cli.md, the guarded
+    // admission: the same F continues its attempt): it answers from that record, and where the
+    // start kept none it admits the seat now. Either way the membership it names is removed below.
+    const unsettled = (said) => incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${said}); the home is kept, and the next retire asks again`);
+    let again;
+    try { again = askedAgain(["--founder-home", s.team_founder_home], EFFECT_TIMEOUT_MS); } catch (e) { return unsettled(`its admit request cannot be read: ${e.message}`); }
+    const { answer, admitted } = again;
+    if (!admitted) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
+    const id = admitted.kept !== undefined && admitted.json.admission.certificate_id;
+    if (typeof id === "string" && id) certificate = id;
+    // This attempt's certificate, revoked at the team's registry: an earlier retire removed the
+    // member, and nothing is left to remove.
+    else if (!(admitted.refusal && answer.json.status === "not_current" && answer.json.registration === "revoked")) return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
   } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }
