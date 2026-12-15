@@ -40,6 +40,8 @@
   `message_draft` event of a live draft. Nothing changes
   for an organisation that does not list it, except for `aweb-agent`.
 - **`aweb-agent` takes a new thread that aweb cannot place,** or that an
-  agent passed on when no soul does its work, and handles it itself; when
-  none runs, the client starts one. A thread that an agent passed on because
+  agent passed on when no soul does its work. It finds out with the person
+  what they meant, and passes the thread to the agent that owns it; or what
+  is missing in the workspace, and offers to add it. It never asks the
+  person to pick an agent. When none runs, the client starts one. A thread that an agent passed on because
   no agent of its soul runs gets one question: start that agent, or not now.
