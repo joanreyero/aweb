@@ -70,7 +70,8 @@ func checkFrameworkArgs(verb string, args []string) error {
 	if verb != "session" {
 		return nil
 	}
-	if sub, _ := firstNonFlagArg(args); !frameworkSessionVerbs[sub] {
+	// The framework reads the subcommand right after the verb, so aweb does too.
+	if len(args) == 0 || !frameworkSessionVerbs[args[0]] {
 		return usage("aweb session takes input or inspect: aweb session input --home HOME --text-file FILE, aweb session inspect --home HOME")
 	}
 	return nil

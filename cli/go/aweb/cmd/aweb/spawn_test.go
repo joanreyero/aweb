@@ -171,6 +171,7 @@ func TestSessionHandsOverOnlyInputAndInspect(t *testing.T) {
 		{"session", "restart", "--home", "/agents/helper/instances/helper-1"},
 		{"session", "attach", "--home", "/agents/helper/instances/helper-1"},
 		{"session", "--home", "/agents/helper/instances/helper-1", "input"},
+		{"session", "--json", "input", "--home", "/agents/helper/instances/helper-1"},
 	} {
 		framework, record := recordingFramework(t)
 		useFramework(t, framework)
