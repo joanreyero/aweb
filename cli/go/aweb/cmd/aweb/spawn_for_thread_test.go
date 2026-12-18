@@ -70,7 +70,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/
 	if !strings.HasPrefix(task, "## Parent thread\n") {
 		t.Fatalf("task does not start with parent thread block:\n%s", task)
 	}
-	if !strings.Contains(task, `--subject "Fix login flow" --parent `+testParentConvID) {
+	if !strings.Contains(task, `--subject 'Fix login flow' --parent `+testParentConvID) {
 		t.Fatalf("task block does not carry exact title and --parent command:\n%s", task)
 	}
 	if !strings.Contains(task, "Do not open a thread with the person without `--parent "+testParentConvID+"`.") {
@@ -118,7 +118,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 	}
 	got := out.String()
 	if !strings.Contains(got, "## Parent thread") ||
-		!strings.Contains(got, `--subject "Login page" --parent `+testParentConvID) ||
+		!strings.Contains(got, `--subject 'Login page' --parent `+testParentConvID) ||
 		!strings.Contains(got, "would send to thread "+testParentConvID+": starting: weasley-auth | Login page") {
 		t.Fatalf("preview output = %q, want block with title and would-send line", got)
 	}
@@ -247,6 +247,22 @@ func TestSpawnForThreadRejectsInvalidUUIDMissingTitleUnknownFlagAndTruncatesTitl
 	rest := strings.TrimPrefix(line, "starting: weasley-1 | ")
 	if len(rest) != 60 {
 		t.Fatalf("title len = %d, want 60 (%q)", len(rest), line)
+	}
+}
+
+func TestSpawnForThreadShellQuotesSpecialTitle(t *testing.T) {
+	special := "Cost $(x) `y` Bob's"
+	block := forThreadTaskBlock(testParentConvID, special)
+	wantQuoted := `'Cost $(x) ` + "`y`" + ` Bob'\''s'`
+	if !strings.Contains(block, "--subject "+wantQuoted+" --parent "+testParentConvID) {
+		t.Fatalf("block did not POSIX-single-quote title:\n%s", block)
+	}
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", "printf '%s' "+posixShellQuote(special)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sh evaluation failed: %v (%s)", err, string(out))
+	}
+	if string(out) != special {
+		t.Fatalf("shell evaluated %q, want exact %q", string(out), special)
 	}
 }
 

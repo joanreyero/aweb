@@ -258,6 +258,12 @@ func normalizeStartingTitle(rawTitle string) string {
 	return title
 }
 
+// posixShellQuote wraps s in POSIX single quotes, escaping each embedded single
+// quote as '\'' so $, backticks, and backslashes are never expanded by a shell.
+func posixShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // forThreadTaskBlock builds the header block prepended to the spawned agent's
 // task when --for-thread <conversation_id> is given, carrying both the parent
 // conversation ID and the exact thread title used in the `starting: ` line.
@@ -266,9 +272,9 @@ func forThreadTaskBlock(conversationID, title string) string {
 		"## Parent thread\n"+
 			"You work for thread `%s`.\n"+
 			"When you open a thread with the person, use the title %q and make it a child of that thread:\n"+
-			"  aweb mail send --to <person> --subject %q --parent %s --body-file <file>\n"+
+			"  aweb mail send --to <person> --subject %s --parent %s --body-file <file>\n"+
 			"Do not open a thread with the person without `--parent %s`.",
-		conversationID, title, title, conversationID, conversationID,
+		conversationID, title, posixShellQuote(title), conversationID, conversationID,
 	)
 }
 
