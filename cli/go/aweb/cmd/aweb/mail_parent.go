@@ -10,6 +10,14 @@ import (
 
 const parentLinePrefix = "parent: "
 
+// personIDCache memoizes the resolved person ID for one messaging client so
+// commands that inspect multiple threads or re-read a thread call executeWho
+// at most once.
+type personIDCache struct {
+	done bool
+	id   string
+}
+
 // validateParentFlag checks the value of --parent: it must be "none" or a
 // lowercase UUID in the form the client prints a conversation ID.
 func validateParentFlag(raw string) (string, error) {
@@ -51,6 +59,39 @@ func parseParentLine(body string) (value string, valid bool, isParentLine bool) 
 	return "", false, true
 }
 
+// hasAnyParentLine reports whether any decrypted message in messages has a body
+// starting with the parent-line wire prefix. Callers use it to skip resolving
+// the person's identity when a thread or inbox holds no parent lines at all.
+func hasAnyParentLine(messages []awid.InboxMessage) bool {
+	for _, msg := range messages {
+		if msg.DecryptError != "" {
+			continue
+		}
+		if _, _, ok := parseParentLine(msg.Body); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveThreadPersonID returns personID when known, or else the addressee of
+// any verified ThreadAsk in messages (which is always the person). Returns ""
+// when the person cannot be established.
+func resolveThreadPersonID(messages []awid.InboxMessage, personID string) string {
+	if personID != "" {
+		return personID
+	}
+	for _, msg := range messages {
+		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
+			continue
+		}
+		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && act.ToStableID != "" {
+			return act.ToStableID
+		}
+	}
+	return ""
+}
+
 // isPersonSender reports whether msg was sent by personID.
 func isPersonSender(msg awid.InboxMessage, personID string) bool {
 	if personID == "" {
@@ -65,9 +106,28 @@ func isPersonSender(msg awid.InboxMessage, personID string) bool {
 	return false
 }
 
+// isMessageFrom reports whether msg was sent by id.
+func isMessageFrom(msg awid.InboxMessage, id threadIdentity) bool {
+	if id.id() == "" {
+		return false
+	}
+	if id.is(threadIdentity{msg.FromDID, msg.FromStableID}) {
+		return true
+	}
+	if sender, _ := msg.SignedMailParties(); sender != "" && sender == id.id() {
+		return true
+	}
+	return false
+}
+
 // isAgentParentLine reports whether msg is a hidden parent line sent by an
-// agent. A person's mail starting with "parent: " is a normal message.
+// agent. A person's mail starting with "parent: " is a normal message. When
+// personID is empty (the person could not be established), this fails visible
+// and returns false so a person's message is never hidden or taken as a parent.
 func isAgentParentLine(msg awid.InboxMessage, personID string) bool {
+	if personID == "" {
+		return false
+	}
 	if msg.DecryptError != "" || msg.ThreadAct() != nil {
 		return false
 	}
@@ -81,6 +141,7 @@ func isAgentParentLine(msg awid.InboxMessage, personID string) bool {
 // filterVisibleMessages returns messages with agent parent lines omitted,
 // preserving order.
 func filterVisibleMessages(messages []awid.InboxMessage, personID string) []awid.InboxMessage {
+	personID = resolveThreadPersonID(messages, personID)
 	out := make([]awid.InboxMessage, 0, len(messages))
 	for _, msg := range messages {
 		if isAgentParentLine(msg, personID) {
@@ -91,32 +152,54 @@ func filterVisibleMessages(messages []awid.InboxMessage, personID string) []awid
 	return out
 }
 
+// setPersonID seeds the cached person ID when a command already resolved it
+// (for example, mail ask after executeWho).
+func (m messaging) setPersonID(id string) {
+	if m.personCache != nil {
+		m.personCache.done = true
+		m.personCache.id = strings.TrimSpace(id)
+	}
+}
+
 // threadPersonID returns the stable ID (or DID) of the person associated with
-// this messaging client, or "" when none can be established.
+// this messaging client, or "" when none can be established. The result is
+// cached for the lifetime of m so executeWho runs at most once per command.
 func (m messaging) threadPersonID(ctx context.Context) string {
 	if m.person != nil {
 		return m.identity().id()
 	}
-	if m.Home.Root == "" {
-		return ""
+	if m.personCache != nil && m.personCache.done {
+		return m.personCache.id
 	}
-	who, err := executeWho(ctx, m.Home, "", teamServiceResolver)
-	if err != nil || who.Outcome != "nearest_human" || who.HumanID == nil {
-		return ""
+	id := ""
+	if m.Home.Root != "" {
+		if who, err := executeWho(ctx, m.Home, "", teamServiceResolver); err == nil && who.Outcome == "nearest_human" && who.HumanID != nil {
+			id = strings.TrimSpace(*who.HumanID)
+		}
 	}
-	return strings.TrimSpace(*who.HumanID)
+	if m.personCache != nil {
+		m.personCache.done = true
+		m.personCache.id = id
+	}
+	return id
 }
 
 // applyVisibleThreadSummary adjusts a conversation's unread count and last
 // message summary when its full message list contains hidden agent parent
-// lines.
-func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, personID string) {
+// lines. Only incoming unread parent lines (not sent by reader) are subtracted
+// from item.UnreadCount, because the server's unread_count counts only
+// incoming unread mail.
+func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, personID string, reader threadIdentity) {
 	if len(messages) == 0 {
+		return
+	}
+	personID = resolveThreadPersonID(messages, personID)
+	if personID == "" {
 		return
 	}
 	unreadHidden := 0
 	for _, msg := range messages {
-		if msg.ReadAt == nil && isAgentParentLine(msg, personID) {
+		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isAgentParentLine(msg, personID) {
 			unreadHidden++
 		}
 	}

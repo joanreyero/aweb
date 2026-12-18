@@ -54,7 +54,7 @@ func newMailInboxCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			count, err := countUnreadMail(ctx, c.Client, c.threadPersonID(ctx))
+			count, err := countUnreadMail(ctx, c.Client, func() string { return c.threadPersonID(ctx) })
 			if err != nil {
 				return err
 			}
@@ -80,8 +80,9 @@ func newMailInboxCmd() *cobra.Command {
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
 // pages of 200, refusing a continuation that repeats or is empty. Hidden agent
-// parent lines are not counted as messages.
-func countUnreadMail(ctx context.Context, client *aweb.Client, personID string) (int, error) {
+// parent lines are not counted as messages. personID is resolved lazily only
+// when an unread message looks like a parent line.
+func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() string) (int, error) {
 	count := 0
 	cursor := ""
 	seen := map[string]bool{}
@@ -99,8 +100,10 @@ func countUnreadMail(ctx context.Context, client *aweb.Client, personID string) 
 			return 0, err
 		}
 		for _, msg := range page.Messages {
-			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) && isAgentParentLine(msg, personID) {
-				continue
+			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
+				if _, _, looksLikeParent := parseParentLine(msg.Body); looksLikeParent && personID != nil && isAgentParentLine(msg, personID()) {
+					continue
+				}
 			}
 			count++
 		}
@@ -145,7 +148,10 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if personRequested(cmd) {
 		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
 	}
-	personID := c.threadPersonID(ctx)
+	personID := ""
+	if hasAnyParentLine(resp.Messages) {
+		personID = c.threadPersonID(ctx)
+	}
 	if err := printOutput(cmd, resp, func(v any) string {
 		visible := *v.(*awid.InboxResponse)
 		visible.Messages = filterVisibleMessages(visible.Messages, personID)
