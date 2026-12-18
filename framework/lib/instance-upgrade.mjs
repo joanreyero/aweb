@@ -313,7 +313,10 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
 function lifecycleHooksOf(manifest) {
   const hooks = manifest?.hooks;
   if (!object(hooks)) return [];
-  return ["spawn", "retire", "upgrade", "launch"].filter((name) => Boolean(hooks[name]));
+  return Object.entries(hooks)
+    .filter(([, value]) => Boolean(value))
+    .map(([name]) => name)
+    .sort();
 }
 function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
   const hooks = lifecycleHooksOf(manifest);
@@ -331,15 +334,26 @@ function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
   );
 }
 function adoption(home, meta, module, dir, to, root, undo, oldManifest) {
+  const oldLayer = typeof oldManifest?.layer === "string" && oldManifest.layer ? oldManifest.layer : null;
+  const newLayer = typeof module.manifest?.layer === "string" && module.manifest.layer ? module.manifest.layer : null;
+  if (module.from?.kind === "member" && oldLayer !== newLayer) {
+    return {
+      decision: "refuse",
+      reason: `${module.name} changes provider slot (${oldLayer || "none"} → ${newLayer || "none"}); respawn the instance to change it`,
+    };
+  }
   if (!hookCommand(module.manifest)) {
+    const memberHasAnyHook =
+      module.from?.kind === "member" &&
+      (lifecycleHooksOf(oldManifest).length > 0 || lifecycleHooksOf(module.manifest).length > 0);
     const memberStatelessUndo =
       undo &&
       module.from?.kind === "member" &&
-      !lifecycleHooksOf(oldManifest).length &&
-      !lifecycleHooksOf(module.manifest).length &&
+      !memberHasAnyHook &&
       !Object.hasOwn(meta.capabilityMeta || {}, module.name);
     if (
       (undo && !memberStatelessUndo) ||
+      memberHasAnyHook ||
       Object.hasOwn(meta.capabilityMeta || {}, module.name) ||
       module.manifest.hooks?.spawn ||
       module.manifest.hooks?.launch ||
@@ -538,7 +552,7 @@ function finishCleanup(home, path, receipt) {
   }
 }
 /** Build the exact frozen composition, leaving unchanged modules at their recorded bytes. */
-async function prepare(ctx, root, name, opts, { own = false } = {}) {
+async function prepare(ctx, root, name, opts, { own = false, planOnly = false } = {}) {
   const { home, meta, trust } = target(ctx, root, name, opts);
   unclaimed(home, name, own);
   assertNoPartialUpgrade(home);
@@ -547,9 +561,12 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
   if (existsSync(previous)) for (const entry of readdirSync(previous)) {
     if (!/^[a-f0-9]{24}$/.test(entry)) throw fail("E_UPGRADE_INTEGRITY", `unexpected previous-state entry ${entry}; inspect it before retrying`);
   }
-  stopped(home, name, opts);
-  const homeChangedSinceSpawn = retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const members = !!opts.members;
+  // Planning with --members is read-only and allowed on a running home so callers
+  // (such as `aweb refresh`) can detect "already current" without stopping it.
+  // Applying (and non-`--members` plans) still requires a stopped home.
+  if (!(planOnly && members && !opts.undo)) stopped(home, name, opts);
+  const homeChangedSinceSpawn = retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const deployment = dirname(root),
     lock = readLock(deployment);
   const scratch = mkdtempSync(join(tmpdir(), "oats-upgrade-plan-"));
@@ -653,6 +670,29 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
         ...Object.keys(meta.modules),
       ]),
     ];
+    // Pre-check all member additions and removals before running any plan-phase
+    // adoption hooks, so a refused plan invokes no hooks at all.
+    if (members && !opts.undo && freshResolution) {
+      for (const id of ids) {
+        if (!CAP.test(id) || !Object.hasOwn(meta.modules, id)) continue;
+        const recorded = meta.modules[id];
+        if (recorded.from?.kind !== "member") continue;
+        const freshMod = freshResolution.modules.find(
+          (m) => m.name === id && m.from?.kind === "member",
+        );
+        if (!freshMod) {
+          const oldDir = join(home, ".oats/modules", id);
+          realDir(oldDir);
+          const oldManifest = readJson(join(trust ? kernelModuleDir(home, id, trust) : oldDir, "oats.json"));
+          assertMemberAddRemoveAllowed(id, oldManifest, "remove", meta);
+        }
+      }
+      for (const freshMod of freshResolution.modules) {
+        if (freshMod.from?.kind !== "member") continue;
+        if (Object.hasOwn(meta.modules, freshMod.name)) continue;
+        assertMemberAddRemoveAllowed(freshMod.name, freshMod.manifest, "add");
+      }
+    }
     for (const id of ids) {
       if (!CAP.test(id) || !Object.hasOwn(meta.modules, id))
         throw fail(
@@ -842,7 +882,9 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
               ? opts.undo
                 ? "not part of the latest previous move"
                 : members
-                  ? "current"
+                  ? freshResolution
+                    ? "current"
+                    : "not checked (package soul)"
                   : "member module"
               : !entry
                 ? "package no longer locked"
@@ -1098,7 +1140,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
     // (composeInstanceAgentsMd refused the plan when the core carries none: E_CORE_BRIEFING_MISSING).
     const workBriefing = composition.workBriefing;
     let memberDrift = [];
-    if (!members && Object.values(meta.modules).some((m) => m.from.kind === "member")) {
+    if ((!members || !freshResolution) && Object.values(meta.modules).some((m) => m.from.kind === "member")) {
       const local = loadLocal(deployment).local;
       const d = discovery ?? await discoverOrStandalone(local, {
         deployment,
@@ -1163,7 +1205,7 @@ async function prepare(ctx, root, name, opts, { own = false } = {}) {
   }
 }
 export async function planUpgrade(ctx, root, name, opts = {}) {
-  const p = await prepare(ctx, root, name, opts);
+  const p = await prepare(ctx, root, name, opts, { planOnly: true });
   try {
     return p.plan;
   } finally {

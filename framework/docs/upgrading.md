@@ -150,9 +150,10 @@ and member modules stay unchanged. With `--members`, the upgrade also moves
 member modules to the member's current commit, recomposes the soul body from
 its current member commit (recording the new soul commit), and adds or removes
 member capabilities to match the soul's present list when those capabilities
-declare no lifecycle hooks (`spawn`, `retire`, `upgrade`, `launch`) and fill no
-provider slot (adding or removing a capability with a hook or provider slot
-refuses the whole plan with `E_UPGRADE_REFUSED` — respawn instead). `oats
+declare no lifecycle hooks and fill no provider slot (adding or removing a
+capability with any hook or provider slot refuses the whole plan with
+`E_UPGRADE_REFUSED` — respawn instead). `--members --plan` is read-only and
+works on a running home too; applying still requires a stopped home. `oats
 status` drift clears after the move. Start and restart keep the recorded
 copies; when they lag the lock they report drift and print the stop/upgrade
 command.

@@ -203,6 +203,53 @@ exit 1
 	}
 }
 
+func TestRefreshRunningAgentWhenPlanSucceedsBeforeStop(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-live","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":true,"from":{"commit":"111111111111"},"to":{"commit":"222222222222"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete","instance":"dev-1","members":true,"modules":[{"capability":"local.rules"}]}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"ok":true,"result":{"instances":[{"instance":"dev-1","running":true}]}}'
+    exit 0
+    ;;
+  "stop dev-1")
+    echo '{"ok":true,"result":{"ok":true}}'
+    exit 0
+    ;;
+  "start dev-1")
+    echo '{"ok":true,"result":{"instance":"dev-1"}}'
+    exit 0
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 5 {
+		t.Fatalf("expected 5 calls (plan, status, stop, apply, start), got %d: %q", len(calls), calls)
+	}
+	if calls[0] != "instance upgrade dev-1 --members --plan --json" ||
+		calls[1] != "status --json" ||
+		calls[2] != "stop dev-1 --no-recursive --json" ||
+		!strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-live --idempotency-key refresh-") ||
+		calls[4] != "start dev-1 --resume --json" {
+		t.Fatalf("unexpected call sequence: %q", calls)
+	}
+}
+
 func TestRefreshRestartsAgentWhenUpgradeFails(t *testing.T) {
 	stateFile := filepath.Join(t.TempDir(), "state")
 	if err := os.WriteFile(stateFile, []byte("running"), 0o600); err != nil {

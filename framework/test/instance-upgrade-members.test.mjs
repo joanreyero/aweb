@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { CLI, v2Deployment, git } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
+import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
@@ -347,6 +348,103 @@ test("instance upgrade --members: refuses adding or removing a capability with a
       (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.retire") && /new spawn/i.test(e.message),
     );
   }
+
+  // 4) Refuses adding a capability with a worktree, soul-scaffold, or arbitrary hook event.
+  for (const event of ["worktree", "soul-scaffold", "stop"]) {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.extra-hook": {
+          manifest: { version: "1.0.0", inject: "inject.md", hooks: { [event]: "hook.mjs" } },
+          files: { "inject.md": "Extra hook.", "hook.mjs": "console.log('{}');" },
+        },
+      },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "souls/dev/soul.yaml": {
+        yaml: {
+          schemaVersion: 2,
+          name: "dev",
+          description: "dev fixture soul.",
+          work: "directory",
+          capabilities: {
+            "oats.core": { from: "package" },
+            "local.extra-hook": { from: "here" },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+      (e) => e.code === "E_UPGRADE_REFUSED" && e.message.includes("local.extra-hook") && e.message.includes(event),
+      `event ${event} must be refused`,
+    );
+  }
+
+  // 5) Refuses a moved member capability that gains a worktree hook or a provider slot.
+  {
+    const { fx } = memberFixture(t, {
+      capabilities: {
+        "local.rules": {
+          manifest: { version: "1.0.0", inject: "inject.md" },
+          files: { "inject.md": "Rules v1" },
+        },
+      },
+      soulCaps: { "local.rules": { from: "here" } },
+    });
+    await fx.spawn("dev", { name: "seat", noLaunch: true });
+    fx.commit({
+      "capabilities/local.rules/oats.json": { json: { capability: "local.rules", version: "2.0.0", inject: "inject.md", hooks: { worktree: "wt.mjs" } } },
+      "capabilities/local.rules/wt.mjs": "console.log('{}');",
+    });
+    const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+    assert.equal(plan.modules[0].provider.decision, "refuse");
+    await assert.rejects(
+      fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, planRevision: plan.planRevision, idempotencyKey: "moved-hook" })),
+      (e) => e.code === "E_UPGRADE_REFUSED",
+    );
+  }
+});
+
+test("instance upgrade --members: --plan succeeds read-only on a running home while apply and default --plan still refuse", async (t) => {
+  const { fx } = memberFixture(t, {
+    capabilities: {
+      "local.rules": {
+        manifest: { version: "1.0.0", inject: "inject.md" },
+        files: { "inject.md": "Rules v1" },
+      },
+    },
+    soulCaps: { "local.rules": { from: "here" } },
+    soulBody: "# Dev v1\n",
+  });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  fx.commit({ "capabilities/local.rules/inject.md": "Rules v2" });
+  recordLaunch(home, "seat", join(fx.base, "private-socket"));
+  const before = contentDigest(home, { allowSymlinks: () => true });
+  const runningIo = {
+    exec: (bin, args) => {
+      assert.equal(bin, "tmux");
+      assert.ok(args.includes("list-panes"));
+      return "%1\t0\tfixture-agent\t999999\t80\t24\n";
+    },
+  };
+
+  // --members --plan works read-only on a running home.
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, io: runningIo }));
+  assert.equal(plan.modules.length, 1);
+  assert.equal(contentDigest(home, { allowSymlinks: () => true }), before, "running --members --plan writes no home bytes");
+
+  // Applying with --members on a running home is still refused.
+  await assert.rejects(
+    fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, io: runningIo, planRevision: plan.planRevision, idempotencyKey: "running-apply" })),
+    (e) => e.code === "E_SESSION_RUNNING",
+  );
+
+  // Default --plan (without --members) on a running home is still refused.
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, io: runningIo })),
+    (e) => e.code === "E_SESSION_RUNNING",
+  );
 });
 
 test("instance upgrade --members: CLI text and --json plan and apply", async (t) => {
