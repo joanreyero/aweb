@@ -207,18 +207,17 @@ as LF.
 What an app does with it:
 
 - When the line arrives while the person looks at the thread, the app says
-  where the message went ("Sent to" with the target's title), and one key,
-  Enter, opens the target, at the message that holds the person's words
+  where the message went ("Sent and moved to" with the target's title, as a
+  link), and one key, Enter, opens the target, at the message that holds the person's words
   where the app can find it. The app never takes the person there by itself,
   and never follows a second moved line from the target.
 - A thread whose moved line counts is never a row of the list, also not
   among the done threads. Opened later by a link, it shows one quiet row
   with the same words, which opens the target.
-- A new message of the person in a moved thread makes it a thread like any
-  other again, and its moved line counts no more.
-- An app may draw a new thread as a small window while the agent decides: it
-  shows the agent's live signs; with a moved line it shows the words above
-  and goes; with a title line it becomes that thread, in place.
+- A moved thread has no box to write in: the person writes in the target.
+- A new thread is a normal, empty thread page from the start: it shows the
+  agent's live signs; with a title line it stays in place under its new
+  title; with a moved line it shows the words above.
 
 A link to a thread (`thread:<conversation_id>`) opens any thread of the same
 person; a target that is not the person's is drawn with no link.
