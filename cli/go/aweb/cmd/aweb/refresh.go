@@ -185,6 +185,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	runFW := func(args ...string) (json.RawMessage, error) {
 		return runFrameworkJSON(ctx, interpreter.Path, proof.Launcher, args)
 	}
+	runFWRaw := func(args ...string) (json.RawMessage, error) {
+		return runFrameworkRawJSON(ctx, interpreter.Path, proof.Launcher, args)
+	}
 	scopeArgs := func() []string {
 		var extra []string
 		if opts.home != "" {
@@ -339,8 +342,15 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 
 	// If pre-stop plan succeeded while the agent was running, check status and stop before applying.
 	if !stopped {
-		running, statusErr := isAgentRunning(runFW, statusArgs(), agent)
-		if statusErr == nil && running {
+		running, statusErr := isAgentRunning(runFWRaw, statusArgs(), agent)
+		if statusErr != nil {
+			var fwErr *frameworkError
+			if errors.As(statusErr, &fwErr) {
+				return refuse(fwErr.Code, "%s", fwErr.Message)
+			}
+			return statusErr
+		}
+		if running {
 			if _, stopErr := runFW(stopArgs()...); stopErr != nil {
 				var stopFWErr *frameworkError
 				if errors.As(stopErr, &stopFWErr) {
@@ -427,6 +437,34 @@ func runFrameworkJSON(ctx context.Context, nodePath, launcher string, args []str
 		return nil, fmt.Errorf("framework command %s failed: %s", strings.Join(args, " "), msg)
 	}
 	return nil, fmt.Errorf("framework command %s returned unexpected output: %s", strings.Join(args, " "), string(trimmed))
+}
+
+func runFrameworkRawJSON(ctx context.Context, nodePath, launcher string, args []string) (json.RawMessage, error) {
+	cmd := exec.CommandContext(ctx, nodePath, append([]string{launcher}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	if runErr != nil {
+		var env frameworkEnvelope
+		if len(trimmed) > 0 && json.Unmarshal(trimmed, &env) == nil && !env.OK && env.Error != nil {
+			return nil, env.Error
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, fmt.Errorf("framework command %s failed: %s", strings.Join(args, " "), msg)
+	}
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, fmt.Errorf("framework command %s returned invalid JSON: %s", strings.Join(args, " "), string(trimmed))
+	}
+	return json.RawMessage(trimmed), nil
 }
 
 func isAgentRunning(runFW func(...string) (json.RawMessage, error), statusArgs []string, agent string) (bool, error) {

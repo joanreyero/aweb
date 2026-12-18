@@ -215,7 +215,7 @@ case "$1 $2" in
     exit 0
     ;;
   "status --json")
-    echo '{"ok":true,"result":{"instances":[{"instance":"dev-1","running":true}]}}'
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true}]}]}'
     exit 0
     ;;
   "stop dev-1")
@@ -316,7 +316,7 @@ case "$1 $2" in
     exit 0
     ;;
   "status --json")
-    echo '{"ok":true,"result":{"instances":[{"instance":"dev-1","running":false}]}}'
+    echo '{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false}]}]}'
     exit 0
     ;;
 esac
@@ -340,5 +340,40 @@ exit 1
 	calls := readCalls(t, logPath)
 	if len(calls) != 3 {
 		t.Fatalf("expected plan, status, apply (no stop/start for stopped agent), got %q", calls)
+	}
+}
+
+func TestRefreshRefusesBeforeApplyWhenStatusFails(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$1 $2" in
+  "instance upgrade")
+    if echo "$*" | grep -q -- "--plan "; then
+      echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-st","modules":[{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"}}],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}}}}'
+      exit 0
+    fi
+    echo '{"ok":true,"result":{"action":"upgrade","status":"complete"}}'
+    exit 0
+    ;;
+  "status --json")
+    echo '{"ok":false,"error":{"code":"E_STATUS_FAILED","message":"cannot inspect status"}}'
+    exit 1
+    ;;
+esac
+exit 1
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when status fails")
+	}
+	if !strings.Contains(errOut.String(), "cannot inspect status") {
+		t.Fatalf("stderr = %q, want status failure message", errOut.String())
+	}
+	calls := readCalls(t, logPath)
+	if len(calls) != 2 {
+		t.Fatalf("expected only plan and status (must not apply), got %q", calls)
 	}
 }
