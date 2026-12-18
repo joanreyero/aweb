@@ -176,14 +176,30 @@ async def test_verified_domain_contact_native(route_pair):
     allowed = await send(second)
     assert allowed.status_code == 200, allowed.text
 
+
+@pytest.mark.asyncio
+async def test_verified_domain_contact_native_replacement_and_revocation(route_pair):
+    world = await _registered_routing_pair(route_pair)
+    env, recipient = world.target.env, world.target.actor
+    await _offer_namespace(route_pair, world.target, "sender.test")
+    await register_messaging_team(env, team_id="agents:sender.test")
+    sender = await admit_messaging_actor(
+        env, alias="first", address="sender.test/first", team_id="agents:sender.test"
+    )
+    second = await admit_messaging_actor(
+        env, alias="second", address="sender.test/second", team_id=sender.team_id
+    )
+    await set_messaging_inbound_mode(env, recipient, "contacts_only")
+    await _opt_in(env, recipient, "sender.test")
+
+    async def send(from_actor):
+        return await _request(
+            env, from_actor, "POST", "/v1/messages", _actor_mail(from_actor, recipient)
+        )
+
+    registry = world.target.node.registry_client
     replacement_key = await _replace_domain_controller(
         route_pair, world.target, "sender.test"
-    )
-    # This journey compresses several separate account operations. Advance
-    # the disposable bucket clock before the next operator action.
-    await world.target.node.server.db.get_manager("aweb").execute(
-        "UPDATE {{tables.federation_authority_token_buckets}} "
-        "SET refilled_at=clock_timestamp() - INTERVAL '1 minute'"
     )
     allowed = await send(second)
     await _assert_verified_delivery(env, recipient, second, allowed)
