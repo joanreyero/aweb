@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -21,7 +23,6 @@ func fakeSpawnOats(t *testing.T, body string) (oats, taskCopyPath string) {
 	dir := t.TempDir()
 	taskCopyPath = filepath.Join(dir, "captured-task.md")
 	oats = filepath.Join(dir, "oats")
-	// Copy the --task-file content before exiting so tests can assert what the framework received.
 	script := "#!/bin/sh\n" +
 		"prev=\"\"\n" +
 		"for arg in \"$@\"; do\n" +
@@ -35,7 +36,7 @@ func fakeSpawnOats(t *testing.T, body string) (oats, taskCopyPath string) {
 	return oats, taskCopyPath
 }
 
-func TestSpawnForThreadPrependsBlockAndSendsStartingLine(t *testing.T) {
+func TestSpawnForThreadPrependsBlockAndSendsStartingLineWithSameTitle(t *testing.T) {
 	oats, taskCopy := fakeSpawnOats(t, `
 echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/tmp/agents/weasley/instances/weasley-auth"}}'
 `)
@@ -54,7 +55,8 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/
 	code := runCLI([]string{
 		"spawn", "weasley", "--team", "main", "--name", "weasley-auth",
 		"--for-thread", testParentConvID,
-		"--task", "Fix login flow",
+		"--thread-title", "Fix login flow",
+		"--task", "Spec: detailed login flow work",
 	}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
@@ -68,13 +70,13 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/
 	if !strings.HasPrefix(task, "## Parent thread\n") {
 		t.Fatalf("task does not start with parent thread block:\n%s", task)
 	}
-	if !strings.Contains(task, testParentConvID) || !strings.Contains(task, "--parent "+testParentConvID) {
-		t.Fatalf("task missing parent id or command:\n%s", task)
+	if !strings.Contains(task, `--subject "Fix login flow" --parent `+testParentConvID) {
+		t.Fatalf("task block does not carry exact title and --parent command:\n%s", task)
 	}
 	if !strings.Contains(task, "Do not open a thread with the person without `--parent "+testParentConvID+"`.") {
 		t.Fatalf("task missing no-thread-without-parent rule:\n%s", task)
 	}
-	if !strings.Contains(task, "Fix login flow") {
+	if !strings.Contains(task, "Spec: detailed login flow work") {
 		t.Fatalf("task missing original task body:\n%s", task)
 	}
 
@@ -102,7 +104,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
-		"spawn", "weasley", "--team", "main", "--purpose", "Login page",
+		"spawn", "weasley", "--team", "main", "--thread-title", "Login page",
 		"--for-thread", testParentConvID, "--preview",
 	}, &out, &errOut)
 	if code != 0 {
@@ -116,15 +118,15 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 	}
 	got := out.String()
 	if !strings.Contains(got, "## Parent thread") ||
+		!strings.Contains(got, `--subject "Login page" --parent `+testParentConvID) ||
 		!strings.Contains(got, "would send to thread "+testParentConvID+": starting: weasley-auth | Login page") {
-		t.Fatalf("preview output = %q, want block and would-send line", got)
+		t.Fatalf("preview output = %q, want block with title and would-send line", got)
 	}
 
-	// Also verify --json preview output.
 	out.Reset()
 	errOut.Reset()
 	code = runCLI([]string{
-		"--json", "spawn", "weasley", "--team", "main", "--purpose", "Login page",
+		"--json", "spawn", "weasley", "--team", "main", "--thread-title", "Login page",
 		"--for-thread", testParentConvID, "--preview",
 	}, &out, &errOut)
 	if code != 0 {
@@ -134,44 +136,75 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatalf("parse json preview: %v", err)
 	}
-	if doc["for_thread"] != testParentConvID || doc["sent"] != false || doc["starting_line"] != "starting: weasley-auth | Login page" {
+	if doc["for_thread"] != testParentConvID || doc["title"] != "Login page" || doc["sent"] != false || doc["starting_line"] != "starting: weasley-auth | Login page" {
 		t.Fatalf("unexpected json preview: %+v", doc)
 	}
 }
 
-func TestSpawnForThreadFailureSendsNothing(t *testing.T) {
-	oats, _ := fakeSpawnOats(t, `
+func TestSpawnForThreadFailureAndMissingInstanceSendNothing(t *testing.T) {
+	t.Run("failed spawn sends nothing", func(t *testing.T) {
+		oats, _ := fakeSpawnOats(t, `
 echo '{"ok":false,"error":{"code":"E_SOUL_UNKNOWN","message":"unknown soul nope"}}'
 exit 1
 `)
-	useFramework(t, frameworktest.Write(t, oats))
+		useFramework(t, frameworktest.Write(t, oats))
 
-	sent := false
-	prevSend := sendStartingLine
-	sendStartingLine = func(_ context.Context, _, _ string) error {
-		sent = true
-		return nil
-	}
-	t.Cleanup(func() { sendStartingLine = prevSend })
+		sent := false
+		prevSend := sendStartingLine
+		sendStartingLine = func(_ context.Context, _, _ string) error {
+			sent = true
+			return nil
+		}
+		t.Cleanup(func() { sendStartingLine = prevSend })
 
-	var out, errOut bytes.Buffer
-	code := runCLI([]string{
-		"spawn", "nope", "--team", "main", "--for-thread", testParentConvID, "--task", "Do work",
-	}, &out, &errOut)
-	if code == 0 {
-		t.Fatalf("expected non-zero exit on spawn failure")
-	}
-	if sent {
-		t.Fatalf("failed spawn must not send starting line")
-	}
-	if !strings.Contains(errOut.String(), "unknown soul nope") {
-		t.Fatalf("stderr = %q, want framework error", errOut.String())
-	}
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{
+			"spawn", "nope", "--team", "main", "--for-thread", testParentConvID, "--thread-title", "Do work",
+		}, &out, &errOut)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit on spawn failure")
+		}
+		if sent {
+			t.Fatalf("failed spawn must not send starting line")
+		}
+		if !strings.Contains(errOut.String(), "unknown soul nope") {
+			t.Fatalf("stderr = %q, want framework error", errOut.String())
+		}
+	})
+
+	t.Run("missing instance name warns and sends nothing", func(t *testing.T) {
+		oats, _ := fakeSpawnOats(t, `
+echo '{"ok":true,"result":{"agent":"weasley"}}'
+`)
+		useFramework(t, frameworktest.Write(t, oats))
+
+		sent := false
+		prevSend := sendStartingLine
+		sendStartingLine = func(_ context.Context, _, _ string) error {
+			sent = true
+			return nil
+		}
+		t.Cleanup(func() { sendStartingLine = prevSend })
+
+		var out, errOut bytes.Buffer
+		code := runCLI([]string{
+			"spawn", "weasley", "--team", "main", "--for-thread", testParentConvID, "--thread-title", "Do work",
+		}, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+		}
+		if sent {
+			t.Fatalf("missing instance name must not send starting line")
+		}
+		if !strings.Contains(errOut.String(), "no starting line was sent") {
+			t.Fatalf("stderr = %q, want warning", errOut.String())
+		}
+	})
 }
 
-func TestSpawnForThreadRejectsInvalidUUIDAndTruncatesTitle(t *testing.T) {
+func TestSpawnForThreadRejectsInvalidUUIDMissingTitleUnknownFlagAndTruncatesTitle(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"spawn", "weasley", "--for-thread", "not-a-uuid"}, &out, &errOut)
+	code := runCLI([]string{"spawn", "weasley", "--for-thread", "not-a-uuid", "--thread-title", "Valid title"}, &out, &errOut)
 	if code == 0 {
 		t.Fatalf("expected non-zero exit for invalid --for-thread UUID")
 	}
@@ -179,10 +212,80 @@ func TestSpawnForThreadRejectsInvalidUUIDAndTruncatesTitle(t *testing.T) {
 		t.Fatalf("stderr = %q", errOut.String())
 	}
 
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"spawn", "weasley", "--for-thread", testParentConvID}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when --thread-title is missing with --for-thread")
+	}
+	if !strings.Contains(errOut.String(), "--for-thread requires --thread-title") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"spawn", "weasley", "--thread-title", "Orphan title"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when --thread-title is given without --for-thread")
+	}
+	if !strings.Contains(errOut.String(), "--thread-title requires --for-thread") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"spawn", "weasley", "--unknown-future-flag", "val", "--for-thread", testParentConvID, "--thread-title", "T"}, &out, &errOut)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for unknown flag under --for-thread")
+	}
+	if !strings.Contains(errOut.String(), "unknown flag --unknown-future-flag") {
+		t.Fatalf("stderr = %q, want unknown flag refusal", errOut.String())
+	}
+
 	longTitle := strings.Repeat("a", 80)
 	line := formatStartingLine("weasley-1", longTitle)
 	rest := strings.TrimPrefix(line, "starting: weasley-1 | ")
 	if len(rest) != 60 {
 		t.Fatalf("title len = %d, want 60 (%q)", len(rest), line)
+	}
+}
+
+func TestSpawnForThreadFlagsMatchFrameworkCommandFlags(t *testing.T) {
+	cmdFlagsPath, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "framework", "lib", "command-flags.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := testHostNode(t)
+	script := `import { COMMAND_FLAGS } from ` + `"` + "file://" + cmdFlagsPath + `"` + `;
+const row = COMMAND_FLAGS.find((r) => r.command === "spawn");
+console.log(JSON.stringify({ values: row.values, switches: row.switches, arity: row.arity || {} }));`
+	out, err := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("read framework command-flags.mjs: %v\n%s", err, string(out))
+	}
+	var fw struct {
+		Values   []string       `json:"values"`
+		Switches []string       `json:"switches"`
+		Arity    map[string]int `json:"arity"`
+	}
+	if err := json.Unmarshal(out, &fw); err != nil {
+		t.Fatalf("parse command-flags JSON %q: %v", string(out), err)
+	}
+	wantValues := make(map[string]bool, len(fw.Values))
+	for _, v := range fw.Values {
+		wantValues[v] = true
+	}
+	wantSwitches := make(map[string]bool, len(fw.Switches))
+	for _, s := range fw.Switches {
+		wantSwitches[s] = true
+	}
+	if !reflect.DeepEqual(spawnValueFlags, wantValues) {
+		t.Fatalf("spawnValueFlags drifted from framework/lib/command-flags.mjs:\ngot  = %v\nwant = %v", spawnValueFlags, wantValues)
+	}
+	if !reflect.DeepEqual(spawnSwitchFlags, wantSwitches) {
+		t.Fatalf("spawnSwitchFlags drifted from framework/lib/command-flags.mjs:\ngot  = %v\nwant = %v", spawnSwitchFlags, wantSwitches)
+	}
+	if !reflect.DeepEqual(spawnArityFlags, fw.Arity) {
+		t.Fatalf("spawnArityFlags drifted from framework/lib/command-flags.mjs:\ngot  = %v\nwant = %v", spawnArityFlags, fw.Arity)
 	}
 }
