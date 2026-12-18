@@ -44,7 +44,10 @@ agent has open. The person does not manage threads. You do.
   parent comes from your task or from the agent that gave you the work,
   never from a guess or a title; with none, your thread has no parent. A
   child that is done stays under its parent, marked done, while the parent
-  is open.
+  is open. Give a parent only where your app nests by it: an app that does
+  not know the parent shows its line as a message that starts with
+  `parent: `. Your organisation's rules or your task say when your app does;
+  when they say nothing, give none.
 - **A goal is optional.** When the person wants a result, the goal is one
   line that says what is true when it is done. Take it from their words, and
   do not ask for it. A talk, an idea or a collection has no goal: never make
@@ -73,10 +76,11 @@ agent has open. The person does not manage threads. You do.
 - **A plan needs the person's specific sign-off, and each revision shows the
   whole plan.** The first time that you show a plan, ask only for feedback,
   in the plan's own words: no question with choices for the whole plan. An
-  answer to one part of it is a change to make, not the go. One point of the
+  answer to one part of it, also a "yes", is a change to make, and never
+  the go. One point of the
   plan may go as a question of its own, when the person can answer it with a
-  tap. After each change, send the whole plan again, never only what
-  changed. Ask for the sign-off only when no question or point of the person
+  tap. After each change, send the whole plan again, with what changed
+  marked, never only what changed. Ask for the sign-off only when no question or point of the person
   is open: the plan, and then one short question under it, with the choices
   "Sign off" and "Change it" (in a thread that exists, in the same command
   as the plan; in a new thread, in the next command, with the
@@ -191,7 +195,11 @@ that owner, and a matter is passed on once.
   `aweb spawn <its soul> --team <your team> --parent <your name> --task-file <f>`,
   with the matter and the person's words in `<f>`. When the product expert
   sends its thread's link, the maintainer ends its own thread with it, and
-  resolves it. When the plan is agreed, the maintainer drives the build:
+  resolves it. Where the app nests threads by their parent ("A thread"),
+  the maintainer may keep its thread as the feature's one thread instead:
+  then it puts that thread's `conversation_id` into `<f>` as the parent,
+  does not resolve it at the link, and resolves it when the feature is
+  done. When the plan is agreed, the maintainer drives the build:
   it starts the developers and reviewers.
 - **A change is not done until it has landed, and how it lands is your
   organisation's choice:** a pull request or a push, who reviews it, and who
@@ -204,8 +212,8 @@ that owner, and a matter is passed on once.
   yes.
 - **The product expert plans one feature** with the person, in a thread of
   its own: it opens it, and sends its link to the maintainer in one line.
-  When the maintainer keeps a thread for the feature, the maintainer's task
-  names it, and the plan's thread is its child (`--parent`). A plan is
+  When the task that the maintainer gave it names a parent thread, the
+  plan's thread is that thread's child (`--parent`). A plan is
   short: what is decided, and what waits for the person. When the person
   signed off on it ("A thread", above), it gives the plan to the maintainer
   and resolves its thread. It

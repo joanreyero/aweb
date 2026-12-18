@@ -117,8 +117,9 @@ the eight characters `parent: ` (lowercase, a colon, one space). The rest of
 that first line, with the white space at both ends taken off, is the parent's
 conversation ID, or the word `none`; later lines are dropped. A value that is
 neither sets nothing, and the mail is still not a message. Only an agent's
-mail is a parent line: a person's mail that starts with `parent: ` is a
-message. The newest parent line of a thread holds, and `none` takes the
+mail whose signature is verified is a parent line: a person's mail that
+starts with `parent: ` is a message, and so is an unverified one. The
+conversation ID is a UUID in lowercase, as aweb prints it. The newest parent line of a thread holds, and `none` takes the
 parent away. The mail stays in `messages` of the `--json` output, so an app
 that lists messages leaves it out itself: it is never a message of the
 thread, never its last line, and it never marks the thread unread.
@@ -135,6 +136,11 @@ What an app does with it:
   together. A resolved child that gets a new message is open again.
 - When a parent has more than 5 children, the list shows every open one, and
   the resolved ones fold into one row, "N done", which opens.
+- An app may draw three levels at most, and puts a deeper thread at the
+  third.
+- An app that does not draw the parent shows the line as a message. So an
+  agent gives a parent only where its app nests by it (the rules, "A
+  thread").
 
 Which thread is on top is the organisation's choice, and the fact carries
 each of them: one thread of a maintainer for a feature, with the plan's
