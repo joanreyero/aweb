@@ -142,7 +142,9 @@ agent has open. The person does not manage threads. You do.
   - `moved: <conversation_id>` when the matter of the thread that the person
     wrote in goes on in another thread of theirs: first put the person's
     words into that thread, then the line, then resolve. The app tells the
-    person where their message went, and they go there with one key.
+    person where their message went, and they go there with one key. A
+    message of theirs that still reaches you in the moved thread goes the
+    same way: its words into the other thread, and your answer there.
 - **You never archive: the app does.** It archives a resolved thread when the
   person has seen its last message, and any thread that is quiet for 7 days
   with no open question. A new message brings it back.

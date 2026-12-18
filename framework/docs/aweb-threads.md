@@ -214,7 +214,10 @@ What an app does with it:
 - A thread whose moved line counts is never a row of the list, also not
   among the done threads. Opened later by a link, it shows one quiet row
   with the same words, which opens the target.
-- A moved thread has no box to write in: the person writes in the target.
+- A moved thread has no box to write in: the person writes in the target. A
+  message of the person that still comes there (sent in the same seconds, or
+  from another client) changes nothing for the app: the agent passes its
+  words on to the target, and answers there.
 - A new thread is a normal, empty thread page from the start: it shows the
   agent's live signs; with a title line it stays in place under its new
   title; with a moved line it shows the words above.
