@@ -253,6 +253,9 @@ that owner, and a matter is passed on once.
   - **It shows where each thing went:** for more than one thing, a list with
     one row for each, in the person's order, with a link to the thread
     (`[<title>](thread:<conversation_id>)`); for one thing, the moved line.
+  - **It keeps the tree right.** When an agent's thread with the person has
+    no parent or a wrong one, the maintainer tells that agent the parent,
+    also when the person or another agent started it.
   - What an agent must bring to the person first and that fits no big thing
     (a fault that needs them now, a decision with no thread) goes under one
     top thread that the maintainer keeps for it, and resolves when no child

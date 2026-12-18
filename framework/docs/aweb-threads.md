@@ -80,8 +80,9 @@ space).
 
 **What an app shows.** While the person waits, the app shows the newest
 line's text, quietly, under the person's message, for at most 3 minutes after
-the line came. When the agent's next mail in the thread that is not a
-thinking line comes, the app folds the lines since the person's message into
+the line came. When the agent's next mail in the thread that is a message
+comes (not a thinking line, a parent line, a quiet line or a moved line),
+the app folds the lines since the person's message into
 one row above that mail: "Thought for N s", N the whole seconds from the
 person's message to that mail. A line that comes after that mail, at most
 10 s after it and with no new message of the person, joins that row too. A
@@ -161,8 +162,9 @@ mail in a thread's conversation whose body, after any white space at its
 start, begins with its key (lowercase, a colon, one space). Every line after
 the first is dropped. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
-holds. An app that does not draw one shows it as a message, so an agent
-sends one only where its app draws it.
+holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
+counts as LF. An app that does not draw one shows it as a message, so an
+agent sends one only where its app draws it.
 
 **`state: `** Only an agent's verified mail is a state line. After the key
 comes one word, `working`, `waiting` or `idle`; any other word, and the line
@@ -198,7 +200,9 @@ begins with the seven characters `moved: ` (lowercase, a colon, one space).
 The rest of that first line, trimmed, is the conversation ID of the thread
 where the matter goes on; later lines are dropped. Only an agent's verified
 mail is a moved line. It counts only when the target is another thread of
-the same person; the newest holds. It is never a message of the thread.
+the same person; the newest holds. It is never a message of the thread, it
+folds no thinking lines, and it ends no wait. A line break is LF; CRLF counts
+as LF.
 
 What an app does with it:
 
