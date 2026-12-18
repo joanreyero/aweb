@@ -185,7 +185,7 @@ exit 1
 	}
 	if !strings.Contains(lines[0], "stop dev-1: stopped") ||
 		!strings.Contains(lines[1], "upgrade dev-1: applied") ||
-		!strings.Contains(lines[2], "start dev-1: started") {
+		!strings.Contains(lines[2], "start dev-1: started (empty conversation; keeps name, identity, home and threads)") {
 		t.Fatalf("unexpected step lines: %q", lines)
 	}
 	calls := readCalls(t, logPath)
@@ -198,8 +198,8 @@ exit 1
 	if !strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-next --idempotency-key refresh-") {
 		t.Fatalf("call[3] = %q, want apply with --members and rev-next", calls[3])
 	}
-	if calls[4] != "start dev-1 --resume --json" {
-		t.Fatalf("call[4] = %q, want start --resume", calls[4])
+	if calls[4] != "start dev-1 --json" {
+		t.Fatalf("call[4] = %q, want ordinary start", calls[4])
 	}
 }
 
@@ -245,7 +245,7 @@ exit 1
 		calls[1] != "status --json" ||
 		calls[2] != "stop dev-1 --no-recursive --json" ||
 		!strings.HasPrefix(calls[3], "instance upgrade dev-1 --members --plan-revision rev-live --idempotency-key refresh-") ||
-		calls[4] != "start dev-1 --resume --json" {
+		calls[4] != "start dev-1 --json" {
 		t.Fatalf("unexpected call sequence: %q", calls)
 	}
 }
@@ -295,7 +295,7 @@ exit 1
 		t.Fatalf("error = %+v, want E_UPGRADE_REFUSED naming local.hooked", env.Error)
 	}
 	calls := readCalls(t, logPath)
-	if len(calls) != 4 || calls[3] != "start dev-1 --resume --json" {
+	if len(calls) != 4 || calls[3] != "start dev-1 --json" {
 		t.Fatalf("expected agent to be restarted after failed upgrade; calls = %q", calls)
 	}
 	state, _ := os.ReadFile(stateFile)

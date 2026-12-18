@@ -111,14 +111,15 @@ type refreshPlanOutput struct {
 }
 
 type refreshApplyOutput struct {
-	Agent    string          `json:"agent"`
-	Status   string          `json:"status"`
-	Stopped  bool            `json:"stopped"`
-	Upgraded bool            `json:"upgraded"`
-	Started  bool            `json:"started"`
-	Steps    []refreshStep   `json:"steps"`
-	Plan     json.RawMessage `json:"plan,omitempty"`
-	Receipt  json.RawMessage `json:"receipt,omitempty"`
+	Agent        string          `json:"agent"`
+	Status       string          `json:"status"`
+	Stopped      bool            `json:"stopped"`
+	Upgraded     bool            `json:"upgraded"`
+	Started      bool            `json:"started"`
+	Conversation string          `json:"conversation,omitempty"`
+	Steps        []refreshStep   `json:"steps"`
+	Plan         json.RawMessage `json:"plan,omitempty"`
+	Receipt      json.RawMessage `json:"receipt,omitempty"`
 }
 
 type statusInstanceRow struct {
@@ -208,7 +209,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
 	}
 	startArgs := func() []string {
-		return append([]string{"start", agent, "--resume", "--json"}, scopeArgs()...)
+		return append([]string{"start", agent, "--json"}, scopeArgs()...)
 	}
 	statusArgs := func() []string {
 		args := []string{"status", "--json"}
@@ -269,7 +270,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			return startErr
 		}
 		started = true
-		recordStep("start", "started", "resumed")
+		recordStep("start", "started", "empty conversation; keeps name, identity, home and threads")
 		return nil
 	}
 
@@ -327,7 +328,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			return err
 		}
 		if opts.jsonOutput {
-			return json.NewEncoder(out).Encode(refreshApplyOutput{
+			outDoc := refreshApplyOutput{
 				Agent:    agent,
 				Status:   "already_current",
 				Stopped:  stopped,
@@ -335,7 +336,11 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 				Started:  started,
 				Steps:    steps,
 				Plan:     rawPlan,
-			})
+			}
+			if started {
+				outDoc.Conversation = "empty"
+			}
+			return json.NewEncoder(out).Encode(outDoc)
 		}
 		return nil
 	}
@@ -395,7 +400,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	}
 
 	if opts.jsonOutput {
-		return json.NewEncoder(out).Encode(refreshApplyOutput{
+		outDoc := refreshApplyOutput{
 			Agent:    agent,
 			Status:   "refreshed",
 			Stopped:  stopped,
@@ -404,7 +409,11 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			Steps:    steps,
 			Plan:     rawPlan,
 			Receipt:  rawReceipt,
-		})
+		}
+		if started {
+			outDoc.Conversation = "empty"
+		}
+		return json.NewEncoder(out).Encode(outDoc)
 	}
 	return nil
 }
