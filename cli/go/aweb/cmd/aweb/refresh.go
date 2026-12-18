@@ -135,14 +135,14 @@ type statusResult struct {
 }
 
 func newRefreshCommand() *cobra.Command {
-	var planOnly bool
+	var planOnly, fresh bool
 	var dir, home string
 	cmd := &cobra.Command{
 		Use:   "refresh <agent>",
 		Short: "Refresh an agent's soul body, member capabilities, and skills",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-				return usage("usage: aweb refresh <agent> [--plan] [--home <abs>] [--dir <d>] [--json]")
+				return usage("usage: aweb refresh <agent> [--plan] [--fresh] [--home <abs>] [--dir <d>] [--json]")
 			}
 			return nil
 		},
@@ -150,6 +150,7 @@ func newRefreshCommand() *cobra.Command {
 			jsonOutput, _ := cmd.Flags().GetBool("json")
 			return runRefresh(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], refreshOptions{
 				planOnly:   planOnly,
+				fresh:      fresh,
 				dir:        dir,
 				home:       home,
 				jsonOutput: jsonOutput,
@@ -157,6 +158,7 @@ func newRefreshCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&planOnly, "plan", false, "Print the upgrade plan without changing the agent")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "Start with an empty conversation instead of continuing the last conversation")
 	cmd.Flags().StringVar(&dir, "dir", "", "Deployment directory")
 	cmd.Flags().StringVar(&home, "home", "", "Absolute instance home")
 	return cmd
@@ -164,6 +166,7 @@ func newRefreshCommand() *cobra.Command {
 
 type refreshOptions struct {
 	planOnly   bool
+	fresh      bool
 	dir        string
 	home       string
 	jsonOutput bool
@@ -208,8 +211,13 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	stopArgs := func() []string {
 		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
 	}
-	startArgs := func() []string {
-		return append([]string{"start", agent, "--json"}, scopeArgs()...)
+	startArgs := func(cont bool) []string {
+		base := []string{"start", agent}
+		if cont {
+			base = append(base, "--continue")
+		}
+		base = append(base, "--json")
+		return append(base, scopeArgs()...)
 	}
 	statusArgs := func() []string {
 		args := []string{"status", "--json"}
@@ -250,6 +258,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 	stopped := false
 	upgraded := false
 	started := false
+	conversation := ""
 
 	recordStep := func(step, status, detail string) {
 		steps = append(steps, refreshStep{Step: step, Status: status, Detail: detail})
@@ -266,11 +275,26 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		if !stopped {
 			return nil
 		}
-		if _, startErr := runFW(startArgs()...); startErr != nil {
+		if !opts.fresh {
+			if _, contErr := runFW(startArgs(true)...); contErr == nil {
+				started = true
+				conversation = "continued"
+				recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
+				return nil
+			} else {
+				recordStep("continue", "fallback", fmt.Sprintf("%s; starting fresh", contErr))
+			}
+		}
+		if _, startErr := runFW(startArgs(false)...); startErr != nil {
 			return startErr
 		}
 		started = true
-		recordStep("start", "started", "empty conversation; keeps name, identity, home and threads")
+		conversation = "empty"
+		if opts.fresh {
+			recordStep("start", "started", "empty conversation (--fresh); keeps name, identity, home and threads")
+		} else {
+			recordStep("start", "started", "empty conversation (fallback); keeps name, identity, home and threads")
+		}
 		return nil
 	}
 
@@ -338,7 +362,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 				Plan:     rawPlan,
 			}
 			if started {
-				outDoc.Conversation = "empty"
+				outDoc.Conversation = conversation
 			}
 			return json.NewEncoder(out).Encode(outDoc)
 		}
@@ -411,7 +435,7 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			Receipt:  rawReceipt,
 		}
 		if started {
-			outDoc.Conversation = "empty"
+			outDoc.Conversation = conversation
 		}
 		return json.NewEncoder(out).Encode(outDoc)
 	}
@@ -486,14 +510,14 @@ func isAgentRunning(runFW func(...string) (json.RawMessage, error), statusArgs [
 		return false, err
 	}
 	for _, row := range st.Instances {
-		if row.Instance == agent && row.Running != nil {
-			return *row.Running, nil
+		if row.Instance == agent {
+			return row.Running == nil || *row.Running, nil
 		}
 	}
 	for _, ag := range st.Agents {
 		for _, row := range ag.Instances {
-			if row.Instance == agent && row.Running != nil {
-				return *row.Running, nil
+			if row.Instance == agent {
+				return row.Running == nil || *row.Running, nil
 			}
 		}
 	}
