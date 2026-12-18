@@ -145,10 +145,17 @@ provider that OATS recorded stopped while its provider runs a harness there
 `E_PLAN_STALE` and a fresh plan to review.
 
 Modules move whole, with skills, instructions and hooks recomposed from the
-same sources as spawn. The soul body stays at its recorded commit, and member
-modules stay unchanged. `oats status` drift clears after the move. Start and
-restart keep the recorded copies; when they lag the lock they report drift
-and print the stop/upgrade command.
+same sources as spawn. By default the soul body stays at its recorded commit,
+and member modules stay unchanged. With `--members`, the upgrade also moves
+member modules to the member's current commit, recomposes the soul body from
+its current member commit (recording the new soul commit), and adds or removes
+member capabilities to match the soul's present list when those capabilities
+declare no lifecycle hooks (`spawn`, `retire`, `upgrade`, `launch`) and fill no
+provider slot (adding or removing a capability with a hook or provider slot
+refuses the whole plan with `E_UPGRADE_REFUSED` — respawn instead). `oats
+status` drift clears after the move. Start and restart keep the recorded
+copies; when they lag the lock they report drift and print the stop/upgrade
+command.
 
 Before commit, a failure restores composed home bytes only when no provider
 apply hook succeeded and no outcome is uncertain. A non-zero result must be
