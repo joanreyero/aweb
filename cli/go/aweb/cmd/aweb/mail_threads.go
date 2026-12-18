@@ -53,7 +53,8 @@ func newMailThreadsCmd() *cobra.Command {
 				if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 					return printOutput(cmd, answer, nil)
 				}
-				for _, thread := range answer.Conversations {
+				for i, thread := range answer.Conversations {
+					resp.Conversations[i] = thread.ConversationItem
 					states[thread.ConversationID] = thread.Thread
 				}
 			}

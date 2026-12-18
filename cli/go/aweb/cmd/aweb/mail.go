@@ -92,17 +92,20 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
+			personID := c.threadPersonID(ctx)
 			state := threadState{Questions: []threadQuestion{}}
 			if len(resp.Messages) > 0 {
 				// The window may leave out what closed a question.
-				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+				if _, read, err := readThreadWithPerson(ctx, c, conversationID, nil, personID); err != nil {
 					state.Unknown = err.Error()
 				} else {
 					state = read
 				}
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
-				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+				visible := *resp
+				visible.Messages = filterVisibleMessages(resp.Messages, personID)
+				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
 	}
