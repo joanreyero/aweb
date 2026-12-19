@@ -209,6 +209,8 @@ if (args[0] === "channel") {
   const chosen = args.includes("--draft-message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply")) { console.error("aweb: the service answered 503"); process.exit(1); }
+  if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
+  if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
 }
 `;
 
@@ -228,11 +230,15 @@ const result = (id, parent = null) => ({ line: { type: "user", parent_tool_use_i
 const EVENT = { type: "mail_event", message_id: MAIL, conversation_id: THREAD, encrypted: false };
 const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content, deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...meta } });
 
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined }) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+// `dir`: a run of an earlier bridge whose home this one starts in, as a stop and a start of the
+// same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
+// stop (SIGTERM) after that time, as `aweb stop` and a refresh do.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined }) {
+  const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  mkdirSync(home); mkdirSync(bin);
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl"]) rmSync(join(dir, name), { force: true });
+  mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
   writeFileSync(join(dir, "awakenings.jsonl"), awakenings.map((a) => `${JSON.stringify(a)}\n`).join(""));
@@ -243,9 +249,12 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   stderr.on("data", (chunk) => { shown += chunk; });
   if (typed) stdin.write(typed);
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
-  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals: new EventEmitter(), receivedWaitMs });
+  const signals = new EventEmitter();
+  const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
+  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs });
+  if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { status, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
+  return { status, dir, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
 }
 
 test("a mail is answered by the turn's text: drafts while it is written, the thinking line as a mail, then one reply under the drafts' ID", async (t) => {
@@ -558,6 +567,60 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
   assert.deepEqual(r.drafts, []);
   assert.deepEqual(r.client.map((c) => c.args), [["chat", "read", "--session-id=s-1", `--message-id=${MAIL}`]]);
   assert.match(r.shown, /Started\./, "the terminal shows what Claude writes");
+});
+
+// What the seat's client was asked, one line a run: `ack <id>`, `reply <id>`.
+const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
+const FIRST = "33333333-3333-4333-8333-333333333333";
+const SECOND = "44444444-4444-4444-8444-444444444444";
+
+// Seen on 19 December 2026: a mail that comes while the agent is in a turn waits in the bridge
+// until the turn ends (a developer's mails waited for hours). The seat's channel counts it as
+// handed over the moment the bridge has its line, and never presents it again; the service keeps
+// it unread. So a mail that waits must outlive a stop of the bridge: `aweb stop`, a refresh, a crash.
+test("a mail that waits behind a turn outlives a stop: the next bridge in the home gives it to Claude, in order, and one time", async (t) => {
+  const waiting = [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")];
+  // The agent is in a long turn (its first task) when two mails come, and it is stopped in it.
+  const busy = await bridge(t, { prompt: "Read TASK.md and start.", awakenings: waiting, turns: [[START, { wait: 5000 }, text(0, "Started.")]], stopAfterMs: 600 });
+  assert.deepEqual(busy.given, ["Read TASK.md and start."], busy.shown);
+  assert.deepEqual(acts(busy), [], "neither mail was given, so neither was marked read");
+
+  // It starts again in the same home. The seat's channel presents neither mail again.
+  const again = await bridge(t, { dir: busy.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")], [START, text(0, "One.")], [START, text(0, "Two.")]], stopAfterMs: 5000 });
+  assert.equal(again.given.length, 3, again.shown);
+  assert.equal(again.given[0], "OATS continued this session.", "the start's own prompt comes first");
+  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${FIRST}" conversation_id="${THREAD}" trust_status="verified">\nFirst?\n</channel>`);
+  assert.equal(again.given[2], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${SECOND}" conversation_id="${THREAD}" trust_status="verified">\nSecond?\n</channel>`);
+  assert.deepEqual(acts(again), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`]);
+  assert.deepEqual(again.client.filter((c) => c.args[1] === "reply").map((c) => c.body), ["One.\n", "Two.\n"]);
+
+  // One time: a mail whose turn started is not given again by a later start.
+  const third = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, text(0, "Fine.")]], stopAfterMs: 3000 });
+  assert.deepEqual(third.given, ["Go on."], third.shown);
+  assert.deepEqual(acts(third), []);
+});
+
+test("a mail that the channel hands over again while it waits is one turn", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, text(0, "One.")], [START, text(0, "Two.")]], stopAfterMs: 5000 });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.deepEqual(acts(r), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`]);
+});
+
+// The service answered 503 `database_unavailable` for some minutes on 19 December 2026. A mail
+// that is not marked read stays "Not picked up yet" for its sender, though the agent has it.
+test("marking a mail read is tried again when the service fails, and across a stop", async (t) => {
+  const once = await bridge(t, { awakenings: [mail()], turns: [[START, { wait: 400 }, text(0, "Yes.")]], files: ["fail-ack-once"], ackRetryMs: [50] });
+  assert.deepEqual(acts(once), [`ack ${MAIL}`, `ack ${MAIL}`, `reply ${MAIL}`], once.shown);
+  assert.equal(once.given.length, 1);
+
+  // The service still fails when the bridge stops: the next start marks the mail read, and does
+  // not give it to Claude again.
+  const failing = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["fail-ack"], ackRetryMs: [60_000] });
+  assert.deepEqual(acts(failing), [`ack ${MAIL}`, `reply ${MAIL}`], failing.shown);
+  rmSync(join(failing.dir, "fail-ack"));
+  const later = await bridge(t, { dir: failing.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")]], ackRetryMs: [60_000] });
+  assert.deepEqual(later.given, ["OATS continued this session."], later.shown);
+  assert.deepEqual(acts(later), [`ack ${MAIL}`]);
 });
 
 test("without a launch the bridge is Claude's own command, and without a seat it refuses", (t) => {
