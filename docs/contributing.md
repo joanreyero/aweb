@@ -83,6 +83,52 @@ GOCACHE=/tmp/go-build-aweb go test ./...
 ./scripts/e2e-oss-user-journey.sh
 ```
 
+### Thread scenarios
+
+`scripts/thread-scenarios.sh` runs every thread act of the aweb client
+against a real service, between two scratch agents, and prints `PASS` or
+`FAIL` for each check, then a table. A sends; B is the other side of each
+thread. It needs bash, `python3` and `timeout`.
+
+```bash
+scripts/thread-scenarios.sh --aweb <aweb executable> \
+  --a-home <A's identity home> --b-home <B's identity home> \
+  --a-name <A's name> --b-name <B's name> \
+  [--with-lifecycle --dir <organisation's folder> --soul <soul> \
+   [--team <team>] [--launch-config <name>]] [--only <n>]
+```
+
+- **Who it writes to.** Only A and B, and with `--with-lifecycle` the
+  `scratch-<random>` agent that it spawns itself. Both names must start with
+  `scratch-`, and `joan` is refused. Before the first mail it checks with
+  `workspace status` that each home is the agent named. A and B must not run
+  sessions: a running agent's wake reads and answers the mail, and the unread
+  counts go wrong (with `--dir`, the script refuses a running A or B).
+- **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
+  child (`--parent`), a thread opened by `mail ask`, re-parent and
+  `--parent none`, parents that cannot be (the thread itself, a loop, no
+  conversation: the client must refuse them or read no parent, by "The parent
+  of a thread" in `framework/docs/aweb-threads.md`), questions and answers,
+  resolve and reopen, the quiet lines (no message in the text output, no
+  unread, but in `--json`), an opening that stops after its parent line, and
+  a service that cannot be reached (a copy of A's home with
+  `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
+  both sides with `mail show --json`, `mail threads --state --json` and
+  `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
+  (`stop`, `start --continue`, `refresh`).
+- **A check that the client cannot do is a `FAIL`,** not a skip, with the
+  client's own words. `mail ask` asks only the person the home answers to
+  (`aweb who`'s `human_id`): the ask checks run only when that person is B,
+  else they fail and nothing is sent.
+- **The lifecycle commands** run from `--dir` without `--identity-home`, which
+  aweb refuses before a framework verb. `spawn --for-thread` sends its
+  starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the
+  script sets it to A's home for the spawn only.
+- **At the end, and also after a failure or an interrupt,** A resolves every
+  thread of the run (each subject starts with `scratch <run>`), and each
+  spawned agent is retired. Exit 0 means no check failed, 1 that one failed,
+  and 2 that the run was refused before its first mail.
+
 ## How to Add a REST Endpoint
 
 1. Add or update the route module under:
