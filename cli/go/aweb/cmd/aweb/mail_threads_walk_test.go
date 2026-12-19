@@ -27,8 +27,8 @@ type fakeMailService struct {
 	// reader is the reader's stable ID, and readerDID its key: the service
 	// gives a mail to the reader when its row names either.
 	reader, readerDID string
-	mu       sync.Mutex
-	requests map[string]int
+	mu                sync.Mutex
+	requests          map[string]int
 }
 
 // count notes one request of a kind.
