@@ -137,11 +137,12 @@ func TestThreadStateReadsLines(t *testing.T) {
 		}
 	})
 
-	t.Run("the person's rename answers no question", func(t *testing.T) {
+	t.Run("the person's rename is their next mail, and closes the question", func(t *testing.T) {
+		// What happens today, kept as it is: the client does not decide it.
 		rename := plainMailOf("r", person, agent, "title: A new name")
 		state := threadStateOfForPerson("thread", []awid.InboxMessage{ask(), rename}, binding, person.id())
-		if q := state.open(); q == nil || q.MessageID != "q" {
-			t.Fatalf("the rename closed the question: %+v", state.Questions)
+		if len(state.Questions) != 1 || state.Questions[0].State != questionAnswered || state.Questions[0].ClosedBy != "r" {
+			t.Fatalf("after the rename: %+v; want the question closed by r", state.Questions)
 		}
 	})
 
@@ -526,5 +527,31 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 	state := h.agent("show", "--conversation-id", conversation).thread(t).Thread
 	if len(state.Questions) != 1 || state.Questions[0].State != questionAnswered || state.Questions[0].ClosedBy != answered.MessageID {
 		t.Fatalf("the agent reads %+v; want the question answered by %s", state.Questions, answered.MessageID)
+	}
+}
+
+// The person renames a thread while a question of the agent is open in it.
+// The rename is a line in the text and the unread count, and, as any next
+// mail of the person, it closes the question today: both sides read the
+// question answered, closed by the rename. This test shows that behaviour; the
+// client does not decide it (Task task-d13-21).
+func TestPersonRenameWhileAQuestionIsOpen(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	h := newHelperWorld(t, ctx)
+	asked := h.agent("ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red", "--choice", "Blue").thread(t)
+	_ = h.agent("inbox")
+	rename := h.person("reply", asked.MessageID, "--body", "title: Colour of the page").thread(t)
+	if got := countOnly(t, h.agent("inbox", "--count-only")); got != 0 {
+		t.Fatalf("the agent's unread mail after the rename: %d; want 0", got)
+	}
+	if text := h.agentText("show", "--conversation-id", asked.ConversationID).ok(t); strings.Contains(text, "Colour of the page") {
+		t.Fatalf("the agent's show text shows the rename:\n%s", text)
+	}
+	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
+		questions := run.thread(t).Thread.Questions
+		if len(questions) != 1 || questions[0].State != questionAnswered || questions[0].ClosedBy != rename.MessageID {
+			t.Fatalf("the %s reads %+v; today the rename %s closes the question", who, questions, rename.MessageID)
+		}
 	}
 }

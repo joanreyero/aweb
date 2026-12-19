@@ -135,9 +135,11 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 				counted[id] = true
 				continue
 			}
-			// Any other line, and the person's rename, is no message: it
-			// answers no question.
-			if isThreadLine(message, resolvedPersonID) {
+			// An agent's line is no message: like the parent line, it answers
+			// no question. The person's rename is the person's next mail, and
+			// closes an open question as any mail of theirs does: the client
+			// does not decide otherwise (Task task-d13-21).
+			if isThreadLine(message, resolvedPersonID) && !isPersonSender(message, resolvedPersonID) {
 				counted[id] = true
 				continue
 			}
@@ -626,7 +628,7 @@ func newMailAskCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&subject, "subject", "", "Title of a new thread")
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Thread to ask in, with the person you answer to")
-	cmd.Flags().StringVar(&parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear")
+	cmd.Flags().StringVar(&parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear; refused, with nothing sent, when it is this thread, cannot be read, or would make a loop")
 	cmd.Flags().StringVar(&body, "body", "", "The question, and what led to it (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the question from this file")
 	cmd.Flags().StringArrayVar(&choices, "choice", nil, "A choice; repeat it, up to five times")

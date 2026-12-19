@@ -191,7 +191,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear (agents only)")
+	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear (agents only); refused, with nothing sent, when it is this thread, cannot be read, or would make a loop")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
