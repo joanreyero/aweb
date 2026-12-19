@@ -691,9 +691,12 @@ Plain `aweb mail threads` (`adjustVisibleThreadSummaries`,
 threads that it adjusts. It walks the reader's unread inbox once, in pages of 200, and counts
 each thread's unread lines from it, until each row's `unread_count` is accounted for (at most
 10 pages). When a row's last line looks like a line, it reads that thread's newest mails,
-newest first, one thread after another, to find the last mail that is not one. Both reads
-take the mail as the service stores it, with no identity check, as `inbox --count-only`
-does: each check costs a request. A row names the sender and the recipient that the service
+newest first, to find the last mail that is not one; it reads 8 threads at a time
+(`threadNewestReads`), and only these reads run side by side. Both reads take the mail as
+the service stores it, with no identity check, as `inbox --count-only` does: each check
+costs a request. They write no state of the client, so the reads side by side share nothing
+but the transport (`TestThreadNewestReadsCheckNoSenderAndWriteNothing`). A whole read checks
+each mail's sender, and stays one thread at a time. A row names the sender and the recipient that the service
 knows, so it decides a line only when it names the person. A thread is still read whole,
 as before, when the walk did not see all its unread mail, a mail of it is encrypted, its
 last line is empty, a line in it names neither the person as sender nor as recipient (a

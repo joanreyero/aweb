@@ -203,6 +203,13 @@ func TestTeamRosterReadAsksAgainForASenderItDoesNotList(t *testing.T) {
 	if got := check(client, "carol", carol); got != Verified || service.readCount() != 2 {
 		t.Fatalf("a member that joined: %q after %d reads; want verified after 2", got, service.readCount())
 	}
+	// The new read is the kept one: the new member's next mails, within the
+	// life, cost no read.
+	for mail := 2; mail <= 6; mail++ {
+		if got := check(client, "carol", carol); got != Verified || service.readCount() != 2 {
+			t.Fatalf("the new member's mail %d: %q after %d reads; want verified from the kept read, after 2", mail, got, service.readCount())
+		}
+	}
 	if got := check(client, "dave", dave); got != IdentityMismatch || service.readCount() != 3 {
 		t.Fatalf("a sender the roster never listed: %q after %d reads; want %q after 3", got, service.readCount(), IdentityMismatch)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -12,6 +13,14 @@ import (
 // threads: 10 pages of 200 rows. A thread whose unread mail the walk did not
 // all see is read whole.
 const threadWalkPages = 10
+
+// threadNewestReads is how many threads' newest mails are read at the same
+// time (Task task-hermione-86: the expert's yes of 19 December 2026; many
+// threads end with a line, such as a points update). Only these reads run
+// side by side. They check no sender and write no state of the client
+// (TestThreadNewestReadsCheckNoSenderAndWriteNothing); a whole read, which
+// checks each mail's sender, stays one at a time.
+const threadNewestReads = 8
 
 // adjustVisibleThreadSummaries gives each row of plain `aweb mail threads`
 // (without --state) the unread count and the last line that a reader of the
@@ -24,7 +33,8 @@ const threadWalkPages = 10
 //     inbox, read as rows (walkUnreadRows), which stops when each row's
 //     unread_count is accounted for;
 //   - a last line that looks like a line is replaced from the thread's
-//     newest mails, read as rows, newest first, one thread after another;
+//     newest mails, read as rows, newest first, threadNewestReads threads at
+//     a time;
 //   - a thread is read whole, as before, when the person cannot be known
 //     without it, the walk did not see all its unread mail, a mail of it is
 //     encrypted (a row cannot be read), its last line is empty, or a row read
@@ -47,20 +57,42 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		return
 	}
 	walked := walkUnreadLines(ctx, c, rows, personID, c.identity())
+	var newest []int
+	for i, row := range rows {
+		if walkSettles(row, walked[row.ConversationID]) && threadLineKey(row.LastMessagePreview) != "" {
+			newest = append(newest, i)
+		}
+	}
+	lasts := readNewestSideBySide(ctx, c, rows, newest, personID)
 	var whole []*awid.ConversationItem
-	for _, row := range rows {
-		if !adjustFromRows(ctx, c, row, walked[row.ConversationID], personID) {
+	for i, row := range rows {
+		counted := walked[row.ConversationID]
+		if !walkSettles(row, counted) {
 			whole = append(whole, row)
+			continue
+		}
+		var last *lastMessageRows
+		if threadLineKey(row.LastMessagePreview) != "" {
+			if !lasts[i].ok {
+				whole = append(whole, row)
+				continue
+			}
+			last = lasts[i].last
+		}
+		if counted != nil {
+			subtractHiddenUnread(row, counted.hidden)
+		}
+		if last != nil && last.lastIsLine {
+			setLastMessage(row, last.message)
 		}
 	}
 	adjustByWholeReads(ctx, c, whole)
 }
 
-// adjustFromRows gives row its unread count and last line from what the walk
-// counted of its unread mail and, when its last line looks like a line, from
-// its newest mails. It changes nothing and reports false when the rows cannot
-// settle it; the caller then reads the thread whole.
-func adjustFromRows(ctx context.Context, c messaging, row *awid.ConversationItem, counted *unreadLines, personID string) bool {
+// walkSettles reports whether what the walk counted of row's unread mail
+// settles its unread count. When it does not, the caller reads the thread
+// whole.
+func walkSettles(row *awid.ConversationItem, counted *unreadLines) bool {
 	if row.UnreadCount > 0 {
 		if counted == nil || counted.unread < row.UnreadCount || counted.unreadable {
 			return false
@@ -70,23 +102,36 @@ func adjustFromRows(ctx context.Context, c messaging, row *awid.ConversationItem
 			return false
 		}
 	}
-	if counted != nil && counted.undecided {
-		return false
+	return counted == nil || !counted.undecided
+}
+
+// newestRead is one thread's newest mails, read as rows; ok is false when
+// they cannot settle its last line (readLastMessageRows).
+type newestRead struct {
+	last *lastMessageRows
+	ok   bool
+}
+
+// readNewestSideBySide reads the newest mails of rows[i] for each i in which,
+// threadNewestReads threads at a time. Each read writes only its own entry of
+// the answer.
+func readNewestSideBySide(ctx context.Context, c messaging, rows []*awid.ConversationItem, which []int, personID string) []newestRead {
+	reads := make([]newestRead, len(rows))
+	slots := make(chan struct{}, threadNewestReads)
+	var wg sync.WaitGroup
+	for _, i := range which {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				<-slots
+				wg.Done()
+			}()
+			reads[i].last, reads[i].ok = readLastMessageRows(ctx, c, rows[i].ConversationID, personID)
+		}()
 	}
-	var last *lastMessageRows
-	if threadLineKey(row.LastMessagePreview) != "" {
-		var ok bool
-		if last, ok = readLastMessageRows(ctx, c, row.ConversationID, personID); !ok {
-			return false
-		}
-	}
-	if counted != nil {
-		subtractHiddenUnread(row, counted.hidden)
-	}
-	if last != nil && last.lastIsLine {
-		setLastMessage(row, last.message)
-	}
-	return true
+	wg.Wait()
+	return reads
 }
 
 // rowsToAdjust are the rows of a page that plain `mail threads` adjusts:

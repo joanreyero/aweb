@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -367,5 +369,113 @@ func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 		if len(adjusted) == 0 {
 			t.Fatalf("the %s's threads: no row is adjusted; the data should make some", side.who)
 		}
+	}
+}
+
+// countingResolver records each identity that a client asks it for.
+type countingResolver struct {
+	mu    sync.Mutex
+	asked []string
+}
+
+func (r *countingResolver) Resolve(_ context.Context, identifier string) (*awid.ResolvedIdentity, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, identifier)
+	return nil, fmt.Errorf("no identity in this test: %s", identifier)
+}
+
+// The newest-mail reads run threadNewestReads at a time, and only they do.
+// They check no sender and write no state of the client: each request is a
+// read of a thread's newest mail, the client asks its resolver for no
+// identity and writes no pin, and a mail comes back as the service sent it,
+// its signature unchecked (a check would mark this one failed). So the reads
+// side by side share nothing but the transport (Task task-hermione-86).
+func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
+	const person, agent = "did:aw:person", "did:aw:agent"
+	const threads = 3*threadNewestReads + 4
+	newest := map[string][]awid.InboxMessage{} // newest first
+	var rows []awid.ConversationItem
+	for i := 0; i < threads; i++ {
+		id := fmt.Sprintf("%08x-2222-4333-8444-555555555555", i+1)
+		words := awid.InboxMessage{MessageID: fmt.Sprintf("w%02d", i), ConversationID: id, FromDID: "did:key:z6MkAgent", FromStableID: agent,
+			FromAlias: "agent", ToStableID: person, Body: fmt.Sprintf("Words %d.", i), CreatedAt: "2026-12-19T10:00:00Z",
+			Signature: "bm90IGEgc2lnbmF0dXJl", SignedPayload: `{"body":"Other words."}`}
+		line := words
+		line.MessageID, line.Body, line.CreatedAt = fmt.Sprintf("p%02d", i), "parent: "+testParentUUID1, "2026-12-19T10:00:01Z"
+		newest[id] = []awid.InboxMessage{line, words}
+		rows = append(rows, awid.ConversationItem{ConversationID: id, ConversationType: "mail", LastMessagePreview: line.Body})
+	}
+
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	var other []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutPrefix(r.URL.Path, "/v1/messages/conversations/")
+		if r.Method != http.MethodGet || !ok || newest[id] == nil || r.URL.Query().Get("order") != "desc" {
+			mu.Lock()
+			other = append(other, r.Method+" "+r.URL.String())
+			mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		mu.Unlock()
+		// Each read waits until threadNewestReads are under way, or for a
+		// short time: reads one at a time are slow here, and never overlap.
+		for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			mu.Lock()
+			full := inFlight >= threadNewestReads
+			mu.Unlock()
+			if full {
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: newest[id]})
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &countingResolver{}
+	raw.SetResolver(resolver)
+	pins, pinFile := awid.NewPinStore(), filepath.Join(t.TempDir(), "known_agents.yaml")
+	raw.SetPinStore(pins, pinFile)
+	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person}}
+	c.Client.SetStableID(person)
+
+	resp := &awid.ConversationsResponse{Conversations: rows}
+	adjustVisibleThreadSummaries(context.Background(), c, resp)
+	for i, row := range resp.Conversations {
+		if want := fmt.Sprintf("Words %d.", i); row.LastMessagePreview != want {
+			t.Fatalf("row %d: last line %q; want %q", i, row.LastMessagePreview, want)
+		}
+	}
+	if most != threadNewestReads || len(other) != 0 {
+		t.Fatalf("at most %d reads at a time, and the other requests %v; want %d, and none", most, other, threadNewestReads)
+	}
+	if len(resolver.asked) != 0 || len(pins.Pins) != 0 || len(pins.Addresses) != 0 {
+		t.Fatalf("the reads checked senders: the resolver was asked %v, pins %v %v", resolver.asked, pins.Pins, pins.Addresses)
+	}
+	if _, err := os.Stat(pinFile); !os.IsNotExist(err) {
+		t.Fatalf("the reads wrote the pin file: %v", err)
+	}
+
+	// The mail comes back as the service sent it.
+	id := rows[0].ConversationID
+	last, ok := readLastMessageRows(context.Background(), c, id, person)
+	var sent awid.InboxMessage
+	if data, err := json.Marshal(newest[id][1]); err != nil || json.Unmarshal(data, &sent) != nil {
+		t.Fatal(err)
+	}
+	if !ok || !last.lastIsLine || last.message == nil || !reflect.DeepEqual(*last.message, sent) {
+		t.Fatalf("the newest mail %+v (ok %v); want the service's row unchanged, %+v", last, ok, sent)
 	}
 }

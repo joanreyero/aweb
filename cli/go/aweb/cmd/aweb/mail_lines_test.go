@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -746,6 +747,7 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 	person := "did:aw:person"
 	reads := map[string]int{}
 	inbox, other := 0, 0
+	var mu sync.Mutex // the newest mails of threads are read side by side
 	mails := func(id string) []awid.InboxMessage {
 		mail := func(n, body string) awid.InboxMessage {
 			return awid.InboxMessage{MessageID: n + id, ConversationID: id, FromStableID: "did:aw:agent", ToStableID: person,
@@ -754,6 +756,8 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 		return []awid.InboxMessage{mail("m-", "Work starts."), mail("l-", "thinking: on it")}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/messages/inbox" {
 			inbox++
