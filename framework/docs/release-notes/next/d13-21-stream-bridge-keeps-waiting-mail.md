@@ -8,10 +8,26 @@
   service. Now the bridge keeps each such message as a file in the home
   (`.aweb-stream/waiting/`) until it is marked read, and the next start gives
   Claude the messages that waited, in their order, after its own prompt. A
-  message whose turn had started is not given again, and a message that the
-  channel hands over again is not a second turn. When marking a message read
-  fails (the service answers 503), the bridge tries again on a timer and at
-  the next start; before, the message stayed unread for good
-  ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent that runs
-  gets the fix with a refresh. Refresh it when no mail waits in its bridge:
-  the old bridge still loses the mails that wait when it stops.
+  message that Claude took is not given again, a message that Claude read and
+  did not take is, and a message that the channel hands over again is not a
+  second turn. A bridge that is told to stop gives Claude nothing more. When
+  marking a message read fails (the service answers 503), the bridge tries
+  again on a timer and at the next start; before, the message stayed unread
+  for good ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent
+  that runs gets the fix with a refresh. Refresh it when no mail waits in its
+  bridge: the old bridge still loses the mails that wait when it stops.
+- **The stream form knows Claude's own turns.** When a background task ends,
+  Claude starts a turn by itself. Before, the bridge did not see it: it gave
+  Claude a waiting mail in the middle of that turn, and sent the text of
+  Claude's own turn as the mail's reply. Now the bridge gives Claude nothing
+  while any turn of Claude's runs (`system/init` to `result`), and the mail's
+  turn starts where Claude echoes the mail (`--replay-user-messages`): only
+  what Claude writes after it is the answer.
+
+## Changed
+
+- **The stream form gives the person's mail first.** Of the messages that
+  wait behind a turn, a message of the seat's own person (verified, and the
+  `human_id` of `aweb who`) is given before the others; the person's messages
+  keep their order, and so do the others
+  ([aweb.messaging](../aweb-messaging.md#the-stream-form)).

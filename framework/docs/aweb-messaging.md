@@ -360,7 +360,9 @@ What the bridge does with each thing that arrives:
   ([Live drafts of a mail](../../docs/mail-and-chat.md), at most one each
   100 ms). When the turn ends it sends the text as one signed mail, under the
   drafts' message ID (`aweb mail reply --draft-message-id`). The mail is
-  marked read when Claude takes it.
+  marked read when Claude takes it: Claude echoes each message that it takes
+  (`--replay-user-messages`, with the message's `uuid`), and the bridge's turn
+  starts there.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is
   whole. It is not part of the reply.
@@ -414,11 +416,29 @@ Its limits:
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
-- Turns run one at a time, in the order in which they arrived. A mail does
-  not interrupt a turn: it waits until the turns before it ended. In
-  `claude -p` a turn stays open while the agent's background work runs, so a
-  mail can wait for a long time (hours, for a developer that runs a long test
-  in the background).
+- Turns run one at a time. A turn ends at Claude's `result`. A mail does not
+  interrupt a turn: it waits until the turns before it ended, and a turn can
+  last a long time (hours, for a developer that waits in its turn for a long
+  test).
+- **The person's mail goes first.** Of the messages that wait, a message of
+  the seat's own person is given first, after the start's own prompt. The
+  person's messages keep their order, and so do the others. A message is the
+  person's when the channel verified its sender (`verified="true"`), the
+  sender's ID chain ends in a person's own certificate (`responsibility` says
+  `kind: "human"` and a valid identity), and that person is the seat's own
+  (`human_id` of `aweb who --json`, which the bridge asks at its start). A
+  sender that only says so in its text or its name is not. The start waits for
+  that answer for at most 5 s before it gives Claude anything; when there is
+  none, messages wait in the order they came, and the bridge asks again
+  (after 5 s, 15 s, 1 min, then every 5 min).
+- **Claude's own turns.** When a background task of the agent ends, Claude
+  starts a turn by itself. Every turn of Claude's starts with `system/init`
+  and ends with `result`, so the bridge knows it: it gives Claude no message
+  while any turn runs, and a turn of Claude's own answers nobody (its text
+  shows on the terminal only). Where Claude starts such a turn an instant
+  before the bridge gives a message, Claude takes the message in the middle of
+  that turn, at a tool's result; only what Claude writes after its echo of the
+  message is the answer.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
   bridge has it, and does not present it again; the service keeps it unread
@@ -426,11 +446,21 @@ Its limits:
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (mode 0600; it holds the sender's
   text). After a stop, a refresh or a crash, the next start gives Claude the
-  messages that waited, in their order, after the start's own prompt and
-  before any new one. A message whose turn had started is not given again: it
-  is only marked read. A message that the channel hands over again while the
-  bridge has it is not a second turn. A file there that is not a record of the
-  bridge is named on the terminal and left in place.
+  messages that waited, in their order (the person's first), after the start's
+  own prompt and before any new one. A bridge that is told to stop gives
+  Claude nothing more: what waits stays for the next start. A message that the
+  channel hands over again while the bridge has it is not a second turn. A
+  file there that is not a record of the bridge is named on the terminal and
+  left in place.
+- **One time.** A message that Claude took (it echoed it) is never given
+  again, also when the bridge stops before it marked the message read: the
+  next start only marks it read. A message that Claude read from its input
+  and did not take is given again: Claude ends with the bridge, and only the
+  bridge sends a reply, so that message has no answer anywhere. The one gap is
+  a crash between Claude's echo and the bridge's record of it, the same moment
+  of one process: then the message is given a second time. A stop that cuts
+  the turn of a message that Claude took leaves that message with no reply:
+  the terminal says so at the stop, and the next start does not tell Claude.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7

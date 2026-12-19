@@ -146,6 +146,11 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | A mail that the channel hands over again while it waits is one turn | the same file: "a mail that the channel hands over again while it waits is one turn" |
   | Marking a mail read when the service answers 503 is tried again, also across a stop | the same file: "marking a mail read is tried again when the service fails, and across a stop" |
   | A mail whose fetch fails (503) is presented by the next replay of unread mail, one time | `packages/channel-core/test/channel_core_dispatch.test.ts`: "a mail whose fetch fails is not marked handed over, and the next unread replay presents it once" |
+  | A mail of the agent's person that waits goes before the agents' mails; each keeps its order, also across a stop | `framework/test/aweb-messaging-stream-bridge.test.mjs`: "a mail of the seat's person that waits goes first: the person's keep their order, and so do the others" |
+  | A turn that the agent starts by itself (a background task ended) answers no mail, and no mail is given while it runs | the same file: "a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs" |
+  | A mail that the agent takes in the middle of a turn of its own is answered by what follows only | the same file: "a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer" |
+  | An agent that is told to stop is given no more mail: what waits stays for the next start | the same file: "a bridge that stops gives Claude nothing more: a mail that waits stays in the home" |
+  | One time: a mail that the agent read and did not take before a stop is given again; a mail it took is not | the same file: "one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not" |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the

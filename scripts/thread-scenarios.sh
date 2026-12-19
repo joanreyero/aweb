@@ -1295,6 +1295,11 @@ scenario_13() {
   covered "a mail that the channel hands over again while it waits is one turn" "$BRIDGE_TEST, 'a mail that the channel hands over again while it waits is one turn'"
   covered "marking a mail read when the service answers 503 is tried again, also across a stop" "$BRIDGE_TEST, 'marking a mail read is tried again when the service fails, and across a stop'"
   covered "a mail whose fetch fails (503) is presented by the next replay of unread mail, one time" "$CHANNEL_TEST, 'a mail whose fetch fails is not marked handed over, and the next unread replay presents it once'"
+  covered "a mail of the agent's person that waits goes before the agents' mails; each keeps its order, also across a stop" "$BRIDGE_TEST, 'a mail of the seat's person that waits goes first: the person's keep their order, and so do the others'"
+  covered "a turn that the agent starts by itself (a background task ended) answers no mail, and no mail is given while it runs" "$BRIDGE_TEST, 'a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs'"
+  covered "a mail that the agent takes in the middle of a turn of its own is answered by what follows only" "$BRIDGE_TEST, 'a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer'"
+  covered "an agent that is told to stop is given no more mail: what waits stays for the next start" "$BRIDGE_TEST, 'a bridge that stops gives Claude nothing more: a mail that waits stays in the home'"
+  covered "one time: a mail that the agent read and did not take before a stop is given again; a mail it took is not" "$BRIDGE_TEST, 'one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not'"
 }
 
 # --- The run ---------------------------------------------------------------------------------------
