@@ -8851,15 +8851,9 @@ function startSession(home, o) {
   const makeLaunchController = () => engaged ? promptController(realHome, id, { harness: launchHarness, channel, command }, o.io, originalHomeIdentity) : null;
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
-  // A resumed interactive Claude session is watched for its resume-cost dialog once it runs (after
-  // the record): the pane's identity is read at its creation, as the controller reads it. A headless
-  // stream-bridge wrapper (`claude -p`) has no interactive resume-cost dialog.
-  const isStreamWrapper = (() => {
-    const exe = launchPlan?.recipe?.executable;
-    if (typeof exe !== "string" || !isAbsolute(exe)) return false;
-    try { return readFileSync(exe, "utf8").slice(0, 1024).includes("aweb.messaging:claude-stream-bridge:1"); } catch { return false; }
-  })();
-  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude" && !isStreamWrapper;
+  // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
+  // the pane's identity is read at its creation, as the controller reads it.
+  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude";
   let resumeTarget = null;
   checkRoots();
   // The launch's one native start; every render of its window command reuses it.

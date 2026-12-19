@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
+import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
+import { startInstanceSession } from "../lib/core.mjs";
 import { readBridgeArgs } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
 
@@ -165,4 +167,36 @@ test("session start --continue: refuses bad flag combinations without starting",
   const withModel = spawnSync(process.execPath, [CLI, "session", "start", "--continue", "--model", "x", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
   assert.notEqual(withModel.status, 0);
   assert.equal(JSON.parse(withModel.stdout).error.code, "E_BAD_ARGS");
+});
+
+test("session start --continue: refuses unproven harnesses (codex, antigravity) with E_CONTINUE_UNAVAILABLE", async (t) => {
+  for (const harness of ["codex", "antigravity"]) {
+    const { fx } = makeFixture(t);
+    const { home } = await fx.spawn("dev", { name: `seat-${harness}`, noLaunch: true });
+    const metaPath = join(home, "instance.json");
+    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    meta.harness = harness;
+    if (meta.launch) meta.launch.harness = harness;
+    writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n");
+
+    const res = spawnSync(process.execPath, [CLI, "session", "start", "--continue", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+    assert.notEqual(res.status, 0, `${harness} must refuse --continue`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.error.code, "E_CONTINUE_UNAVAILABLE", `${harness}: ${res.stdout}`);
+    assert.match(parsed.error.message, /resume-unproven/);
+  }
+});
+
+test("session start --continue: refuses a session-provider home with E_CONTINUE_UNAVAILABLE", async (t) => {
+  const fx = providerDeployment(t);
+  const { home } = await fx.launch("seat-prov");
+  const plan = fx.cli(["instance", "stop", "seat-prov", "--plan", "--json"]).json();
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const applied = fx.cli(["instance", "stop", "seat-prov", "--apply", "--plan-revision", plan.result.planRevision, "--idempotency-key", "stop-prov", "--json"]).json();
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+
+  await assert.rejects(
+    fx.inEnv(() => startInstanceSession(home, { continue: true })),
+    (e) => e.code === "E_CONTINUE_UNAVAILABLE" && /session provider/.test(e.message),
+  );
 });

@@ -12,11 +12,17 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
 
 const codeRefreshSelfRefused = "refresh_self_refused"
+const codeRefreshStartFailed = "refresh_start_failed"
+
+// refreshPostStartSettle is how long refresh waits after starting the agent
+// before checking liveness via `status --json`. Tests may set it to 0.
+var refreshPostStartSettle = time.Second
 
 type frameworkEnvelope struct {
 	OK     bool            `json:"ok"`
@@ -271,12 +277,35 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		}
 	}
 
+	verifyAliveAfterStart := func() error {
+		if refreshPostStartSettle > 0 {
+			select {
+			case <-time.After(refreshPostStartSettle):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		alive, err := isAgentConfirmedRunning(runFWRaw, statusArgs(), agent)
+		if err != nil {
+			recordStep("start", "failed", fmt.Sprintf("could not verify session is running: %v", err))
+			return refuse(codeRefreshStartFailed, "%s started but liveness could not be verified: %v", agent, err)
+		}
+		if !alive {
+			recordStep("start", "failed", "harness is not running after start")
+			return refuse(codeRefreshStartFailed, "%s failed to stay running after start (harness exited)", agent)
+		}
+		return nil
+	}
+
 	restartIfStopped := func() error {
 		if !stopped {
 			return nil
 		}
 		if !opts.fresh {
 			if _, contErr := runFW(startArgs(true)...); contErr == nil {
+				if err := verifyAliveAfterStart(); err != nil {
+					return err
+				}
 				started = true
 				conversation = "continued"
 				recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
@@ -287,6 +316,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		}
 		if _, startErr := runFW(startArgs(false)...); startErr != nil {
 			return startErr
+		}
+		if err := verifyAliveAfterStart(); err != nil {
+			return err
 		}
 		started = true
 		conversation = "empty"
@@ -518,6 +550,33 @@ func isAgentRunning(runFW func(...string) (json.RawMessage, error), statusArgs [
 		for _, row := range ag.Instances {
 			if row.Instance == agent {
 				return row.Running == nil || *row.Running, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// isAgentConfirmedRunning returns true only when `status --json` reports
+// `running: true` for agent. Used after start to detect a harness that died
+// immediately on launch.
+func isAgentConfirmedRunning(runFW func(...string) (json.RawMessage, error), statusArgs []string, agent string) (bool, error) {
+	raw, err := runFW(statusArgs...)
+	if err != nil {
+		return false, err
+	}
+	var st statusResult
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return false, err
+	}
+	for _, row := range st.Instances {
+		if row.Instance == agent {
+			return row.Running != nil && *row.Running, nil
+		}
+	}
+	for _, ag := range st.Agents {
+		for _, row := range ag.Instances {
+			if row.Instance == agent {
+				return row.Running != nil && *row.Running, nil
 			}
 		}
 	}
