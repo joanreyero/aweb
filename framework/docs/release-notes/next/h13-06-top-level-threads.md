@@ -15,14 +15,24 @@
   key: not known, never `false`
   ([the row](../desktop-cli-api.md#row-top-level-threads)). The text of status
   does not change. An `oats souls --json` soul row that declares it carries
-  `topLevelThreads: true`. `aweb org check` warns, and does not fail, for a
-  team of `aweb-org.yaml` that lists souls and none that may hold top-level
-  threads ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).
+  `topLevelThreads: true`. `aweb org check` reads the souls from this host's
+  cache only, and warns, and does not fail, for a team of `aweb-org.yaml` that
+  lists souls and none that may hold top-level threads; a team whose souls
+  this host has not read is "Not checked"
+  ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).
   A fact for the apps: no client enforces it. `aweb-agent`, the soul that
   comes with aweb, declares it. Add the key to a committed soul only once
   every deployment reading it runs this release: an earlier kernel refuses it.
 
 ## Changed
+
+- **`aweb refresh` writes the record of top-level threads.** A home whose
+  record is not what its soul says is not current: the first `aweb refresh`
+  of an agent spawned before this release stops it, writes the record and
+  starts it again, also when nothing else moved. Its plan says
+  `top-level threads: not recorded → true`.
+- **`aweb org check` no longer says "This reads only the file."** after what
+  it did not check: it now also reads the souls, from this host's cache.
 
 - **A spawn of a soul whose `soul.yaml` is not valid says why.** The refusal
   `E_SOUL_UNKNOWN` ("no soul … among the confirmed members …") now names the

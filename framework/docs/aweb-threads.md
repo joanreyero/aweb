@@ -180,9 +180,21 @@ one such soul: its coordinator.
   never `false`, and the client decides by its own rule until an
   `aweb refresh` of the agent records it. The text of `aweb status` does not
   show it.
-- **What `aweb org check` says.** It warns, and does not fail, for each team
-  of `aweb-org.yaml` that lists souls and none of them with
-  `threads.topLevel: true`: `team <team>: no soul may hold top-level threads`.
+- **What `aweb org check` says.** After the file is valid, it reads the souls
+  each team offers, from this host's cache only: it reaches no remote, changes
+  nothing in the cache, and reads each repository at the head this host last
+  read. It warns, and does not fail, for each team of `aweb-org.yaml` that
+  lists souls and none of them with `threads.topLevel: true`:
+  `Warning: team <team>: no soul may hold top-level threads.` A team that
+  lists no soul gets no warning. When a team may take a soul from a repository
+  or a package this host has not read (a start of an agent here reads it), the
+  check says `Not checked: whether team <team> has a soul that may hold
+  top-level threads: this host has not read <what>.`, and exits 0. Under
+  `--json`, `warnings` holds each warning, and `top_level_threads` the read:
+  `{"teams": [{"team", "topLevelThreads", "unread"}]}`, where
+  `topLevelThreads` is `null` and `unread` names what was not read for a team
+  that is not known, or `{"teams": null, "error": {"code", "message"}}` when
+  the souls could not be read at all.
 - **Nothing enforces it.** The field only says the fact: an app uses it to
   decide where a thread goes, and no client refuses a thread by it.
 
