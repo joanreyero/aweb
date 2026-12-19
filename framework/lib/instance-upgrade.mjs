@@ -78,7 +78,8 @@ import {
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
-import { recordedTopLevelThreads, soulHoldsTopLevelThreads, topLevelThreadsRecord } from "./top-level-threads.mjs";
+import { recordedTopLevelThreads, soulHoldsTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
+import { parseConfigData } from "./config-data.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -617,8 +618,9 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
     let discovery = null,
       freshResolution = null,
       soulPlan = null,
-      // Feature top-level-threads: the definition of the soul a members upgrade moves to.
-      targetSoulDefinition = null;
+      // Feature top-level-threads: what the record must say after this upgrade (true, false, or null for no
+      // record), or undefined when this upgrade does not decide it (no --members, and no undo).
+      threadsTarget;
     if (members && !opts.undo) {
       const local = loadLocal(deployment).local;
       // In an organisation directory, oats.framework comes from the running build's
@@ -687,7 +689,10 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           to: { commit: soulEntry.commit },
           moved: soulEntry.commit !== soulMeta.commit,
         };
-        targetSoulDefinition = soulEntry.definition;
+        threadsTarget = soulHoldsTopLevelThreads(soulEntry.definition);
+      } else {
+        // A package soul does not move here: the record is its soul's at the recorded commit.
+        threadsTarget = await recordedSoulTopLevelThreads(name, soulMeta, opts.remoteOptions);
       }
     }
     const ids = [
@@ -1097,12 +1102,19 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           moved: true,
         };
       }
+      // An undo restores the previous home's record of top-level threads, a missing one included.
+      threadsTarget = recordedTopLevelThreads(prevHome.meta);
     }
+    // Feature top-level-threads: a record that is not what this upgrade decides is a change of its own,
+    // so `aweb refresh` writes it also when nothing else moves.
+    const threadsNow = recordedTopLevelThreads(meta);
+    const threadsPlan = threadsTarget !== undefined && threadsTarget !== threadsNow ? { from: threadsNow, to: threadsTarget } : null;
     const hasChanges =
       moving.length > 0 ||
       added.length > 0 ||
       removed.length > 0 ||
-      soulPlan?.moved === true;
+      soulPlan?.moved === true ||
+      threadsPlan !== null;
     if (opts.undo && !hasChanges)
       throw fail(
         "E_UPGRADE_UNDO",
@@ -1217,6 +1229,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       workBriefing,
       moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
+      ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
       kept,
       lock,
     };
@@ -1229,6 +1242,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       ...(members ? { members: true } : {}),
       modules: moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
+      ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
       kept,
       memberDrift,
       homeChangedSinceSpawn,
@@ -1244,13 +1258,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       soulAgentsMd: body,
       targetSoul: soulPlan?.moved ? soul : null,
       prevHomeSoul: opts.undo && soulPlan?.moved ? prevHome?.meta?.workspace?.soul ?? null : null,
-      // Feature top-level-threads: what the record says once the soul moved: the new soul's
-      // `threads.topLevel`, or on an undo the previous home's record.
-      targetTopLevelThreads: soulPlan?.moved
-        ? opts.undo
-          ? recordedTopLevelThreads(prevHome?.meta)
-          : soulHoldsTopLevelThreads(targetSoulDefinition)
-        : null,
+      threadsPlan,
       blocks,
       workBriefing,
       lock,
@@ -1271,6 +1279,19 @@ export async function planUpgrade(ctx, root, name, opts = {}) {
   }
 }
 
+/** Feature top-level-threads: whether the soul a home records (`meta.workspace.soul`: a package soul, which
+ *  `--members` does not move) says `threads.topLevel: true`, from its soul.yaml at the recorded commit: the
+ *  file whose AGENTS.md the upgrade reads. A file that cannot be read or parsed is E_UPGRADE_SOUL. */
+async function recordedSoulTopLevelThreads(name, soul, remoteOptions) {
+  const file = `${soul.package?.path}/soul.yaml`;
+  let bytes;
+  try { ({ bytes } = await remote.readRemoteFile(refForKey(soul.repoKey), soul.commit, file, remoteOptions)); }
+  catch { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml cannot be read at recorded commit ${soul.commit}; restore access to that commit or respawn`); }
+  let definition;
+  try { definition = parseConfigData(bytes, { format: "yaml" }).value; }
+  catch (e) { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml at recorded commit ${soul.commit} cannot be read as YAML: ${e.message}`); }
+  return soulHoldsTopLevelThreads(definition);
+}
 function derivedMetadata(p, tx, receipt) {
   const { meta, resolution, home } = p,
     outcome = tx.outcome;
@@ -1494,12 +1515,9 @@ function derivedMetadata(p, tx, receipt) {
             },
       }
     : meta.workspace;
-  // Feature top-level-threads: the record follows the soul: rewritten when it moved, kept otherwise.
-  const { topLevelThreads: _recordedTopLevelThreads, ...unthreaded } = meta;
-  const topLevelThreads = p.targetSoul ? p.targetTopLevelThreads === true : recordedTopLevelThreads(meta);
   return {
-    ...unthreaded,
-    ...topLevelThreadsRecord(topLevelThreads),
+    // Feature top-level-threads: the record this upgrade decided, else the home's as it is.
+    ...(p.threadsPlan ? withTopLevelThreads(meta, p.threadsPlan.to) : meta),
     workspace,
     modules,
     providers: clone(resolution.payloads ?? meta.providers ?? {}),
@@ -2000,12 +2018,14 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         p.plan.modules.length > 0 ||
         (p.plan.added?.length > 0) ||
         (p.plan.removed?.length > 0) ||
-        p.plan.soul?.moved === true;
+        p.plan.soul?.moved === true ||
+        p.plan.topLevelThreads !== undefined;
       const memberFields = {
         ...(p.plan.members ? { members: true } : {}),
         ...(p.plan.added !== undefined ? { added: p.plan.added } : {}),
         ...(p.plan.removed !== undefined ? { removed: p.plan.removed } : {}),
         ...(p.plan.soul !== undefined ? { soul: p.plan.soul } : {}),
+        ...(p.plan.topLevelThreads !== undefined ? { topLevelThreads: p.plan.topLevelThreads } : {}),
       };
       if (!hasChanges) {
         const complete = {

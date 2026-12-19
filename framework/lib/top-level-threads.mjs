@@ -3,20 +3,31 @@
  *  agent's soul, `threads: { topLevel: true }` in its soul.yaml (docs/soul.schema.json refuses any other
  *  value, and any other key under `threads:`).
  *
- *  The kernel records it in the home's instance.json at spawn, from the soul it spawned
- *  (`topLevelThreads: true`, absent when false), and `oats instance upgrade` rewrites it when the soul
- *  moved (lib/instance-upgrade.mjs), so the value is always that of the instance's recorded soul. Every
- *  `oats status --json` instance row says it as a boolean (lib/instance-listing.mjs); a home without the
- *  record reads false. It is a fact for the apps that show threads, never a permission: no client
- *  enforces it, and like the colour it is a record in the agent's own home. A leaf: status loads it. */
+ *  The kernel records it in the home's instance.json, `topLevelThreads: true | false`: at spawn, from the
+ *  soul it spawned, and at `oats instance upgrade --members` (`aweb refresh`), from the soul the home then
+ *  records, whenever the record is not that value: also when the soul did not move, so a refresh is how a
+ *  home spawned before the feature gets it (lib/instance-upgrade.mjs). An `oats status --json` instance row
+ *  says the record's value, and leaves the field out for a home without a record: not known, which a
+ *  client must not read as false (lib/instance-listing.mjs). It is a fact for the apps that show threads,
+ *  never a permission: no client enforces it, and like the colour it is a record in the agent's own home.
+ *  A leaf: status loads it. */
 export const TOP_LEVEL_THREADS_FEATURE = "top-level-threads";
 
 /** Whether a soul definition (a soul.yaml value) says its agents may hold top-level threads. */
 export const soulHoldsTopLevelThreads = (definition) => definition?.threads?.topLevel === true;
 
-/** Whether an instance record (instance.json) says so: exactly `true`, anything else false. */
-export const recordedTopLevelThreads = (meta) => meta?.topLevelThreads === true;
+/** The instance record's (instance.json) value: true or false, or null when it records none (a home
+ *  spawned before the feature, or a value that is not a boolean). */
+export const recordedTopLevelThreads = (meta) => (typeof meta?.topLevelThreads === "boolean" ? meta.topLevelThreads : null);
 
-/** The instance record's field for `value`: `{ topLevelThreads: true }` when true, else nothing, so a
- *  home whose soul does not declare it records nothing new. */
-export const topLevelThreadsRecord = (value) => (value === true ? { topLevelThreads: true } : {});
+/** A status row's field for the record `meta`: `{ topLevelThreads }` when it records a value, else nothing. */
+export function topLevelThreadsRow(meta) {
+  const value = recordedTopLevelThreads(meta);
+  return value === null ? {} : { topLevelThreads: value };
+}
+
+/** The record `meta` holding `value`: true or false sets it, null takes it away. */
+export function withTopLevelThreads(meta, value) {
+  const { topLevelThreads: _recorded, ...rest } = meta;
+  return value === null ? rest : { ...rest, topLevelThreads: value };
+}

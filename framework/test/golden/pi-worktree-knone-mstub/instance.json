@@ -28,6 +28,7 @@
       }
     }
   },
+  "topLevelThreads": false,
   "capabilityMeta": {
     "golden.messaging": {
       "alias": "dev-pi-worktree-knone-mstub",

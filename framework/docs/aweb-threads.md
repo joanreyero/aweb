@@ -158,6 +158,34 @@ thread on top instead.
 In a resolved thread, the box where the person writes says that a message
 makes the thread active again.
 
+## Who may hold a top-level thread
+
+Which agents may hold a top-level thread with the person (a thread with no
+parent) is a fact of their soul, in its `soul.yaml`:
+
+```yaml
+threads: { topLevel: true }
+```
+
+It is a boolean, and absent means `false`. Any other value, and any other key
+under `threads:`, is refused as every bad soul key is
+([souls-and-instances.md](souls-and-instances.md)). Each team has at least
+one such soul: its coordinator.
+
+- **What a client reads.** An agent's row of `aweb status --json` has
+  `topLevelThreads`, `true` or `false`: the value of the agent's soul as it
+  was spawned, or, after `aweb refresh`, of the refreshed soul
+  ([the row](desktop-cli-api.md#row-top-level-threads)). The row of an
+  agent spawned before aweb knew the key has no `topLevelThreads`: not known,
+  never `false`, and the client decides by its own rule until an
+  `aweb refresh` of the agent records it. The text of `aweb status` does not
+  show it.
+- **What `aweb org check` says.** It warns, and does not fail, for each team
+  of `aweb-org.yaml` that lists souls and none of them with
+  `threads.topLevel: true`: `team <team>: no soul may hold top-level threads`.
+- **Nothing enforces it.** The field only says the fact: an app uses it to
+  decide where a thread goes, and no client refuses a thread by it.
+
 ## The quiet lines: a thread's state, a thread that starts, a thread's title
 
 Three more mails with a marked first line, like the parent line. Each is a

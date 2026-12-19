@@ -1598,6 +1598,8 @@ async function instanceUpgradeCmd(name, bail) {
       if (result.soul.moved) console.log(`  soul ${result.soul.name}: ${result.soul.from.commit.slice(0,12)} → ${result.soul.to.commit.slice(0,12)}`);
       else if (planOnly) console.log(`  soul ${result.soul.name}: current (${result.soul.to.commit.slice(0,12)})`);
     }
+    // Feature top-level-threads: the home's record, set to its soul's value (or restored by an undo).
+    if (result.topLevelThreads) { const said = (v) => (v === null ? "not recorded" : String(v)); console.log(`  top-level threads: ${said(result.topLevelThreads.from)} → ${said(result.topLevelThreads.to)}`); }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);

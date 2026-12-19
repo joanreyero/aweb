@@ -24,6 +24,7 @@
       }
     }
   },
+  "topLevelThreads": false,
   "capabilityMeta": {
     "golden.messaging": {
       "alias": "dev-pi-checkout-knone-mstub",

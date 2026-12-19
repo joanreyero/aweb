@@ -24,6 +24,7 @@
       }
     }
   },
+  "topLevelThreads": false,
   "capabilityMeta": {
     "golden.knowledge": {
       "state": "STATE.md",

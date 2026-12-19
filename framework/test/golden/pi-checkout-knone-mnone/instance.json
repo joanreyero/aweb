@@ -24,6 +24,7 @@
       }
     }
   },
+  "topLevelThreads": false,
   "capabilities": [
     {
       "id": "oats.core",

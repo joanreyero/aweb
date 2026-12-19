@@ -25,6 +25,7 @@
       }
     }
   },
+  "topLevelThreads": false,
   "capabilityMeta": {
     "golden.messaging": {
       "alias": "dev-claude-attached-knone-mstub",

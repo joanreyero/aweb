@@ -1,29 +1,34 @@
 import "../scripts/test-file-tmpdir.mjs";
 // Feature top-level-threads (task-h13-06): a soul says that its agents may hold top-level threads with the
 // person, `threads: { topLevel: true }` in its soul.yaml (lib/top-level-threads.mjs). The kernel records it
-// in the home at spawn, `oats instance upgrade --members` rewrites it when the soul moved, and every
-// `status --json` instance row says it as a boolean.
+// in the home at spawn, `oats instance upgrade --members` (`aweb refresh`) writes the soul's value whenever
+// the record is not it, and a `status --json` instance row says the record.
 //
 // What is pinned here:
 // - the schema: true, false, `{}` and absent are valid; any other value, and any other key under
-//   `threads:`, are refused as every bad soul key is, at a path that names the soul and the key;
-// - spawn: instance.json records `topLevelThreads: true` only for a soul that declares it;
-// - status: `topLevelThreads` on every instance row, true or false, and only exactly `true` in the
-//   record reads true; the text roster does not change;
+//   `threads:`, are refused as every bad soul key is, at a path that names the soul and the key, and a
+//   spawn of that soul says the file and the key;
+// - spawn: instance.json records `topLevelThreads`, true or false, from the spawned soul;
+// - status: a row says the record's boolean; a home with no record (spawned before the feature) or a
+//   record that is not a boolean has no `topLevelThreads` key: not known, never false; the text roster
+//   does not change;
 // - the souls answer: `topLevelThreads: true` on a soul that declares it, absent otherwise;
-// - upgrade: the record follows the soul when it moved (on and off), and an undo restores it.
+// - upgrade --members: the record follows the moved soul (on and off), is written for a home without it
+//   when nothing else moves (a member soul and a package soul), is no change when it is right, and an
+//   undo restores it, a missing record included.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { v2Deployment, git } from "./helpers/v2-deployment.mjs";
+import { packageRepo } from "./helpers/package-repo.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
 import { validateSoul } from "../lib/workspace.mjs";
 import { KERNEL_FEATURES } from "../lib/kernel-features.mjs";
-import { TOP_LEVEL_THREADS_FEATURE, recordedTopLevelThreads, soulHoldsTopLevelThreads, topLevelThreadsRecord } from "../lib/top-level-threads.mjs";
+import { TOP_LEVEL_THREADS_FEATURE, recordedTopLevelThreads, soulHoldsTopLevelThreads, topLevelThreadsRow, withTopLevelThreads } from "../lib/top-level-threads.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 function okResult(r, what) {
@@ -40,7 +45,7 @@ function statusRow(fx, name) {
 }
 const SOUL = { schemaVersion: 2, name: "coord", description: "x", work: "directory" };
 
-test("the feature is listed, and the helpers read exactly true", () => {
+test("the feature is listed; a soul says true only with exactly true; a record is a boolean or nothing", () => {
   assert.equal(TOP_LEVEL_THREADS_FEATURE, "top-level-threads");
   assert.ok(KERNEL_FEATURES.includes(TOP_LEVEL_THREADS_FEATURE));
   assert.equal(soulHoldsTopLevelThreads({ threads: { topLevel: true } }), true);
@@ -48,11 +53,15 @@ test("the feature is listed, and the helpers read exactly true", () => {
     assert.equal(soulHoldsTopLevelThreads(definition), false, JSON.stringify(definition));
   }
   assert.equal(recordedTopLevelThreads({ topLevelThreads: true }), true);
-  for (const meta of [undefined, null, {}, { topLevelThreads: false }, { topLevelThreads: "true" }, { topLevelThreads: 1 }]) {
-    assert.equal(recordedTopLevelThreads(meta), false, JSON.stringify(meta));
+  assert.equal(recordedTopLevelThreads({ topLevelThreads: false }), false);
+  for (const meta of [undefined, null, {}, { topLevelThreads: "true" }, { topLevelThreads: 1 }, { topLevelThreads: null }]) {
+    assert.equal(recordedTopLevelThreads(meta), null, JSON.stringify(meta));
+    assert.deepEqual(topLevelThreadsRow(meta), {}, JSON.stringify(meta));
   }
-  assert.deepEqual(topLevelThreadsRecord(true), { topLevelThreads: true });
-  assert.deepEqual(topLevelThreadsRecord(false), {});
+  assert.deepEqual(topLevelThreadsRow({ topLevelThreads: false }), { topLevelThreads: false });
+  assert.deepEqual(withTopLevelThreads({ a: 1 }, true), { a: 1, topLevelThreads: true });
+  assert.deepEqual(withTopLevelThreads({ a: 1, topLevelThreads: true }, false), { a: 1, topLevelThreads: false });
+  assert.deepEqual(withTopLevelThreads({ a: 1, topLevelThreads: true }, null), { a: 1 });
 });
 
 test("soul.yaml threads: true, false, {} and absent are valid; any other value or key is refused at its path", () => {
@@ -81,7 +90,7 @@ test("a soul with a bad threads value is not listed or spawned; the problem name
   }
 });
 
-test("spawn records the soul's value; every status row says it as a boolean; the souls answer marks the soul", (t) => {
+test("spawn records the soul's value; a status row says the record, and nothing without one; the souls answer marks the soul", (t) => {
   const fx = v2Deployment({ t, souls: { coord: { soul: { threads: { topLevel: true } } }, plain: { soul: { threads: { topLevel: false } } }, empty: { soul: { threads: {} } }, dev: {} } });
   const rows = Object.fromEntries(okResult(fx.cli(["souls", "--json"]), "souls").souls.map((s) => [s.name, s]));
   assert.equal(rows.coord.topLevelThreads, true);
@@ -91,18 +100,19 @@ test("spawn records the soul's value; every status row says it as a boolean; the
   for (const soul of ["coord", "plain", "empty", "dev"]) {
     const result = okResult(fx.cli(["spawn", soul, "--purpose", "t", "--no-launch", "--json"]), `spawn ${soul}`);
     spawned[soul] = result;
-    const meta = json(join(result.home, "instance.json"));
-    if (soul === "coord") assert.equal(meta.topLevelThreads, true, "recorded when true");
-    else assert.equal(Object.hasOwn(meta, "topLevelThreads"), false, `${soul}: nothing recorded when false`);
+    assert.equal(json(join(result.home, "instance.json")).topLevelThreads, soul === "coord", `${soul}: recorded`);
   }
   for (const [soul, expected] of [["coord", true], ["plain", false], ["empty", false], ["dev", false]]) {
     assert.equal(statusRow(fx, spawned[soul].instance).topLevelThreads, expected, soul);
   }
-  // Only exactly `true` in the record reads true; a home without the record (spawned before) reads false.
+  // A home without the record (spawned before the feature), or with one that is not a boolean, has no
+  // `topLevelThreads` on its row: not known, never false.
   const devMeta = join(spawned.dev.home, "instance.json");
-  for (const value of ["true", 1, null]) {
-    writeFileSync(devMeta, JSON.stringify({ ...json(devMeta), topLevelThreads: value }));
-    assert.equal(statusRow(fx, spawned.dev.instance).topLevelThreads, false, JSON.stringify(value));
+  const { topLevelThreads: _dropped, ...unrecorded } = json(devMeta);
+  for (const record of [unrecorded, { ...unrecorded, topLevelThreads: "true" }, { ...unrecorded, topLevelThreads: 1 }, { ...unrecorded, topLevelThreads: null }]) {
+    writeFileSync(devMeta, JSON.stringify(record));
+    const row = statusRow(fx, spawned.dev.instance);
+    assert.equal(Object.hasOwn(row, "topLevelThreads"), false, JSON.stringify(record.topLevelThreads));
   }
   // The text roster does not change.
   const text = fx.cli(["status"]);
@@ -125,40 +135,89 @@ function memberFixture(t) {
   writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.core": { source: `git:${fx.key}@main`, url: fx.ref, path: "core-package", version: "1.0.0", commit, integrity: contentDigest(join(fx.member, "core-package")), capabilities: ["oats.core"] } } });
   return fx;
 }
-async function upgrade(fx, opts, key) {
-  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, ...opts }));
-  assert.equal(plan.soul.moved, true, key);
-  const receipt = await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, ...opts, planRevision: plan.planRevision, idempotencyKey: key }));
-  assert.equal(receipt.status, "complete", key);
+async function plan(fx, opts, name = "seat") {
+  return fx.inEnv(() => planUpgrade(fx.dep, fx.root, name, { remoteOptions: fx.remoteOptions, ...opts }));
 }
+async function upgrade(fx, opts, key, name = "seat") {
+  const planned = await plan(fx, opts, name);
+  const receipt = await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, name, { remoteOptions: fx.remoteOptions, ...opts, planRevision: planned.planRevision, idempotencyKey: key }));
+  assert.equal(receipt.status, "complete", key);
+  return planned;
+}
+const dropRecord = (home) => { const file = join(home, "instance.json"); const { topLevelThreads: _dropped, ...rest } = json(file); writeFileSync(file, JSON.stringify(rest, null, 2)); };
 
 test("instance upgrade --members: the record follows the moved soul, on and off; an undo restores it", async (t) => {
   const fx = memberFixture(t);
   const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
   const record = () => json(join(home, "instance.json"));
-  assert.equal(Object.hasOwn(record(), "topLevelThreads"), false);
+  assert.equal(record().topLevelThreads, false);
   assert.equal(statusRow(fx, "seat").topLevelThreads, false);
 
   fx.commit({ "souls/dev/soul.yaml": { yaml: devSoul({ threads: { topLevel: true } }) } });
-  await upgrade(fx, { members: true }, "on");
+  const on = await upgrade(fx, { members: true }, "on");
+  assert.equal(on.soul.moved, true);
+  assert.deepEqual(on.topLevelThreads, { from: false, to: true });
   assert.equal(record().topLevelThreads, true, "the refreshed soul's value");
   assert.equal(statusRow(fx, "seat").topLevelThreads, true);
 
-  await upgrade(fx, { undo: true }, "undo-on");
-  assert.equal(Object.hasOwn(record(), "topLevelThreads"), false, "the undo restores the previous home's record");
-  assert.equal(statusRow(fx, "seat").topLevelThreads, false);
+  const undo = await upgrade(fx, { undo: true }, "undo-on");
+  assert.deepEqual(undo.topLevelThreads, { from: true, to: false });
+  assert.equal(record().topLevelThreads, false, "the undo restores the previous home's record");
 
   await upgrade(fx, { members: true }, "on-again");
   assert.equal(record().topLevelThreads, true);
   fx.commit({ "souls/dev/soul.yaml": { yaml: devSoul({ threads: { topLevel: false } }) } });
-  await upgrade(fx, { members: true }, "off");
-  assert.equal(Object.hasOwn(record(), "topLevelThreads"), false, "a soul that no longer declares it clears the record");
+  const off = await upgrade(fx, { members: true }, "off");
+  assert.deepEqual(off.topLevelThreads, { from: true, to: false });
+  assert.equal(record().topLevelThreads, false, "a soul that no longer declares it");
   assert.equal(statusRow(fx, "seat").topLevelThreads, false);
 
-  // A move that leaves the soul's threads alone keeps the record.
-  fx.commit({ "souls/dev/soul.yaml": { yaml: devSoul({ threads: { topLevel: true } }) } });
-  await upgrade(fx, { members: true }, "on-third");
+  // A move that leaves the soul's threads alone is no change of the record.
   fx.commit({ "souls/dev/AGENTS.md": "# Dev, the body moved\n" });
-  await upgrade(fx, { members: true }, "body-only");
-  assert.equal(record().topLevelThreads, true, "kept");
+  const body = await upgrade(fx, { members: true }, "body-only");
+  assert.equal(body.soul.moved, true);
+  assert.equal(Object.hasOwn(body, "topLevelThreads"), false);
+  assert.equal(record().topLevelThreads, false, "kept");
+});
+
+test("instance upgrade --members: a home without the record gets it when nothing else moves; then it is current; an undo takes it away again", async (t) => {
+  const fx = memberFixture(t);
+  fx.commit({ "souls/dev/soul.yaml": { yaml: devSoul({ threads: { topLevel: true } }) } });
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  const record = () => json(join(home, "instance.json"));
+  dropRecord(home);
+  assert.equal(Object.hasOwn(statusRow(fx, "seat"), "topLevelThreads"), false, "not known");
+
+  // Without --members nothing decides the record.
+  assert.equal(Object.hasOwn(await plan(fx, {}), "topLevelThreads"), false);
+  const write = await upgrade(fx, { members: true }, "write");
+  assert.equal(write.soul.moved, false, "the soul did not move");
+  assert.deepEqual(write.modules, []);
+  assert.deepEqual(write.topLevelThreads, { from: null, to: true }, "the record alone is the change");
+  assert.equal(record().topLevelThreads, true);
+  assert.equal(statusRow(fx, "seat").topLevelThreads, true);
+
+  const again = await plan(fx, { members: true });
+  assert.equal(Object.hasOwn(again, "topLevelThreads"), false, "current: nothing to change");
+
+  const undo = await upgrade(fx, { undo: true }, "undo-write");
+  assert.deepEqual(undo.topLevelThreads, { from: true, to: null });
+  assert.equal(Object.hasOwn(record(), "topLevelThreads"), false, "the previous home had no record");
+});
+
+test("instance upgrade --members: a package soul's record is its soul's at the recorded commit", async (t) => {
+  const pkg = packageRepo({ souls: { keeper: { soul: { threads: { topLevel: true } } } } });
+  t.after(pkg.cleanup);
+  const fx = v2Deployment({ t, name: "acme", workspace: { packages: { "acme.pkg": `${pkg.ref}@v1.0.0` } } });
+  okResult(fx.cli(["sync", "--json"]), "sync");
+  const spawned = okResult(fx.cli(["spawn", "acme.pkg/keeper", "--purpose", "k", "--no-launch", "--json"]), "spawn keeper");
+  assert.equal(json(join(spawned.home, "instance.json")).topLevelThreads, true);
+  dropRecord(spawned.home);
+  const planned = okResult(fx.cli(["instance", "upgrade", spawned.instance, "--members", "--plan", "--json"]), "plan");
+  assert.deepEqual(planned.topLevelThreads, { from: null, to: true });
+  const text = fx.cli(["instance", "upgrade", spawned.instance, "--members", "--plan"]);
+  assert.match(text.stdout, /\n {2}top-level threads: not recorded → true\n/);
+  okResult(fx.cli(["instance", "upgrade", spawned.instance, "--members", "--plan-revision", planned.planRevision, "--idempotency-key", "pkg", "--json"]), "apply");
+  assert.equal(json(join(spawned.home, "instance.json")).topLevelThreads, true);
+  assert.equal(statusRow(fx, spawned.instance).topLevelThreads, true);
 });
