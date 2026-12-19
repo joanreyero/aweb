@@ -19,17 +19,19 @@ import (
 )
 
 // fakeMailService is the part of the service that `mail threads` reads, over
-// a fixed set of threads: the list, the unread inbox, and each thread in
-// either order, each in pages, as the service gives them. It counts each kind
-// of request.
+// a fixed set of threads, for one reader: the list, the reader's unread
+// inbox, and each thread in either order, each in pages, as the service gives
+// them. It counts each kind of request.
 type fakeMailService struct {
-	threads  [][]awid.InboxMessage // each in time order
-	reader   string
+	threads [][]awid.InboxMessage // each in time order
+	// reader is the reader's stable ID, and readerDID its key: the service
+	// gives a mail to the reader when its row names either.
+	reader, readerDID string
 	mu       sync.Mutex
 	requests map[string]int
 }
 
-// count notes one request of a kind; requests come in parallel.
+// count notes one request of a kind.
 func (f *fakeMailService) count(kind string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -55,13 +57,17 @@ func (f *fakeMailService) rows() awid.ConversationsResponse {
 			item.LastMessagePreview = ""
 		}
 		for _, msg := range thread {
-			if msg.ToStableID == f.reader && msg.ReadAt == nil {
+			if f.toReader(msg) && msg.ReadAt == nil {
 				item.UnreadCount++
 			}
 		}
 		page.Conversations = append(page.Conversations, item)
 	}
 	return page
+}
+
+func (f *fakeMailService) toReader(msg awid.InboxMessage) bool {
+	return msg.ToStableID == f.reader || (msg.ToDID != "" && msg.ToDID == f.readerDID)
 }
 
 // paged answers one page of messages from offset cursor.
@@ -88,7 +94,7 @@ func (f *fakeMailService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var unread []awid.InboxMessage
 		for _, thread := range f.threads {
 			for _, msg := range thread {
-				if msg.ToStableID == f.reader && msg.ReadAt == nil {
+				if f.toReader(msg) && msg.ReadAt == nil {
 					unread = append(unread, msg)
 				}
 			}
@@ -121,34 +127,42 @@ func (f *fakeMailService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // The walk gives each row exactly the unread count and the last line that
-// the whole reads give, on the same threads, and makes far fewer requests:
-// one walk of the unread inbox, the newest mails of each thread whose last
-// line looks like a line, and a whole read only of what the walk cannot
-// settle (Task task-hermione-86).
+// the whole reads give, on the same threads, for the person and for an agent,
+// and makes far fewer requests: one walk of the unread inbox, the newest
+// mails of each thread whose last line looks like a line, and a whole read
+// only of what the walk cannot settle (Task task-hermione-86).
 func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
-	const person, agent = "did:aw:person", "did:aw:agent"
+	const person, agent, peer = "did:aw:person", "did:aw:agent", "did:aw:peer"
+	const personKey = "did:key:z6MkPerson"
 	read := "2026-12-19T09:00:00Z"
 	clock := 0
-	mail := func(conversation, from, body string, unread bool) awid.InboxMessage {
+	mailTo := func(conversation, from, to, body string, unread bool) awid.InboxMessage {
 		clock++
 		msg := awid.InboxMessage{MessageID: fmt.Sprintf("m%05d", clock), ConversationID: conversation,
+			FromStableID: from, FromAlias: strings.TrimPrefix(from, "did:aw:"), ToStableID: to,
 			Body: body, CreatedAt: fmt.Sprintf("2026-12-19T10:%02d:%02dZ", clock/60, clock%60), VerificationStatus: awid.Verified}
-		if from == person {
-			msg.FromStableID, msg.FromAlias, msg.ToStableID = person, "joan", agent
-		} else {
-			msg.FromStableID, msg.FromAlias, msg.ToStableID = agent, "helper", person
-		}
 		if !unread {
 			msg.ReadAt = &read
 		}
 		return msg
 	}
-	f := &fakeMailService{reader: person, requests: map[string]int{}}
+	// mail is a mail of the agent to the person, or of the person to the
+	// agent.
+	mail := func(conversation, from, body string, unread bool) awid.InboxMessage {
+		if from == person {
+			return mailTo(conversation, person, agent, body, unread)
+		}
+		return mailTo(conversation, agent, person, body, unread)
+	}
+	f := &fakeMailService{requests: map[string]int{}}
 	kinds := map[string]int{}
+	names := []string{"opened with a parent", "last is a parent line", "the person's parent: words", "read, plain",
+		"every mail a line", "encrypted", "encrypted first", "many unread", "thinking lines to the person",
+		"between two agents", "some lines read", "the person's rename", "a row without the person", "an unread row without the person"}
 	for i := 0; i < 120; i++ {
 		id := fmt.Sprintf("%08x-2222-4333-8444-555555555555", i+1)
 		var thread []awid.InboxMessage
-		kind := []string{"opened with a parent", "last is a parent line", "the person's parent: words", "read, plain", "every mail a line", "encrypted", "encrypted first", "many unread"}[i%8]
+		kind := names[i%len(names)]
 		kinds[kind]++
 		switch kind {
 		case "opened with a parent":
@@ -179,6 +193,30 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 				}
 				thread = append(thread, mail(id, agent, body, true))
 			}
+		case "thinking lines to the person":
+			thread = append(thread, mail(id, agent, "thinking: Let me look.", true), mail(id, agent, "Here it is.", true), mail(id, agent, "state: waiting for the review", true))
+		case "between two agents":
+			// No mail of the person: every line is a message. A row cannot show
+			// that, so the thread is read whole.
+			thread = append(thread, mailTo(id, peer, agent, "thinking: on it", true), mailTo(id, peer, agent, "Hi.", true), mailTo(id, peer, agent, "parent: "+testParentUUID1, true))
+		case "some lines read":
+			thread = append(thread, mail(id, agent, "thinking: Let me look.", false), mail(id, agent, "Hello.", false),
+				mail(id, agent, "Here it is.", true), mail(id, agent, "points: One to go", true))
+		case "a row without the person":
+			// The service could not name the recipient of the last line, so
+			// its row is not the person's; the thread holds a mail of the
+			// person, so a whole read hides it. A row cannot show that.
+			line := mail(id, agent, "parent: "+testParentUUID1, false)
+			line.ToStableID, line.ToDID = "", personKey
+			thread = append(thread, mail(id, person, "Please look.", true), line)
+		case "an unread row without the person":
+			// The same, for an unread line that is not the last mail: the walk
+			// cannot count it.
+			line := mail(id, agent, "thinking: Let me look.", true)
+			line.ToStableID, line.ToDID = "", personKey
+			thread = append(thread, mail(id, person, "Please look.", false), line, mail(id, agent, "Here it is.", true))
+		case "the person's rename":
+			thread = append(thread, mail(id, agent, "Hello.", true), mail(id, person, "title: A better title", true))
 		}
 		f.threads = append(f.threads, thread)
 	}
@@ -188,57 +226,77 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person}}
-	c.Client.SetStableID(person)
 	ctx := context.Background()
 
-	whole, walked := f.rows(), f.rows()
-	adjustByWholeReads(ctx, c, rowsToAdjust(&whole))
-	wholeRequests := f.take()
-	adjustVisibleThreadSummaries(ctx, c, &walked)
-	walkRequests := f.take()
+	for _, reader := range []string{person, agent} {
+		f.reader, f.readerDID = reader, ""
+		if reader == person {
+			f.readerDID = personKey
+		}
+		c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person}}
+		c.Client.SetStableID(reader)
+		whole, walked := f.rows(), f.rows()
+		adjustByWholeReads(ctx, c, rowsToAdjust(&whole))
+		wholeRequests := f.take()
+		adjustVisibleThreadSummaries(ctx, c, &walked)
+		walkRequests := f.take()
 
-	for i := range whole.Conversations {
-		if !reflect.DeepEqual(whole.Conversations[i], walked.Conversations[i]) {
-			t.Errorf("thread %d (%s):\nwhole reads %+v\nthe walk    %+v", i, f.threads[i][0].Body, whole.Conversations[i], walked.Conversations[i])
+		for i := range whole.Conversations {
+			if !reflect.DeepEqual(whole.Conversations[i], walked.Conversations[i]) {
+				t.Errorf("%s, thread %d (%s):\nwhole reads %+v\nthe walk    %+v", reader, i, names[i%len(names)], whole.Conversations[i], walked.Conversations[i])
+			}
 		}
-	}
-	// What the whole reads change, so that the comparison is not empty.
-	before := f.rows()
-	changed := 0
-	for i := range before.Conversations {
-		if !reflect.DeepEqual(before.Conversations[i], whole.Conversations[i]) {
-			changed++
+		// What the whole reads change, so that the comparison is not empty.
+		before := f.rows()
+		changed := 0
+		for i := range before.Conversations {
+			if !reflect.DeepEqual(before.Conversations[i], whole.Conversations[i]) {
+				changed++
+			}
 		}
-	}
-	if changed < 50 {
-		t.Fatalf("the whole reads change %d rows; the data should make them change many", changed)
-	}
-	if wholeRequests["whole read"] != 120-kinds["read, plain"] || len(wholeRequests) != 1 {
-		t.Fatalf("the whole reads made %v; want one whole read of each row that may hold a line", wholeRequests)
-	}
-	unread := 0
-	for _, row := range f.rows().Conversations {
-		unread += row.UnreadCount
-	}
-	want := map[string]int{
-		"inbox":        (unread + 199) / 200, // pages of 200
-		"newest mails": kinds["last is a parent line"] + kinds["the person's parent: words"] + kinds["every mail a line"],
-		"whole read":   kinds["encrypted"] + kinds["encrypted first"],
-	}
-	if !reflect.DeepEqual(walkRequests, want) {
-		t.Fatalf("the walk made %v; want %v", walkRequests, want)
+		if changed < 30 {
+			t.Fatalf("%s: the whole reads change %d rows; the data should make them change many", reader, changed)
+		}
+		if wholeRequests["whole read"] != len(rowsToAdjust(&before)) || len(wholeRequests) != 1 {
+			t.Fatalf("%s: the whole reads made %v; want one whole read of each row that may hold a line", reader, wholeRequests)
+		}
+		if reader != person {
+			t.Logf("%s: whole reads %v; the walk %v", reader, wholeRequests, walkRequests)
+			if walkRequests["whole read"] >= wholeRequests["whole read"] {
+				t.Fatalf("%s: the walk made %v; want fewer whole reads than %v", reader, walkRequests, wholeRequests)
+			}
+			continue
+		}
+		unread := 0
+		for _, row := range before.Conversations {
+			unread += row.UnreadCount
+		}
+		want := map[string]int{
+			"inbox": (unread + 199) / 200, // pages of 200
+			"newest mails": kinds["last is a parent line"] + kinds["the person's parent: words"] + kinds["every mail a line"] +
+				kinds["thinking lines to the person"] + kinds["between two agents"] + kinds["some lines read"] +
+				kinds["the person's rename"] + kinds["a row without the person"],
+			"whole read": kinds["encrypted"] + kinds["encrypted first"] + kinds["between two agents"] + kinds["a row without the person"] +
+				kinds["an unread row without the person"],
+		}
+		if !reflect.DeepEqual(walkRequests, want) {
+			t.Fatalf("the person: the walk made %v; want %v", walkRequests, want)
+		}
 	}
 }
 
-// On the real service, from both sides: plain `mail threads` (the walk) gives
-// each thread the unread count and the last line that `mail threads --state`
-// gives, which reads each thread whole.
+// On the real service, from each side: plain `mail threads` (the walk) gives
+// each thread that it adjusts (rowsToAdjust, from the service's rows) the
+// unread count and the last line that `mail threads --state` gives, which
+// reads each thread whole, and leaves every other row as the service gives
+// it.
 func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	w, agent, person, _ := personAndHelper(t, ctx)
-	to := w.person.Person.StableID
+	h := newHelperWorld(t, ctx)
+	agent, person := h.agent, h.person
+	peer, _ := h.newAgent("peer")
+	to := h.w.person.Person.StableID
 	open := func(subject string, parent ...string) threadRun {
 		args := []string{"send", "--to-did", to, "--subject", subject, "--body", subject + " starts."}
 		if len(parent) > 0 {
@@ -262,23 +320,52 @@ func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		agent("send", "--conversation-id", plain.ConversationID, "--body", fmt.Sprintf("Step %d.", i)).thread(t)
 	}
+	thinking := open("Thinking")
+	for _, body := range []string{"thinking: Let me look.", "Here it is.", "state: waiting for the review"} {
+		agent("send", "--conversation-id", thinking.ConversationID, "--body", body).thread(t)
+	}
+	renamed := open("Renamed")
+	person("reply", renamed.MessageID, "--body", "title: A better title").thread(t)
+	between := agent("send", "--to", "peer", "--subject", "Between us", "--body", "The first message.").thread(t).ConversationID
+	for _, body := range []string{"thinking: Let me look.", "parent: " + top.ConversationID} {
+		agent("send", "--conversation-id", between, "--body", body).thread(t)
+	}
 
-	for who, run := range map[string]func(...string) commandRun{"agent": agent, "person": person} {
-		var walked awid.ConversationsResponse
-		if r := run("threads", "--limit", "100"); r.exit != 0 || json.Unmarshal(r.stdout, &walked) != nil {
-			t.Fatalf("the %s's threads: exit %d: %s %s", who, r.exit, r.stdout, r.stderr)
+	for _, side := range []struct {
+		who     string
+		run     func(...string) commandRun
+		threads int
+	}{{"agent", agent, 9}, {"person", person, 8}, {"peer", peer, 1}} {
+		var rows, walked awid.ConversationsResponse
+		if r := side.run("threads", "--limit", "100", "--rows-only"); r.exit != 0 || json.Unmarshal(r.stdout, &rows) != nil {
+			t.Fatalf("the %s's threads --rows-only: exit %d: %s %s", side.who, r.exit, r.stdout, r.stderr)
+		}
+		adjusted := map[string]bool{}
+		for _, row := range rowsToAdjust(&rows) {
+			adjusted[row.ConversationID] = true
+		}
+		if r := side.run("threads", "--limit", "100"); r.exit != 0 || json.Unmarshal(r.stdout, &walked) != nil {
+			t.Fatalf("the %s's threads: exit %d: %s %s", side.who, r.exit, r.stdout, r.stderr)
 		}
 		var whole mailThreadsAnswer
-		if r := run("threads", "--limit", "100", "--state"); r.exit != 0 || json.Unmarshal(r.stdout, &whole) != nil {
-			t.Fatalf("the %s's threads --state: exit %d: %s %s", who, r.exit, r.stdout, r.stderr)
+		if r := side.run("threads", "--limit", "100", "--state"); r.exit != 0 || json.Unmarshal(r.stdout, &whole) != nil {
+			t.Fatalf("the %s's threads --state: exit %d: %s %s", side.who, r.exit, r.stdout, r.stderr)
 		}
-		if len(walked.Conversations) != len(whole.Conversations) || len(walked.Conversations) < 6 {
-			t.Fatalf("the %s lists %d threads, and %d with --state; want the same 6 or more", who, len(walked.Conversations), len(whole.Conversations))
+		if len(rows.Conversations) != side.threads || len(walked.Conversations) != side.threads || len(whole.Conversations) != side.threads {
+			t.Fatalf("the %s lists %d threads, %d with --rows-only and %d with --state; want %d", side.who,
+				len(walked.Conversations), len(rows.Conversations), len(whole.Conversations), side.threads)
 		}
 		for i, got := range walked.Conversations {
-			if want := whole.Conversations[i].ConversationItem; !reflect.DeepEqual(got, want) {
-				t.Errorf("the %s's thread %s:\nthe walk     %+v\nwhole reads  %+v", who, got.Title, got, want)
+			want := rows.Conversations[i]
+			if adjusted[want.ConversationID] {
+				want = whole.Conversations[i].ConversationItem
 			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the %s's thread %s (adjusted: %v):\nthe walk  %+v\nwant      %+v", side.who, got.Title, adjusted[want.ConversationID], got, want)
+			}
+		}
+		if len(adjusted) == 0 {
+			t.Fatalf("the %s's threads: no row is adjusted; the data should make some", side.who)
 		}
 	}
 }

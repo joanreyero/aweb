@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"net/url"
-	"slices"
 	"strings"
-	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -17,24 +15,26 @@ const threadWalkPages = 10
 
 // adjustVisibleThreadSummaries gives each row of plain `aweb mail threads`
 // (without --state) the unread count and the last line that a reader of the
-// whole thread sees (applyVisibleThreadSummary): an agent's parent line is
-// not unread, and never the last line. It reads as little as that needs
-// (Task task-hermione-86):
+// whole thread sees (applyVisibleThreadSummary): a line (isThreadLine) is not
+// unread, and never the last line. It reads as little as that needs (Task
+// task-hermione-86):
 //   - a row needs work when it has unread mail, or its last line looks like
-//     a line, as before;
+//     a parent line, as before (rowsToAdjust);
 //   - its unread lines are counted from one walk of the reader's unread
 //     inbox, read as rows (walkUnreadRows), which stops when each row's
 //     unread_count is accounted for;
 //   - a last line that looks like a line is replaced from the thread's
-//     newest mails, read as rows, newest first, a few threads at a time;
+//     newest mails, read as rows, newest first, one thread after another;
 //   - a thread is read whole, as before, when the person cannot be known
 //     without it, the walk did not see all its unread mail, a mail of it is
-//     encrypted (a row cannot be read), or its last line is empty.
+//     encrypted (a row cannot be read), its last line is empty, or a row read
+//     is a line that names neither the person as sender nor as recipient
+//     (lineClass: a line between two agents).
 //
 // The rows are read with no identity check, as `inbox --count-only` reads
-// them: what is a line is decided by the mail's key and its sender, as for a
-// whole read, and each check of a whole read costs a request. The counts and
-// last lines are those of the whole reads (TestThreadSummariesWalkMatchesWholeReads).
+// them, and decide only what a whole read decides the same way (lineClass).
+// The counts and last lines are those of the whole reads
+// (TestThreadSummariesWalkMatchesWholeReads).
 func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.ConversationsResponse) {
 	rows := rowsToAdjust(resp)
 	if len(rows) == 0 {
@@ -46,73 +46,53 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		adjustByWholeReads(ctx, c, rows)
 		return
 	}
-	reader := c.identity()
-	walked := walkUnreadLines(ctx, c, rows, personID, reader)
-	var whole, newest []*awid.ConversationItem
+	walked := walkUnreadLines(ctx, c, rows, personID, c.identity())
+	var whole []*awid.ConversationItem
 	for _, row := range rows {
-		counted, ok := walked[row.ConversationID]
-		switch {
-		case row.UnreadCount > 0 && (!ok || counted.unread < row.UnreadCount || counted.unreadable):
+		if !adjustFromRows(ctx, c, row, walked[row.ConversationID], personID) {
 			whole = append(whole, row)
-		case strings.TrimSpace(row.LastMessagePreview) == "" && row.UnreadCount > 0:
-			// An encrypted last mail has no preview, and may be a line.
-			whole = append(whole, row)
-		case looksLikeHiddenLine(row.LastMessagePreview):
-			newest = append(newest, row)
-		}
-	}
-	lasts := readLastMessagesRows(ctx, c, newest, personID)
-	for _, row := range rows {
-		if slices.Contains(whole, row) {
-			continue
-		}
-		last, needed := lasts[row]
-		if needed && last == nil {
-			whole = append(whole, row)
-			continue
-		}
-		if counted := walked[row.ConversationID]; counted != nil {
-			subtractHiddenUnread(row, counted.hidden)
-		}
-		if needed && last.lastIsLine {
-			setLastMessage(row, last.message)
 		}
 	}
 	adjustByWholeReads(ctx, c, whole)
 }
 
-// lastRowsReads is how many threads' newest mails are read at once. They are
-// read as rows, with no identity check, so no state of the client is written.
-const lastRowsReads = 8
-
-// readLastMessagesRows reads the newest mails of each row's thread
-// (readLastMessageRows), lastRowsReads at a time. A row whose last line it
-// cannot settle maps to nil.
-func readLastMessagesRows(ctx context.Context, c messaging, rows []*awid.ConversationItem, personID string) map[*awid.ConversationItem]*lastMessageRows {
-	out := make(map[*awid.ConversationItem]*lastMessageRows, len(rows))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, lastRowsReads)
-	for _, row := range rows {
-		wg.Add(1)
-		slots <- struct{}{}
-		go func() {
-			defer func() { <-slots; wg.Done() }()
-			last, ok := readLastMessageRows(ctx, c, row.ConversationID, personID)
-			if !ok {
-				last = nil
-			}
-			mu.Lock()
-			out[row] = last
-			mu.Unlock()
-		}()
+// adjustFromRows gives row its unread count and last line from what the walk
+// counted of its unread mail and, when its last line looks like a line, from
+// its newest mails. It changes nothing and reports false when the rows cannot
+// settle it; the caller then reads the thread whole.
+func adjustFromRows(ctx context.Context, c messaging, row *awid.ConversationItem, counted *unreadLines, personID string) bool {
+	if row.UnreadCount > 0 {
+		if counted == nil || counted.unread < row.UnreadCount || counted.unreadable {
+			return false
+		}
+		if strings.TrimSpace(row.LastMessagePreview) == "" {
+			// An encrypted last mail has no preview, and may be a line.
+			return false
+		}
 	}
-	wg.Wait()
-	return out
+	if counted != nil && counted.undecided {
+		return false
+	}
+	var last *lastMessageRows
+	if threadLineKey(row.LastMessagePreview) != "" {
+		var ok bool
+		if last, ok = readLastMessageRows(ctx, c, row.ConversationID, personID); !ok {
+			return false
+		}
+	}
+	if counted != nil {
+		subtractHiddenUnread(row, counted.hidden)
+	}
+	if last != nil && last.lastIsLine {
+		setLastMessage(row, last.message)
+	}
+	return true
 }
 
-// rowsToAdjust are the rows of a page that may hold a hidden line: those with
-// unread mail, and those whose last line looks like a line.
+// rowsToAdjust are the rows of a page that plain `mail threads` adjusts:
+// those with unread mail, and those whose last line looks like a parent line.
+// A read thread whose last mail is another line keeps that line here, as it
+// did before the other lines were hidden (TestThreadSummariesAddNoRead).
 func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 	var rows []*awid.ConversationItem
 	for i := range resp.Conversations {
@@ -120,7 +100,7 @@ func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 		if thread.ConversationID == "" {
 			continue
 		}
-		if !looksLikeHiddenLine(thread.LastMessagePreview) && thread.UnreadCount == 0 {
+		if _, _, looksLikeParent := parseParentLine(thread.LastMessagePreview); !looksLikeParent && thread.UnreadCount == 0 {
 			continue
 		}
 		rows = append(rows, thread)
@@ -142,23 +122,36 @@ func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.Conversat
 	}
 }
 
-// looksLikeHiddenLine reports whether a last line, as the service shows it,
-// may be a line that a reader hides. Only the mail itself says whether it is.
-func looksLikeHiddenLine(preview string) bool {
-	_, _, looksLikeParent := parseParentLine(preview)
-	return looksLikeParent
-}
+// lineKind is what a mail, read as a row, is to a reader of its whole thread.
+type lineKind int
 
-// hidesLine reports whether a reader of the whole thread hides msg: the test
-// of applyVisibleThreadSummary for its last line.
-func hidesLine(msg awid.InboxMessage, personID string) bool {
-	return isAgentParentLine(msg, personID)
-}
+const (
+	// shown: a message, whatever else the thread holds.
+	shown lineKind = iota
+	// hidden: a line, whatever else the thread holds.
+	hidden
+	// undecided: a line that names neither the person as sender nor as
+	// recipient. A whole read hides it only when the thread holds a mail of
+	// the person (personInThread), which its rows need not show.
+	undecided
+)
 
-// hidesUnread reports whether a reader of the whole thread leaves msg out of
-// the unread count: the test of applyVisibleThreadSummary for each mail.
-func hidesUnread(msg awid.InboxMessage, personID string, reader threadIdentity) bool {
-	return msg.ReadAt == nil && !isMessageFrom(msg, reader) && hidesLine(msg, personID)
+// lineClass is what isThreadLine says of msg, read as a row. A row has the
+// service's sender and recipient, and no verified signed fields. A whole
+// read's signed sender is the row's sender (awid's signedMailFields checks
+// it), and its signed recipient can name the person where the row does not,
+// never the other way. So a line whose row names the person is hidden for
+// both readers, a mail that is no line even in a thread with the person is
+// shown for both, and any other line is undecided.
+func lineClass(msg awid.InboxMessage, personID string) lineKind {
+	switch {
+	case isThreadLine(msg, personID, false):
+		return hidden
+	case isThreadLine(msg, personID, true):
+		return undecided
+	default:
+		return shown
+	}
 }
 
 // subtractHiddenUnread takes hidden unread lines from a row's unread count,
@@ -191,13 +184,15 @@ type unreadLines struct {
 	unread, hidden int
 	// unreadable: a row of it is encrypted, so the walk cannot tell a line.
 	unreadable bool
+	// undecided: an unread row of it is a line that lineClass cannot settle.
+	undecided bool
 }
 
 // walkUnreadLines counts, for each row with unread mail, its unread mails and
-// the hidden lines among them, from one walk of the reader's unread inbox. It
-// stops when each row's unread_count is accounted for. A thread that is not
-// in the answer, or with fewer unread mails than its row says, was not all
-// seen; on an error nothing is.
+// the lines among them, from one walk of the reader's unread inbox. It stops
+// when each row's unread_count is accounted for. A thread that is not in the
+// answer, or with fewer unread mails than its row says, was not all seen; on
+// an error nothing is.
 func walkUnreadLines(ctx context.Context, c messaging, rows []*awid.ConversationItem, personID string, reader threadIdentity) map[string]*unreadLines {
 	want := map[string]int{}
 	for _, row := range rows {
@@ -223,8 +218,13 @@ func walkUnreadLines(ctx context.Context, c messaging, rows []*awid.Conversation
 		counted.unread++
 		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
 			counted.unreadable = true
-		} else if hidesUnread(msg, personID, reader) {
-			counted.hidden++
+		} else if msg.ReadAt == nil && !isMessageFrom(msg, reader) {
+			switch lineClass(msg, personID) {
+			case hidden:
+				counted.hidden++
+			case undecided:
+				counted.undecided = true
+			}
 		}
 		if counted.unread == need {
 			left--
@@ -249,7 +249,7 @@ type lastMessageRows struct {
 // readLastMessageRows reads a thread's mail as rows, newest first, in pages
 // of 50, until its newest mail that a reader does not hide. ok is false when
 // it cannot settle the last line that way: the thread cannot be read, or a
-// row on the way is encrypted.
+// row on the way is encrypted or undecided (lineClass).
 func readLastMessageRows(ctx context.Context, c messaging, conversationID, personID string) (*lastMessageRows, bool) {
 	cursor := ""
 	seen := map[string]bool{}
@@ -269,22 +269,24 @@ func readLastMessageRows(ctx context.Context, c messaging, conversationID, perso
 			if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
 				return nil, false
 			}
-			hidden := hidesLine(msg, personID)
+			switch lineClass(msg, personID) {
+			case undecided:
+				return nil, false
+			case shown:
+				if !first {
+					out.message = &msg
+				}
+				return out, true
+			}
 			if first {
 				first = false
-				if !hidden {
-					return out, true
-				}
 				out.lastIsLine = true
-				continue
-			}
-			if !hidden {
-				out.message = &msg
-				return out, true
 			}
 		}
 		if !page.HasMore {
-			return out, !first
+			// Every mail is a line, or there is none: a whole read gives the
+			// same.
+			return out, true
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
