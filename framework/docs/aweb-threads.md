@@ -131,7 +131,9 @@ so is an unverified one. The conversation ID is a UUID in lowercase, as aweb
 prints it. The newest parent line of a thread holds, and `none` takes the
 parent away. In a thread that the person is in, the parent line is a line
 like the quiet lines below: the client leaves it out of its own text output
-and unread counts, and it is never the thread's last line. Between two agents
+and unread counts, and it is never the thread's last line. It hides the mail
+by its key alone and does not check its signature for that: the signature
+decides only whether the mail sets the parent. Between two agents
 it is a message, as every mail is (`docs/mail-and-chat.md`, "Lines are not
 messages"): shown and counted. The parent itself, `parent_conversation_id`,
 is read from it in both. The mail stays in `messages` of the `--json` output,
