@@ -14,8 +14,11 @@
 # Mail goes only between A and B, and, with --with-lifecycle, from A to the
 # scratch agent that the script spawned itself. Both names must start with
 # "scratch-", and neither may be "joan". The script prints no key and no file
-# of an identity home. Exit: 0 when no check failed, 1 when one failed, 2
-# when the run was refused before its first mail.
+# of an identity home. Each check is PASS, FAIL, or NEEDS-PERSON: a check
+# that only the person of A can make (mail ask asks only that person), not
+# run, listed apart, and covered by the tests that the doc names. Exit: 0
+# when no check failed, 1 when one failed, 2 when the run was refused before
+# its first mail. NEEDS-PERSON does not change the exit.
 
 set -uo pipefail
 
@@ -26,7 +29,7 @@ WAKE_WAIT=300        # seconds, for a woken agent to take a mail
 STOPPED_WAIT=15      # seconds that a mail to a stopped agent must stay unread
 
 usage() {
-  sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 refuse() {
@@ -345,14 +348,14 @@ body_file() {
 
 # --- Checks ----------------------------------------------------------------------
 
-SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0
-declare -a ORDER=()
-declare -A TITLE=() NPASS=() NFAIL=()
+SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0 TOTAL_NEED=0
+declare -a ORDER=() NEED_LIST=()
+declare -A TITLE=() NPASS=() NFAIL=() NNEED=()
 
 begin() {
   SCN=$1 NCHK=0
   ORDER+=("$1")
-  TITLE[$1]=$2 NPASS[$1]=0 NFAIL[$1]=0
+  TITLE[$1]=$2 NPASS[$1]=0 NFAIL[$1]=0 NNEED[$1]=0
   printf '\n== %s. %s\n' "$1" "$2"
 }
 
@@ -375,6 +378,14 @@ fail() {
   local line="FAIL $SCN.$NCHK $1: $2"
   [[ -z ${3-} ]] || line+=" (conversation $3)"
   printf '%s\n' "$line"
+}
+
+# needs_person <what> <why>: a check that only the person can make; not run.
+needs_person() {
+  NCHK=$((NCHK + 1)) TOTAL_NEED=$((TOTAL_NEED + 1))
+  NNEED[$SCN]=$((NNEED[$SCN] + 1))
+  NEED_LIST+=("$SCN.$NCHK $1")
+  printf 'NEEDS-PERSON %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
 }
 
 # eq <what> <expected> <got> [conversation id]
@@ -608,7 +619,9 @@ fi
 ASK_WORDS=$("$AWEB" mail ask --help 2>&1 | head -n1)
 CAN_ASK=0
 if [[ -n $A_PERSON && $A_PERSON == "$B_ID" ]]; then CAN_ASK=1; fi
-ASK_BLOCKED="cannot be done between A and B: mail ask asks only the person A answers to ($(val "$A_PERSON")), who is not B ($B_ID), and it has no --to; the client says: \"$ASK_WORDS\"; nothing was sent"
+ASK_BLOCKED="not run: mail ask has no --to and asks only the person A answers to ($(val "$A_PERSON")), who is not B ($B_ID); the client says: \"$ASK_WORDS\"; nothing was sent"
+# ask_needs <what> <the repository's test that covers it>
+ask_needs() { needs_person "$1" "$ASK_BLOCKED; covered by $2"; }
 
 body() { printf 'scratch test mail of thread-scenarios.sh, run %s: %s' "$RUN" "$1"; }
 
@@ -674,7 +687,13 @@ scenario_2() {
 
 scenario_3() {
   begin 3 "A thread opened with mail ask --subject --parent"
-  if ((!CAN_ASK)); then fail "open a thread with a question and a parent" "$ASK_BLOCKED"; return; fi
+  if ((!CAN_ASK)); then
+    ask_needs "the first mail of mail ask --subject --parent is the parent line" "TestOpeningMailAskParentFirstAndFailureRecovery"
+    ask_needs "parent_conversation_id of the question's thread, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side only (the person's side is a gap)"
+    ask_needs "the question is open, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side only; TestAgentAsksItsPerson, both sides, with no parent"
+    ask_needs "unread of the person is 1, not 2" "no test for mail ask (a gap); TestAgentThreadParentSendAndAsk covers it for mail send"
+    return
+  fi
   parent_thread 1 || return
   local p=$P s="scratch $RUN 3 question" f c qid who
   f=$(body_file "$(body "3, a question")")
@@ -828,10 +847,11 @@ ask_in() { # ask_in <conversation>: A asks; QID
 scenario_6() {
   begin 6 "A question: answers by a choice and in words, a second question, withdraw"
   if ((!CAN_ASK)); then
-    fail "a question answered by a choice" "$ASK_BLOCKED"
-    fail "a question answered in words" "$ASK_BLOCKED"
-    fail "a second question while one is open is refused" "$ASK_BLOCKED"
-    fail "withdraw a question" "$ASK_BLOCKED"
+    ask_needs "a question is open, from both sides" "TestAgentAsksItsPerson"
+    ask_needs "a second question while one is open is refused" "TestAgentAsksItsPerson"
+    ask_needs "the answer by a choice, from both sides" "TestAgentAsksItsPerson"
+    ask_needs "the answer in words: the person's next mail closes the question" "TestPersonAnswersInWords"
+    ask_needs "withdraw a question, from both sides" "TestAgentAsksItsPerson"
     return
   fi
   local c who n0 n1 rid QID
@@ -906,7 +926,7 @@ scenario_7() {
     as_a mail withdraw "$q1" --json
     ran "A withdraws the question" "$c"
   else
-    fail "resolve with an open question is refused" "$ASK_BLOCKED" "$c"
+    ask_needs "resolve with an open question is refused" "TestAgentAsksItsPerson"
   fi
   as_a mail resolve "$c" --json
   ran "A resolves" "$c"
@@ -1138,7 +1158,7 @@ scenario_12() {
   run_as "$seat" mail threads --limit 100 --json
   threads_before=$(keep threads-before.json)
   eq "the thread is in $SPAWN_NAME's threads" 1 "$(q has_thread "$threads_before" "$c")" "$c"
-  fail "an open question stays open after the restart" "cannot be done: an agent's mail ask asks only the person it answers to, and the script sends nothing to a person" "$c"
+  needs_person "an open question stays open after stop, start --continue and refresh" "not run: an agent's mail ask asks only the person it answers to, and the script sends nothing to a person; covered by no test (a gap)"
 
   run_lc "" stop "$SPAWN_NAME" --no-recursive --dir "$DIR" --json
   ran "aweb stop $SPAWN_NAME --no-recursive"
@@ -1191,14 +1211,21 @@ fi
 begin end "Resolve the run's threads, retire its agents"
 cleanup
 
-printf '\n%-6s %-76s %5s %5s\n' "" "Scenario" PASS FAIL
+printf '\n%-6s %-76s %5s %5s %13s\n' "" "Scenario" PASS FAIL NEEDS-PERSON
 for key in "${ORDER[@]}"; do
-  printf '%-6s %-76.76s %5d %5d\n' "$key" "${TITLE[$key]}" "${NPASS[$key]}" "${NFAIL[$key]}"
+  printf '%-6s %-76.76s %5d %5d %13d\n' "$key" "${TITLE[$key]}" "${NPASS[$key]}" "${NFAIL[$key]}" "${NNEED[$key]}"
 done
-printf '%-6s %-76s %5d %5d\n' "" "Total" "$TOTAL_PASS" "$TOTAL_FAIL"
+printf '%-6s %-76s %5d %5d %13d\n' "" "Total" "$TOTAL_PASS" "$TOTAL_FAIL" "$TOTAL_NEED"
+if ((TOTAL_NEED > 0)); then
+  printf '\nNot run: %d checks need the person of A (mail ask asks only that person). This run proves nothing of them;\n' "$TOTAL_NEED"
+  printf 'docs/contributing.md, "Thread scenarios", names the test that covers each.\n'
+  for line in "${NEED_LIST[@]}"; do printf '  NEEDS-PERSON %s\n' "$line"; done
+fi
+need_note=''
+((TOTAL_NEED == 0)) || need_note="; $TOTAL_NEED checks need the person and were not run"
 if ((TOTAL_FAIL == 0)); then
-  printf 'Result: PASS, run %s\n' "$RUN"
+  printf 'Result: PASS, run %s%s\n' "$RUN" "$need_note"
   exit 0
 fi
-printf 'Result: FAIL, run %s: %d checks failed; each FAIL line above names its conversation\n' "$RUN" "$TOTAL_FAIL"
+printf 'Result: FAIL, run %s: %d checks failed; each FAIL line above names its conversation%s\n' "$RUN" "$TOTAL_FAIL" "$need_note"
 exit 1

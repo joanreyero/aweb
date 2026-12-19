@@ -117,9 +117,28 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
   (`stop`, `start --continue`, `refresh`).
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
-  client's own words. `mail ask` asks only the person the home answers to
-  (`aweb who`'s `human_id`): the ask checks run only when that person is B,
-  else they fail and nothing is sent.
+  client's own words.
+- **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the
+  home answers to (`aweb who`'s `human_id`), by design, and for an agent of
+  an organisation that is a person, never B. So the ask checks run only when
+  A's person is B. Else each prints `NEEDS-PERSON` with the client's words,
+  nothing is sent, and the end of the run lists those checks apart: the run
+  proves nothing of them, and the exit code does not count them. The Go tests
+  of `cli/go/aweb/cmd/aweb` cover them instead, against a local registry and
+  service that the tests start (`stack_test.go`):
+
+  | Check | Covered by |
+  |---|---|
+  | The first mail of `mail ask --subject --parent` is the parent line | `TestOpeningMailAskParentFirstAndFailureRecovery` (`mail_parent_test.go`) |
+  | The parent of a thread opened by `mail ask`, from both sides | `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side only |
+  | The question is open, from both sides | `TestAgentAsksItsPerson`; with `--parent`, `TestAgentThreadParentSendAndAsk`, the asker's side only |
+  | The person's unread count is 1 after `mail ask --parent` | none (for `mail send --parent`: `TestAgentThreadParentSendAndAsk`) |
+  | A second question while one is open is refused | `TestAgentAsksItsPerson` |
+  | The answer by a choice, from both sides | `TestAgentAsksItsPerson` |
+  | The answer in words: the person's next mail closes the question | `TestPersonAnswersInWords` |
+  | Withdraw, from both sides | `TestAgentAsksItsPerson` |
+  | Resolve is refused while a question is open | `TestAgentAsksItsPerson` |
+  | An open question stays open after `stop`, `start --continue` and `refresh` | none |
 - **The lifecycle commands** run from `--dir` without `--identity-home`, which
   aweb refuses before a framework verb. `spawn --for-thread` sends its
   starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the
