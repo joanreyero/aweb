@@ -133,13 +133,47 @@ func resolvedIdentityFromPin(pinKey string, pin *Pin) *ResolvedIdentity {
 
 // ChainResolver dispatches resolution by identifier format.
 // did:key identifiers use DIDKeyResolver; registry identifiers use RegistryResolver.
+// CrossRegistryNotFoundError reports that an address could not be resolved at
+// the client's own registry or via strict external-registry discovery, naming
+// the address and every registry origin that was asked.
+type CrossRegistryNotFoundError struct {
+	Address    string
+	Registries []string
+	Err        error
+}
+
+func (e *CrossRegistryNotFoundError) Error() string {
+	if e == nil {
+		return ""
+	}
+	asked := "none"
+	if len(e.Registries) > 0 {
+		asked = strings.Join(e.Registries, ", ")
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("no registry holds address %q (asked: %s): %v", e.Address, asked, e.Err)
+	}
+	return fmt.Sprintf("no registry holds address %q (asked: %s)", e.Address, asked)
+}
+
+func (e *CrossRegistryNotFoundError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 type ChainResolver struct {
 	// DeliveryTeamRegistry is configured from team membership, never the sender.
 	DeliveryTeamRegistry *RegistryResolver
 	DIDKey               *DIDKeyResolver
 	Registry             *RegistryResolver
-	Pin                  *PinResolver
-	Team                 *TeamRosterResolver
+	// External optionally resolves addresses whose domain the home's own
+	// registry does not hold, using strict federation external-registry
+	// discovery and verification (federation_external_registry.go).
+	External *StrictFederationExternalResolver
+	Pin      *PinResolver
+	Team     *TeamRosterResolver
 }
 
 // Resolve answers identifier. AWID answers an address first. An address in
@@ -191,6 +225,44 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 			if err == nil {
 				return identity, nil
 			}
+			statusCode, hasStatus := HTTPStatusCode(err)
+			ownNamespace := false
+			if r.Team != nil {
+				_, _, ownNamespace = r.Team.reference(identifier)
+			}
+			if r.External != nil && hasStatus && statusCode == http.StatusNotFound && !ownNamespace {
+				ev, extOrigin, extErr := r.External.FetchContactEvidenceWithOrigin(ctx, identifier, 1, nil)
+				if extErr == nil && ev != nil {
+					pub, pubErr := ExtractPublicKey(ev.CurrentDIDKey)
+					if pubErr != nil {
+						return nil, &CrossRegistryNotFoundError{
+							Address:    identifier,
+							Registries: askedRegistries(r.Registry.fallbackRegistryURL, extOrigin),
+							Err:        fmt.Errorf("invalid did:key from %s: %w", extOrigin, pubErr),
+						}
+					}
+					return &ResolvedIdentity{
+						DID:         ev.CurrentDIDKey,
+						StableID:    ev.DIDAW,
+						Address:     ev.CanonicalAddress,
+						PublicKey:   pub,
+						RegistryURL: ev.RegistryOrigin,
+						Custody:     CustodySelf,
+						ResolvedVia: "external-registry",
+					}, nil
+				}
+				if r.Pin != nil && registryMissAllowsPinFallback(err) {
+					if pinIdentity, pinErr := r.Pin.Resolve(ctx, identifier); pinErr == nil {
+						pinIdentity.ResolvedVia = ResolvedViaPinAfterRegistryMiss
+						return pinIdentity, nil
+					}
+				}
+				return nil, &CrossRegistryNotFoundError{
+					Address:    identifier,
+					Registries: askedRegistries(r.Registry.fallbackRegistryURL, extOrigin),
+					Err:        extErr,
+				}
+			}
 			if r.Pin != nil && registryMissAllowsPinFallback(err) {
 				if pinIdentity, pinErr := r.Pin.Resolve(ctx, identifier); pinErr == nil {
 					// The registry no longer has the address: the answer is the
@@ -222,6 +294,20 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 		identity.PublicKey = pub
 	}
 	return identity, nil
+}
+
+func askedRegistries(urls ...string) []string {
+	var out []string
+	seen := make(map[string]bool, len(urls))
+	for _, u := range urls {
+		trimmed := strings.TrimSpace(u)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
