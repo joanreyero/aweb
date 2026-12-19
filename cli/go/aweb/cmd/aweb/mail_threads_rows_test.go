@@ -16,9 +16,7 @@ import (
 
 // A page of many unread threads, as the person's app lists them. The rows
 // alone (`mail threads --rows-only`) cost one request, whatever the page
-// holds; the adjusted rows of plain `mail threads` read each unread thread
-// whole, one request each (Task task-hermione-86). The test counts requests,
-// not time.
+// holds (Task task-hermione-86). The test counts requests, not time.
 func TestThreadRowsReadNoThread(t *testing.T) {
 	const unread = 40
 	person := "did:aw:person"
@@ -73,12 +71,6 @@ func TestThreadRowsReadNoThread(t *testing.T) {
 	}
 	if err := json.Unmarshal(answer, &got); err != nil || !got.RowsOnly || len(got.Conversations) != unread || got.Conversations[0].UnreadCount != 3 {
 		t.Fatalf("the --rows-only JSON %s; want the service's %d rows as they are and rows_only true", answer, unread)
-	}
-
-	// Plain `mail threads` reads each unread thread whole.
-	adjustVisibleThreadSummaries(context.Background(), c, rows)
-	if lists != 1 || reads != unread || other != 0 {
-		t.Fatalf("the adjusted rows: %d lists, %d thread reads, %d other requests; want one list and %d reads", lists, reads, other, unread)
 	}
 }
 

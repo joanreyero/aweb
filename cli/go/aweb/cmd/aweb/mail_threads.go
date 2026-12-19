@@ -107,28 +107,6 @@ type mailThreadRows struct {
 // rowsOnlyNote ends the text of `mail threads --rows-only`.
 const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines.\n"
 
-// adjustVisibleThreadSummaries reads only threads whose preview looks like a
-// hidden parent line, so plain `aweb mail threads` (without --state) does not
-// count an agent's parent line as unread or show it as the thread's last line.
-func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.ConversationsResponse) {
-	reader := c.identity()
-	for i := range resp.Conversations {
-		thread := &resp.Conversations[i]
-		if thread.ConversationID == "" {
-			continue
-		}
-		_, _, looksLikeParent := parseParentLine(thread.LastMessagePreview)
-		if !looksLikeParent && thread.UnreadCount == 0 {
-			continue
-		}
-		messages, _, err := readThread(ctx, c, thread.ConversationID, thread)
-		if err != nil {
-			continue
-		}
-		applyVisibleThreadSummary(thread, messages, c.threadPersonID(ctx), reader)
-	}
-}
-
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end
 // encrypted first message's subject, read from that message. A title whose
 // message cannot be read, is not this thread's first message, or failed

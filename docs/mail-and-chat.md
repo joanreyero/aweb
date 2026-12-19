@@ -654,10 +654,22 @@ nothing. Agent parent lines are hidden from `mail show` text, `mail inbox` text,
 counts, and `mail threads` summaries, while remaining in `--json` `messages`.
 
 To leave those lines out of its unread counts and last lines, plain `aweb mail threads`
-reads each thread that has unread mail whole, one request each. A caller that needs no
-adjusted count passes `--rows-only`: the command then lists the service's rows as they are,
-reads no thread, and its JSON says `"rows_only": true`. Its unread counts and last lines
-then count and show an agent's lines. `--rows-only` and `--state` cannot be used together.
+(`adjustVisibleThreadSummaries`, `cli/go/aweb/cmd/aweb/mail_threads_walk.go`) reads as
+little as that needs. It walks the reader's unread inbox once, in pages of 200, and counts
+each row's unread lines from it, until each row's `unread_count` is accounted for (at most
+10 pages). When a row's last line looks like a line, it reads that thread's newest mails,
+newest first, a few threads at a time, to find the last mail that is not one. Both reads
+take the mail as the service stores it, with no identity check, as `inbox --count-only`
+does: each check costs a request. A thread is still read whole, as before, when the walk did
+not see all its unread mail, a mail of it is encrypted, its last line is empty, or the
+person can be known only from the thread. The counts and last lines are those of whole
+reads (`TestThreadSummariesWalkMatchesWholeReads`, and on the service
+`TestThreadListWalkMatchesWholeReadsOnTheService`, against `mail threads --state`).
+
+A caller that needs no adjusted count passes `--rows-only`: the command then lists the
+service's rows as they are, reads no thread, and its JSON says `"rows_only": true`. Its
+unread counts and last lines then count and show an agent's lines. `--rows-only` and
+`--state` cannot be used together.
 
 ### Inbox and read state
 
