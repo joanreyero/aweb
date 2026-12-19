@@ -2118,6 +2118,51 @@ function resolveAt(parsed, at) {
  * (the result then carries the RECORDED observedAt and `reused: true`). A full-OID `at` is not a
  * head observation: never recorded, reused or counted.
  */
+/** Whether `ancestorOid` is a Git ancestor of `descendantOid` in the cached repository for
+ *  `refText`. Returns true (confirmed ancestor), false (confirmed not an ancestor), or null
+ *  when either commit cannot be inspected. When the cached bare repo is shallow (`--depth=1`),
+ *  deepens commit history (blobless) so `merge-base --is-ancestor` has the commit graph. */
+export async function isAncestorCommit(refText, ancestorOid, descendantOid, options = {}) {
+  if (typeof ancestorOid !== "string" || typeof descendantOid !== "string" || !ancestorOid || !descendantOid) return null;
+  if (ancestorOid === descendantOid) return true;
+  try {
+    const ref = parseRepoRef(refText);
+    const { repo } = await ensureCommit(ref, ancestorOid, options);
+    await ensureCommit(ref, descendantOid, options);
+    const exec = options.exec ?? runGit;
+    const check = async () => {
+      try {
+        await exec(["--git-dir", repo.dir, "merge-base", "--is-ancestor", ancestorOid, descendantOid], { timeout: GIT_TIMEOUT_MS });
+        return true;
+      } catch (e) {
+        if (e?.status === 1 || e?.code === 1) return false;
+        return null;
+      }
+    };
+    const first = await check();
+    if (first === true) return true;
+    // A shallow remote cache (--depth=1) grafts each fetched commit without parents.
+    // Deepen commit objects only (blobless) and check ancestry again.
+    if (existsSync(join(repo.dir, "shallow")) && !sessionOf(options)?.offline) {
+      try {
+        await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--filter=blob:none", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+        return await check();
+      } catch {
+        // Fallback for remotes that do not support --filter=blob:none.
+        try {
+          await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+          return await check();
+        } catch {
+          return null;
+        }
+      }
+    }
+    return first;
+  } catch {
+    return null;
+  }
+}
+
 export async function observeRemote(refText, { at, ...options } = {}) {
   const ref = parseRepoRef(refText, options);
   if (at !== undefined && at !== null && typeof at !== "string") throw fail("E_REPO_REF", "at must be a string (full OID, tag or branch name)", { at }, { rejected: ["at"] });
