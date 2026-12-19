@@ -81,18 +81,41 @@ func TestThreadLineKey(t *testing.T) {
 
 func TestIsThreadLine(t *testing.T) {
 	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
+	other := threadIdentity{"did:key:other", "did:aw:other"}
 	person := threadIdentity{"did:key:person", "did:aw:person"}
 	for _, line := range everyLine(testParentUUID1) {
-		if !isThreadLine(plainMailOf("m", agent, person, line), person.id()) {
-			t.Errorf("an agent's %q is a message; want a line", line)
+		if !isThreadLine(plainMailOf("m", agent, person, line), person.id(), false) {
+			t.Errorf("an agent's %q to the person is a message; want a line", line)
 		}
-		if isThreadLine(plainMailOf("m", agent, person, line), "") {
+		if isThreadLine(plainMailOf("m", agent, person, line), "", true) {
 			t.Errorf("with no person known, %q is hidden; want it shown", line)
 		}
 		fromPerson := plainMailOf("m", person, agent, line)
-		if want := threadLineKey(line) == "title"; isThreadLine(fromPerson, person.id()) != want {
+		if want := threadLineKey(line) == "title"; isThreadLine(fromPerson, person.id(), false) != want {
 			t.Errorf("the person's %q: line=%v, want %v", line, !want, want)
 		}
+		// Between two agents every mail is a message, unless the thread is
+		// the person's too.
+		betweenAgents := plainMailOf("m", agent, other, line)
+		if isThreadLine(betweenAgents, person.id(), false) {
+			t.Errorf("%q between two agents is hidden; want it shown", line)
+		}
+		if !isThreadLine(betweenAgents, person.id(), true) {
+			t.Errorf("%q between two agents, in a thread that the person is in, is a message; want a line", line)
+		}
+	}
+	// The row's recipient alone is enough, as for a mail that is not signed
+	// in a form the client reads.
+	toPersonRow := awid.InboxMessage{MessageID: "m", FromStableID: agent.stableID, ToStableID: person.stableID, Body: "thinking: on the row"}
+	if !isThreadLine(toPersonRow, person.id(), false) {
+		t.Error("an agent's line whose row is addressed to the person is a message; want a line")
+	}
+	thread := []awid.InboxMessage{plainMailOf("a", agent, other, "Hello"), plainMailOf("b", other, agent, "Hi")}
+	if personInThread(thread, person.id()) {
+		t.Error("a thread of two agents holds the person")
+	}
+	if !personInThread(append(thread, plainMailOf("c", person, agent, "Me too")), person.id()) {
+		t.Error("a thread with a mail of the person does not hold the person")
 	}
 	for body, want := range map[string]bool{
 		"title: New name":             true,
@@ -103,18 +126,18 @@ func TestIsThreadLine(t *testing.T) {
 		"thinking: a person's words":  false,
 		"Hello":                       false,
 	} {
-		if got := isThreadLine(plainMailOf("m", person, agent, body), person.id()); got != want {
+		if got := isThreadLine(plainMailOf("m", person, agent, body), person.id(), true); got != want {
 			t.Errorf("the person's %q: line=%v, want %v", body, got, want)
 		}
 	}
 	unreadable := plainMailOf("m", agent, person, "thinking: secret")
 	unreadable.DecryptError = "cannot decrypt"
-	if isThreadLine(unreadable, person.id()) {
+	if isThreadLine(unreadable, person.id(), true) {
 		t.Error("a mail that cannot be read is hidden; want it shown")
 	}
 	ask := threadMailOf("q", agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Yes"}})
 	ask.Body = "thinking: a question's body"
-	if isThreadLine(ask, person.id()) {
+	if isThreadLine(ask, person.id(), true) {
 		t.Error("a question is hidden as a line; want it shown")
 	}
 }
@@ -138,12 +161,16 @@ func TestThreadStateReadsLines(t *testing.T) {
 		}
 	})
 
-	t.Run("the person's rename is their next mail, and closes the question", func(t *testing.T) {
-		// What happens today, kept as it is: the client does not decide it.
+	t.Run("the person's rename is an act, and leaves the question open", func(t *testing.T) {
 		rename := plainMailOf("r", person, agent, "title: A new name")
 		state := threadStateOfForPerson("thread", []awid.InboxMessage{ask(), rename}, binding, person.id())
-		if len(state.Questions) != 1 || state.Questions[0].State != questionAnswered || state.Questions[0].ClosedBy != "r" {
-			t.Fatalf("after the rename: %+v; want the question closed by r", state.Questions)
+		if q := state.open(); q == nil || q.MessageID != "q" {
+			t.Fatalf("after the rename: %+v; want the question open", state.Questions)
+		}
+		words := plainMailOf("w", person, agent, "The first one.")
+		state = threadStateOfForPerson("thread", []awid.InboxMessage{ask(), rename, words}, binding, person.id())
+		if len(state.Questions) != 1 || state.Questions[0].State != questionAnswered || state.Questions[0].ClosedBy != "w" {
+			t.Fatalf("after the person's next mail: %+v; want the question answered by w", state.Questions)
 		}
 	})
 
@@ -182,9 +209,12 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 	personWords := plainMailOf("m2", person, agent, "thinking: the person's own words")
 	all = append(all, personWords)
 
-	visible := filterVisibleMessages(all, person.id())
+	visible := filterVisibleMessages(all, person.id(), true)
 	if len(visible) != 2 || visible[0].MessageID != "m1" || visible[1].MessageID != "m2" {
 		t.Fatalf("visible %+v; want m1 and m2", visible)
+	}
+	if got := filterVisibleMessages(all, person.id(), false); len(got) != 2 {
+		t.Fatalf("an inbox of the same mails keeps %d; want m1 and m2: each line is to the person", len(got))
 	}
 	show := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "")
 	inbox := formatMailInbox(&awid.InboxResponse{Messages: visible}, inboxContinuation{limit: 50})
@@ -223,6 +253,43 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 	}
 }
 
+// Between two agents every mail is a message, also one that starts with a
+// key: it shows in the text, counts as unread, and stays a thread's last line.
+func TestLinesBetweenAgentsAreMessages(t *testing.T) {
+	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
+	other := threadIdentity{"did:key:other", "did:aw:other"}
+	person := threadIdentity{"did:key:person", "did:aw:person"}
+	all := []awid.InboxMessage{plainMailOf("m1", agent, other, "The one message.")}
+	for i, line := range everyLine(testParentUUID1) {
+		m := plainMailOf("l"+string(rune('a'+i)), agent, other, line)
+		m.CreatedAt = "2026-12-19T10:00:0" + string(rune('1'+i)) + "Z"
+		all = append(all, m)
+	}
+	for _, oneThread := range []bool{true, false} {
+		if visible := filterVisibleMessages(all, person.id(), oneThread); len(visible) != len(all) {
+			t.Fatalf("oneThread=%v: %d of %d mails shown; want all", oneThread, len(visible), len(all))
+		}
+	}
+	last := all[len(all)-1]
+	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: len(all), LastMessageAt: last.CreatedAt, LastMessagePreview: last.Body}
+	applyVisibleThreadSummary(&item, all, person.id(), other)
+	if item.UnreadCount != len(all) || item.LastMessagePreview != last.Body {
+		t.Fatalf("the thread's summary: unread %d, last %q; want %d, %q", item.UnreadCount, item.LastMessagePreview, len(all), last.Body)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: all})
+	}))
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := countUnreadMail(context.Background(), &aweb.Client{Client: raw}, func() string { return person.id() }); err != nil || count != len(all) {
+		t.Fatalf("countUnreadMail = (%d, %v); want %d", count, err, len(all))
+	}
+}
+
 // helperWorld is personAndHelper's world, with each side's commands also in
 // text, as a reader sees them.
 type helperWorld struct {
@@ -230,8 +297,8 @@ type helperWorld struct {
 	agent, person         func(...string) commandRun
 	agentText, personText func(...string) commandRun
 	// newAgent joins one more agent of the person to the team, under the
-	// same machine, and gives its mail command.
-	newAgent func(name string) func(...string) commandRun
+	// same machine, and gives its mail command, in JSON and in text.
+	newAgent func(name string) (mail, mailText func(...string) commandRun)
 }
 
 func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
@@ -254,25 +321,28 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 			return runCommandLine(t, resolver, seat.Root, append([]string{"mail"}, args...)...)
 		}
 	}
-	return helperWorld{
-		w:     w,
-		agent: mailOf(seat),
-		newAgent: func(name string) func(...string) commandRun {
-			t.Helper()
-			other := w.person.seatUnderMachine(t, ctx, machine, machineID)
-			joined(t, ctx, w.op, other, name)
-			return mailOf(other)
-		},
-		person: func(args ...string) commandRun {
-			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
-		},
-		agentText: func(args ...string) commandRun {
+	mailTextOf := func(seat standinghome.Home) func(...string) commandRun {
+		return func(args ...string) commandRun {
 			t.Helper()
 			previous := teamServiceResolver
 			teamServiceResolver = resolver
 			defer func() { teamServiceResolver = previous }()
 			return text(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
+		}
+	}
+	return helperWorld{
+		w:     w,
+		agent: mailOf(seat),
+		newAgent: func(name string) (func(...string) commandRun, func(...string) commandRun) {
+			t.Helper()
+			other := w.person.seatUnderMachine(t, ctx, machine, machineID)
+			joined(t, ctx, w.op, other, name)
+			return mailOf(other), mailTextOf(other)
 		},
+		person: func(args ...string) commandRun {
+			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
+		},
+		agentText: mailTextOf(seat),
 		personText: func(args ...string) commandRun {
 			t.Helper()
 			return text(append(append([]string{"mail"}, args...), "--human", w.person.Person.StableID, "--human-domain", w.person.Domain)...)
@@ -389,7 +459,8 @@ func TestChildUnderAnotherAgentsThread(t *testing.T) {
 	defer cancel()
 	h := newHelperWorld(t, ctx)
 	to := h.w.person.Person.StableID
-	coordinator, lead := h.agent, h.newAgent("lead")
+	coordinator := h.agent
+	lead, _ := h.newAgent("lead")
 	top := coordinator("send", "--to-did", to, "--subject", "Top", "--body", "Top starts.").thread(t).ConversationID
 	if r := lead("show", "--conversation-id", top); r.exit == 0 {
 		t.Fatalf("the lead reads the coordinator's thread: %s", r.stdout)
@@ -590,29 +661,73 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 }
 
 // The person renames a thread while a question of the agent is open in it.
-// The rename is a line in the text and the unread count, and, as any next
-// mail of the person, it closes the question today: both sides read the
-// question answered, closed by the rename. This test shows that behaviour; the
-// client does not decide it (Task task-d13-21).
+// The rename is a line in the text and the unread count, and an act: it does
+// not close the question, from either side. The person's next real mail does
+// (Task task-d13-21).
 func TestPersonRenameWhileAQuestionIsOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	h := newHelperWorld(t, ctx)
 	asked := h.agent("ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red", "--choice", "Blue").thread(t)
 	_ = h.agent("inbox")
-	rename := h.person("reply", asked.MessageID, "--body", "title: Colour of the page").thread(t)
+	h.person("reply", asked.MessageID, "--body", "title: Colour of the page").thread(t)
 	if got := countOnly(t, h.agent("inbox", "--count-only")); got != 0 {
 		t.Fatalf("the agent's unread mail after the rename: %d; want 0", got)
 	}
 	if text := h.agentText("show", "--conversation-id", asked.ConversationID).ok(t); strings.Contains(text, "Colour of the page") {
 		t.Fatalf("the agent's show text shows the rename:\n%s", text)
 	}
+	// The rename is an act: the question stays open on both sides.
 	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
 		questions := run.thread(t).Thread.Questions
-		if len(questions) != 1 || questions[0].State != questionAnswered || questions[0].ClosedBy != rename.MessageID {
-			t.Fatalf("the %s reads %+v; today the rename %s closes the question", who, questions, rename.MessageID)
+		if len(questions) != 1 || questions[0].State != questionOpen || questions[0].MessageID != asked.MessageID {
+			t.Fatalf("the %s reads %+v after the rename; want the question %s open", who, questions, asked.MessageID)
 		}
 	}
+	// The person's next real mail closes it.
+	words := h.person("reply", asked.MessageID, "--body", "Blue, please.").thread(t)
+	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
+		questions := run.thread(t).Thread.Questions
+		if len(questions) != 1 || questions[0].State != questionAnswered || questions[0].ClosedBy != words.MessageID {
+			t.Fatalf("the %s reads %+v; want the question closed by the person's words %s", who, questions, words.MessageID)
+		}
+	}
+}
+
+// Between two agents every mail is a message, also one that starts with a
+// key: the receiving agent counts it, reads it in the text of inbox, show and
+// threads, and --json keeps it. A hidden mail that inbox marks read would be
+// a mail that the agent loses.
+func TestLinesBetweenTwoAgentsAreMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	h := newHelperWorld(t, ctx)
+	peer, peerText := h.newAgent("peer")
+	thread := h.agent("send", "--to", "peer", "--subject", "Between us", "--body", "The first message.").thread(t).ConversationID
+	lines := everyLine(thread)
+	for _, line := range lines {
+		h.agent("send", "--conversation-id", thread, "--body", line).thread(t)
+	}
+	shown := func(text string) {
+		t.Helper()
+		for _, line := range lines {
+			if first, _, _ := strings.Cut(line, "\n"); !strings.Contains(text, first) {
+				t.Fatalf("the text leaves out %q:\n%s", first, text)
+			}
+		}
+	}
+	if got := countOnly(t, peer("inbox", "--count-only")); got != 1+len(lines) {
+		t.Fatalf("the peer's unread mail: %d; want %d, every mail", got, 1+len(lines))
+	}
+	item := threadItem(t, peer("threads", "--state"), thread)
+	if last := lines[len(lines)-1]; item.UnreadCount != 1+len(lines) || item.LastMessagePreview != last {
+		t.Fatalf("threads --state: unread %d, last %q; want %d, %q", item.UnreadCount, item.LastMessagePreview, 1+len(lines), last)
+	}
+	shown(peerText("show", "--conversation-id", thread).ok(t))
+	if got := peer("show", "--conversation-id", thread).thread(t).Messages; len(got) != 1+len(lines) {
+		t.Fatalf("show --json keeps %d mails; want %d", len(got), 1+len(lines))
+	}
+	shown(peerText("inbox").ok(t))
 }
 
 // Plain `mail threads` reads a thread only when it has unread mail or its

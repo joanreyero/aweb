@@ -125,12 +125,15 @@ func isAgentParentLine(msg awid.InboxMessage, personID string) bool {
 }
 
 // filterVisibleMessages returns messages with their lines (isThreadLine)
-// omitted, preserving order.
-func filterVisibleMessages(messages []awid.InboxMessage, personID string) []awid.InboxMessage {
+// omitted, preserving order. oneThread says that messages are one thread's,
+// so a line in it is hidden also when it is not the person's own mail
+// (personInThread); an inbox's messages are of many threads.
+func filterVisibleMessages(messages []awid.InboxMessage, personID string, oneThread bool) []awid.InboxMessage {
 	personID = resolveThreadPersonID(messages, personID)
+	inThread := oneThread && personInThread(messages, personID)
 	out := make([]awid.InboxMessage, 0, len(messages))
 	for _, msg := range messages {
-		if isThreadLine(msg, personID) {
+		if isThreadLine(msg, personID, inThread) {
 			continue
 		}
 		out = append(out, msg)
@@ -183,9 +186,10 @@ func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.Inbo
 	if personID == "" {
 		return
 	}
+	inThread := personInThread(messages, personID)
 	unreadHidden := 0
 	for _, msg := range messages {
-		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isThreadLine(msg, personID) {
+		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isThreadLine(msg, personID, inThread) {
 			unreadHidden++
 		}
 	}
@@ -196,11 +200,11 @@ func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.Inbo
 			item.UnreadCount = 0
 		}
 	}
-	if !isThreadLine(messages[len(messages)-1], personID) {
+	if !isThreadLine(messages[len(messages)-1], personID, inThread) {
 		return
 	}
 	for i := len(messages) - 1; i >= 0; i-- {
-		if isThreadLine(messages[i], personID) {
+		if isThreadLine(messages[i], personID, inThread) {
 			continue
 		}
 		last := messages[i]

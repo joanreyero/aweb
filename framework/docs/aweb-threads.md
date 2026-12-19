@@ -214,10 +214,12 @@ the first is dropped. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-agent sends one only where its app draws it. The client leaves an agent's
-line out of its own text output and unread counts, as it leaves out the
-parent line, and keeps it in `--json` (`docs/mail-and-chat.md`, "Lines are
-not messages").
+agent sends one only where its app draws it. In a thread that the person is
+in, the client leaves an agent's line out of its own text output and unread
+counts, as it leaves out the parent line, and keeps it in `--json`; between
+two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
+messages"). The person's one-line `title: ` rename does not close an open
+question.
 
 **`state: `** Only an agent's verified mail is a state line. After the key
 comes one word, `working`, `waiting` or `idle`; any other word, and the line

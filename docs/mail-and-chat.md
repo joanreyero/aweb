@@ -570,9 +570,10 @@ answers with any client that sends mail, a question never keeps its thread
 from being resolved once the person has written, and the agent has the next
 move. The agent receives the words as ordinary mail. When they do not answer
 the question, it asks again. The asker's own plain mail leaves its question
-open, and so does a plain mail that came before the question. A choice after
-the words is refused `question_closed`. A client that does not know this rule
-still reads the question as open until the agent withdraws it.
+open, and so does a plain mail that came before the question. A mail of the person whose
+whole body is one `title: ` line is a rename, an act, and leaves the question open ("Lines
+are not messages"). A choice after the words is refused `question_closed`. A client that
+does not know this rule still reads the question as open until the agent withdraws it.
 
 **A dropped question (this fork).** The person asked may resolve the thread
 while the question to them is open, with no answer: no act of the person ends
@@ -670,14 +671,18 @@ at its start, begins with a key, a colon and one space: `parent: `, `thinking: `
 `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). An agent's such mail is a line,
 and so is the person's rename: a mail of the person whose whole body, trimmed, is one
 `title: ` line. Any other mail of the person is a message, also one that starts with a key.
+A line is a line only in a thread that the person is in: the person sent or got that mail,
+or, for a reader of the whole thread (`mail show`, `mail threads`), the thread holds a mail
+of the person. Between two agents every mail is a message, also one that starts with a key,
+so `mail inbox`, which marks what it shows read, never hides an agent's mail from another.
 A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
 unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
 thread's last line, with one exception: plain `mail threads` (without `--state`) reads a
 thread only when it has unread mail or its last mail looks like a parent line, so a thread
 with no unread mail whose last mail is another line keeps that line as its preview there.
-An agent's line closes no open question, as the parent line does not;
-the person's rename is the person's next mail, and closes an open question as any mail of
-theirs does. In `--json`, `messages` keeps every line.
+A line closes no open question, as the parent line does not. The person's rename is an act,
+so it does not close one either: the person's next real mail does. In `--json`, `messages`
+keeps every line.
 When the person cannot be established, nothing is left out. `aweb mail sync` sends every
 mail as it is: the program that reads it applies the rules itself.
 

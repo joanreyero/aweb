@@ -51,19 +51,54 @@ func isPersonRename(body string) bool {
 }
 
 // isThreadLine reports whether msg is a line of its thread and not a message:
-// an agent's mail whose body is a line of any key, or the person's rename.
-// Any other mail of the person is a message, also one that starts with a key.
-// When personID is empty (the person cannot be established), nothing is a
-// line: the client fails visible, so a person's message is never hidden.
-// A thread act (a question, an answer, a resolve) is never a line.
-func isThreadLine(msg awid.InboxMessage, personID string) bool {
+// an agent's mail whose body is a line of any key, or the person's rename. A
+// line is hidden only in a thread that the person is in: the person is the
+// mail's sender or its recipient, or personInThread says that the thread
+// holds a mail of the person (a reader that has the whole thread). Between
+// two agents every mail is a message, also one that starts with a key: a
+// hidden mail that `mail inbox` marks read is a mail that an agent loses
+// (Task task-d13-21). Any other mail of the person is a message, also one
+// that starts with a key. When personID is empty (the person cannot be
+// established), nothing is a line: the client fails visible, so a person's
+// message is never hidden. A thread act (a question, an answer, a resolve)
+// is never a line.
+func isThreadLine(msg awid.InboxMessage, personID string, personInThread bool) bool {
 	if personID == "" || msg.DecryptError != "" || msg.ThreadAct() != nil {
 		return false
 	}
 	if isPersonSender(msg, personID) {
 		return isPersonRename(msg.Body)
 	}
-	return threadLineKey(msg.Body) != ""
+	if threadLineKey(msg.Body) == "" {
+		return false
+	}
+	return personInThread || isPersonRecipient(msg, personID)
+}
+
+// isPersonRecipient reports whether msg is addressed to the person.
+func isPersonRecipient(msg awid.InboxMessage, personID string) bool {
+	if personID == "" {
+		return false
+	}
+	if msg.ToStableID == personID || msg.ToDID == personID {
+		return true
+	}
+	_, recipient := msg.SignedMailParties()
+	return recipient != "" && recipient == personID
+}
+
+// personInThread reports whether the person sent or received any mail of
+// messages, which are one thread's.
+func personInThread(messages []awid.InboxMessage, personID string) bool {
+	if personID == "" {
+		return false
+	}
+	for _, msg := range messages {
+		if isPersonSender(msg, personID) || isPersonRecipient(msg, personID) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasAnyThreadLine reports whether any readable message in messages looks

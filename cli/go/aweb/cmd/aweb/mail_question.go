@@ -103,6 +103,7 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage, binding [2]string, personID string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
 	resolvedPersonID := resolveThreadPersonID(messages, personID)
+	inThread := personInThread(messages, resolvedPersonID)
 	counted := map[string]bool{}
 	conflict := false
 	for _, message := range messages {
@@ -135,11 +136,11 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 				counted[id] = true
 				continue
 			}
-			// An agent's line is no message: like the parent line, it answers
-			// no question. The person's rename is the person's next mail, and
-			// closes an open question as any mail of theirs does: the client
-			// does not decide otherwise (Task task-d13-21).
-			if isThreadLine(message, resolvedPersonID) && !isPersonSender(message, resolvedPersonID) {
+			// A line is no message: like the parent line, it answers no
+			// question. The person's rename is an act, so it does not close an
+			// open question either; their next real mail does (Task
+			// task-d13-21).
+			if isThreadLine(message, resolvedPersonID, inThread) {
 				counted[id] = true
 				continue
 			}
@@ -542,7 +543,8 @@ func newMailAskCmd() *cobra.Command {
 		Long: "Ask the person you answer to a question, with up to five choices.\n\n" +
 			"It starts a thread titled by --subject, or asks in the thread --conversation-id\n" +
 			"names, which has one open question at a time. The person answers with a choice,\n" +
-			"or in words: their next mail in the thread closes the question. Either way the\n" +
+			"or in words: their next mail in the thread closes the question (a mail that is\n" +
+			"only one \"title: \" line renames the thread, and does not). Either way the\n" +
 			"answer arrives as mail. If their words did not answer it, ask again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -712,7 +714,8 @@ func newMailAnswerCmd() *cobra.Command {
 		Short: "Answer a question sent to you, by the number of a choice",
 		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
 			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
-			"--conversation-id): your next mail there closes the question.",
+			"--conversation-id): your next mail there closes the question. A mail that is\n" +
+			"only one \"title: \" line renames the thread, and does not.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)

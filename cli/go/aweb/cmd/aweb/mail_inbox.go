@@ -101,7 +101,7 @@ func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() s
 		}
 		for _, msg := range page.Messages {
 			if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
-				if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID()) {
+				if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID(), false) {
 					continue
 				}
 			}
@@ -154,7 +154,7 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	}
 	if err := printOutput(cmd, resp, func(v any) string {
 		visible := *v.(*awid.InboxResponse)
-		visible.Messages = filterVisibleMessages(visible.Messages, personID)
+		visible.Messages = filterVisibleMessages(visible.Messages, personID, false)
 		return formatMailInbox(&visible, continuation)
 	}); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)

@@ -108,7 +108,7 @@ func newMailShowCmd() *cobra.Command {
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
-				visible.Messages = filterVisibleMessages(resp.Messages, personID)
+				visible.Messages = filterVisibleMessages(resp.Messages, personID, true)
 				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
