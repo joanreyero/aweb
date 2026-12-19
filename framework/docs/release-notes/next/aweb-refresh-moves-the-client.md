@@ -15,7 +15,8 @@
   settings after the move in `OATS_SETTINGS` and the direction in
   `OATS_UPGRADE_DIRECTION`, and its apply may answer an optional `env`, only
   for names that its module's own launch contribution holds; any other name is
-  refused, naming the module and the name. Second: on an undo to a copy with
+  refused, naming the module and the name, and the move rolls back whole, as
+  for a hook that refused. Second: on an undo to a copy with
   no upgrade hook, the hook of the copy that it leaves runs; it must answer
   that it handles the undo, or the undo is refused whole
   ([The upgrade event](../capabilities.md#the-upgrade-event)).

@@ -1206,10 +1206,13 @@ home's launch environment. It may set only names that the module's own
 recorded launch contribution already holds, which are the names its spawn hook
 answered. The kernel refuses any other name, a value that is not a string, and
 a value that holds a NUL. The error names the module and each refused name.
-The hook has exited zero at that point, so, as for any invalid apply answer,
-the move is partial (`E_UPGRADE_PARTIAL`). A hook that answers no `env`
-changes no launch environment, as before. `aweb.messaging` answers
-`AWEB_STANDING_CLIENT` with it ([aweb.messaging](aweb-messaging.md#upgrade)).
+A refused `env` is the hook's refusal, as a non-zero exit is: the kernel takes
+nothing of the answer, and the move rolls back whole when no hook succeeded
+before it (`E_UPGRADE_REFUSED`, with `rolledBack: true`), so the home is as
+before. A hook therefore decides its `env` before any effect of its own. A
+hook that answers no `env` changes no launch environment, as before.
+`aweb.messaging` answers `AWEB_STANDING_CLIENT` with it
+([aweb.messaging](aweb-messaging.md#upgrade)).
 On an undo the kernel restores the launch environment of the record it goes
 back to, as data, and an `env` answer changes nothing.
 

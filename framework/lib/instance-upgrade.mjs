@@ -331,20 +331,28 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
   if (phase === "apply" && answer.env !== undefined) {
     // An apply may set the launch environment its module's own contribution already holds (its
     // spawn hook's answer, which no start runs again), and no other name: never a new name, and
-    // never another module's.
+    // never another module's. A refused `env` is the hook's refusal (`hookRefused`), as a non-zero
+    // exit is: nothing of the answer is taken, and the move rolls back whole when no hook succeeded
+    // before it. The hook decides its `env` before any effect of its own (capabilities.md).
     if (!object(answer.env) || Object.values(answer.env).some((v) => typeof v !== "string" || v.includes("\0")))
-      throw fail(
-        "E_UPGRADE_REFUSED",
-        `${module.name} upgrade hook answered an env that is not an object of strings; respawn if it cannot adopt`,
-        { capability: module.name, phase },
+      throw Object.assign(
+        fail(
+          "E_UPGRADE_REFUSED",
+          `${module.name} upgrade hook answered an env that is not an object of strings; respawn if it cannot adopt`,
+          { capability: module.name, phase },
+        ),
+        { hookRefused: true },
       );
     const owned = new Set(envNames);
     const foreign = Object.keys(answer.env).filter((n) => !owned.has(n)).sort();
     if (foreign.length)
-      throw fail(
-        "E_UPGRADE_REFUSED",
-        `${module.name} upgrade hook answered env ${foreign.join(", ")}, which its recorded launch contribution does not hold; an upgrade hook sets only the names its module's own contribution holds`,
-        { capability: module.name, phase, env: foreign },
+      throw Object.assign(
+        fail(
+          "E_UPGRADE_REFUSED",
+          `${module.name} upgrade hook answered env ${foreign.join(", ")}, which its recorded launch contribution does not hold; an upgrade hook sets only the names its module's own contribution holds`,
+          { capability: module.name, phase, env: foreign },
+        ),
+        { hookRefused: true },
       );
   }
   return answer;

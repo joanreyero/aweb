@@ -490,15 +490,40 @@ test("on an undo to a copy with no upgrade hook, a hook of the copy it leaves th
   assert.deepEqual(state(), moved, "nothing moved back");
 });
 
-test("an upgrade hook's env sets the names its module's own contribution holds, and any other name is refused with the module and the name", async (t) => {
+test("an upgrade hook's env sets the names its module's own contribution holds; any other answer is refused with the module and the name, and the home is as before", async (t) => {
   const { fx, commit } = envFixture(t);
   const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
   commit(envModule(UPGRADE({ ACME_TOOL: "/v2/tool" })));
   await upgradeOnce(fx, "set");
   assert.equal(launchEnv(home).ACME_TOOL, "/v2/tool");
 
-  commit(envModule(UPGRADE({ ACME_TOOL: "/v3/tool", PATH: "/evil" })));
-  // The hook ran and exited 0, so, as for any invalid answer, its outcome is not known: the move is partial.
-  await assert.rejects(upgradeOnce(fx, "foreign"), (e) => e.code === "E_UPGRADE_PARTIAL" && /acme\.env upgrade hook answered env PATH, which its recorded launch contribution does not hold/.test(e.message));
-  assert.equal(launchEnv(home).ACME_TOOL, "/v2/tool", "nothing of the refused answer was taken");
+  // The whole home as the refused move found it: its record, its module's copy, its rules, the
+  // previous state an undo needs, and no new upgrade journal (a partial receipt, which a start
+  // refuses) or staging left behind.
+  const state = () => ({
+    record: readFileSync(join(home, "instance.json"), "utf8"),
+    copy: bytesOf(join(home, ".oats/modules/acme.env")),
+    agents: readFileSync(join(home, "AGENTS.md"), "utf8"),
+    previous: bytesOf(join(home, ".oats/previous")),
+    oats: readdirSync(join(home, ".oats")).sort(),
+  });
+  const before = state();
+  const refusals = [
+    ["a name its contribution does not hold", { ACME_TOOL: "/v3/tool", PATH: "/evil" }, /acme\.env upgrade hook answered env PATH, which its recorded launch contribution does not hold/],
+    ["a value that is not a string", { ACME_TOOL: 3 }, /acme\.env upgrade hook answered an env that is not an object of strings/],
+  ];
+  for (const [i, [why, env, message]] of refusals.entries())
+    await t.test(why, async () => {
+      commit(envModule(UPGRADE(env)));
+      // The hook exited 0, and its answer is refused: that is the hook's refusal, so nothing of the
+      // answer is taken and the move rolls back whole (no hook succeeded before it).
+      await assert.rejects(upgradeOnce(fx, `refused-${i}`), (e) => e.code === "E_UPGRADE_REFUSED" && e.details?.rolledBack === true && e.details?.phase === "apply" && message.test(e.message));
+      assert.deepEqual(state(), before, "the home is as before: no half move");
+      assert.equal(launchEnv(home).ACME_TOOL, "/v2/tool");
+    });
+
+  // Nothing is left to finish: a good move goes through at once.
+  commit(envModule(UPGRADE({ ACME_TOOL: "/v4/tool" })));
+  await upgradeOnce(fx, "after");
+  assert.equal(launchEnv(home).ACME_TOOL, "/v4/tool");
 });
