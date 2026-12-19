@@ -16,10 +16,10 @@
 # "scratch-", and neither may be "joan". The spawned agent runs its soul's own
 # rules, and its person is the organisation's person: the soul must start no
 # mail, thread, attention claim or agent by itself, and the caller answers for
-# that choice. So --soul must be on the script's list QUIET_SOULS: a
-# developer or a reviewer soul, which reports only to the agent that started
-# it and never writes to the person. After a kill -9 nothing is cleaned up:
-# the doc says how to do it by hand.
+# that choice. So --soul must be on the script's list QUIET_SOULS, of souls
+# whose own text was read and found quiet. The list is empty today, so
+# --with-lifecycle is refused. After a kill -9 nothing is cleaned up: the doc
+# says how to do it by hand.
 #
 # The script prints no key and no file of an identity home. Each check is
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
@@ -81,18 +81,30 @@ for name in "$A_NAME" "$B_NAME"; do
   [[ $name =~ ^scratch-[a-z0-9-]+$ ]] || refuse "a name holds lowercase letters, digits and dashes only, got '$name'"
 done
 [[ $A_NAME != "$B_NAME" ]] || refuse "--a-name and --b-name are one name"
-# The souls that --with-lifecycle may spawn: a developer and a reviewer report
-# only to the agent that started them and never write to the person
-# (reyero.app-threads, "Threads", point 0, which every agent of reyero.io has).
-# A soul is added here only by a reviewed change.
-QUIET_SOULS=(weasley moody voz-developer voz-reviewer calma-developer calma-reviewer
-  pi-claudio-developer pi-claudio-reviewer constellation-developer constellation-reviewer)
+# QUIET_SOULS: the souls that --with-lifecycle may spawn. A soul is listed
+# only by a reviewed change, when its own text (its AGENTS.md and the
+# capabilities of its soul.yaml) was read and found to start no mail, thread,
+# attention claim or agent by itself; the change says where it was checked.
+# Empty today. Every soul that was read for it (19 December 2026) can write by
+# itself at its start:
+# - weasley and moody (hermione/souls), constellation-developer and
+#   constellation-reviewer (constellation/souls): "If you were started with no
+#   brief ... tell who started you to start the expert". moody also mails a
+#   running lead when it has no parent.
+# - voz-reviewer, calma-reviewer and pi-claudio-reviewer: at its start it
+#   reviews a pull request and mails the team's expert when one runs.
+# - voz-developer, calma-developer and pi-claudio-developer: no such line in
+#   AGENTS.md, but the team rules (universe/capabilities/team-rules) and
+#   oats.core, which every soul of reyero.io has, tell an agent that needs a
+#   person to ask its person, and on the new aweb that is a mail ask.
+QUIET_SOULS=()
 if ((LIFECYCLE)); then
   [[ $DIR == /* && -d $DIR ]] || refuse "--with-lifecycle needs --dir, the organisation's folder, as an absolute path"
   [[ -n $SOUL ]] || refuse "--with-lifecycle needs --soul, the soul to spawn"
+  ((${#QUIET_SOULS[@]} > 0)) || refuse "--with-lifecycle needs a soul that starts no mail by itself, and the list QUIET_SOULS of this script is empty (its comment says why)"
   quiet=0
   for name in "${QUIET_SOULS[@]}"; do [[ $SOUL == "$name" ]] && quiet=1; done
-  ((quiet)) || refuse "--soul $SOUL may write to the person; give one of: ${QUIET_SOULS[*]} (a developer or a reviewer soul)"
+  ((quiet)) || refuse "--soul $SOUL is not on the list QUIET_SOULS of this script: ${QUIET_SOULS[*]}"
   [[ -n $TEAM ]] || refuse "--team is empty"
 elif [[ -n $DIR || -n $SOUL || -n $LAUNCH_CONFIG ]]; then
   refuse "--dir, --soul and --launch-config are for --with-lifecycle"

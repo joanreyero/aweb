@@ -106,16 +106,18 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   counts go wrong (with `--dir`, the script refuses a running A or B).
 - **The spawned agent runs its soul's own rules, and its person is the
   organisation's person.** Its task tells it to do nothing, but a soul that
-  writes at its start can still mail that person. So the soul must start no
-  mail, thread, attention claim or agent by itself, and the caller answers
-  for that choice.
-  The script takes only a soul of its list `QUIET_SOULS`: the developer and
-  reviewer souls, which report only to the agent that started them and never
-  write to the person (`reyero.app-threads`, "Threads"). It refuses any
-  other soul before the first mail. A soul joins the list only by a reviewed
-  change of the script. Before each spawn the script picks a `scratch-<8 hex>`
-  name that `aweb status` does not list, so the retire at the end can only
-  reach an agent of this run.
+  writes at its start can still mail that person, and the task cannot stop
+  it. So the soul must start no mail, thread, attention claim or agent by
+  itself, and the caller answers for that choice. The script spawns only a
+  soul of its list `QUIET_SOULS`, and refuses any other before the first
+  mail. A soul joins the list only by a reviewed change, when its own text
+  (its `AGENTS.md` and the capabilities of its `soul.yaml`) was read and found
+  quiet. **The list is empty today,** so `--with-lifecycle` is refused: every
+  soul that was read for it, the developer and reviewer souls of reyero.io,
+  can write by itself at its start (the list's comment says by which rule).
+  Scenarios 11 and 12 run when a quiet soul exists. Before each spawn the
+  script picks a `scratch-<8 hex>` name that `aweb status` does not list, so
+  the retire at the end can only reach an agent of this run.
 - **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
   child (`--parent`), a thread opened by `mail ask`, re-parent and
   `--parent none`, parents that cannot be (the thread itself, a loop, no
