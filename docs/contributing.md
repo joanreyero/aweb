@@ -107,7 +107,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 - **The spawned agent runs its soul's own rules, and its person is the
   organisation's person.** Its task tells it to do nothing, but a soul that
   writes at its start can still mail that person. So the soul must start no
-  mail, thread or agent by itself, and the caller answers for that choice.
+  mail, thread, attention claim or agent by itself, and the caller answers
+  for that choice.
   The script takes only a soul of its list `QUIET_SOULS`: the developer and
   reviewer souls, which report only to the agent that started them and never
   write to the person (`reyero.app-threads`, "Threads"). It refuses any

@@ -15,11 +15,11 @@
 # scratch agent that the script spawned itself. Both names must start with
 # "scratch-", and neither may be "joan". The spawned agent runs its soul's own
 # rules, and its person is the organisation's person: the soul must start no
-# mail, thread or agent by itself, and the caller answers for that choice. So
-# --soul must be on the script's list QUIET_SOULS: a developer or a reviewer
-# soul, which reports only to the agent that started it and never writes to
-# the person. After a kill -9 nothing is cleaned up: the doc says how to do it
-# by hand.
+# mail, thread, attention claim or agent by itself, and the caller answers for
+# that choice. So --soul must be on the script's list QUIET_SOULS: a
+# developer or a reviewer soul, which reports only to the agent that started
+# it and never writes to the person. After a kill -9 nothing is cleaned up:
+# the doc says how to do it by hand.
 #
 # The script prints no key and no file of an identity home. Each check is
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
