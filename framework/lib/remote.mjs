@@ -2109,19 +2109,12 @@ function resolveAt(parsed, at) {
   return null;
 }
 
-/**
- * at: undefined → remote default branch (ls-remote --symref HEAD); a full OID; or a tag/branch name.
- * → { key, url, commit, ref, observedAt } | throws E_REMOTE_UNREADABLE { url, reason }.
- * Never half-succeeds; never prompts. A full OID already in the cache costs no network call.
- * With a session: one head observation per (cache root, url, ref) per command, and — under
- * session.maxAge — a recorded observation no older than that is reused instead of `ls-remote`
- * (the result then carries the RECORDED observedAt and `reused: true`). A full-OID `at` is not a
- * head observation: never recorded, reused or counted.
- */
 /** Whether `ancestorOid` is a Git ancestor of `descendantOid` in the cached repository for
  *  `refText`. Returns true (confirmed ancestor), false (confirmed not an ancestor), or null
- *  when either commit cannot be inspected. When the cached bare repo is shallow (`--depth=1`),
- *  deepens commit history (blobless) so `merge-base --is-ancestor` has the commit graph. */
+ *  when either commit cannot be inspected or ancestry cannot be established (for example, an
+ *  offline shallow cache). When the cached bare repo is shallow (`--depth=1`) and online,
+ *  deepens commit history (blobless) under the cache write lock so `merge-base --is-ancestor`
+ *  has the commit graph. */
 export async function isAncestorCommit(refText, ancestorOid, descendantOid, options = {}) {
   if (typeof ancestorOid !== "string" || typeof descendantOid !== "string" || !ancestorOid || !descendantOid) return null;
   if (ancestorOid === descendantOid) return true;
@@ -2142,20 +2135,25 @@ export async function isAncestorCommit(refText, ancestorOid, descendantOid, opti
     const first = await check();
     if (first === true) return true;
     // A shallow remote cache (--depth=1) grafts each fetched commit without parents.
-    // Deepen commit objects only (blobless) and check ancestry again.
-    if (existsSync(join(repo.dir, "shallow")) && !sessionOf(options)?.offline) {
-      try {
-        await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--filter=blob:none", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
-        return await check();
-      } catch {
-        // Fallback for remotes that do not support --filter=blob:none.
+    if (existsSync(join(repo.dir, "shallow"))) {
+      const session = sessionOf(options);
+      if (session?.offline) return null;
+      const deepened = await withCacheWriteLock(ref, repo.dir, "fetch", session, async () => {
+        if (!existsSync(join(repo.dir, "shallow"))) return true;
         try {
-          await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
-          return await check();
+          await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--filter=blob:none", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+          return true;
         } catch {
-          return null;
+          try {
+            await exec(["--git-dir", repo.dir, "fetch", "--no-tags", "--unshallow", ref.url, descendantOid], { timeout: GIT_TIMEOUT_MS });
+            return true;
+          } catch {
+            return false;
+          }
         }
-      }
+      });
+      if (!deepened) return null;
+      return await check();
     }
     return first;
   } catch {
@@ -2163,6 +2161,15 @@ export async function isAncestorCommit(refText, ancestorOid, descendantOid, opti
   }
 }
 
+/**
+ * at: undefined → remote default branch (ls-remote --symref HEAD); a full OID; or a tag/branch name.
+ * → { key, url, commit, ref, observedAt } | throws E_REMOTE_UNREADABLE { url, reason }.
+ * Never half-succeeds; never prompts. A full OID already in the cache costs no network call.
+ * With a session: one head observation per (cache root, url, ref) per command, and — under
+ * session.maxAge — a recorded observation no older than that is reused instead of `ls-remote`
+ * (the result then carries the RECORDED observedAt and `reused: true`). A full-OID `at` is not a
+ * head observation: never recorded, reused or counted.
+ */
 export async function observeRemote(refText, { at, ...options } = {}) {
   const ref = parseRepoRef(refText, options);
   if (at !== undefined && at !== null && typeof at !== "string") throw fail("E_REPO_REF", "at must be a string (full OID, tag or branch name)", { at }, { rejected: ["at"] });

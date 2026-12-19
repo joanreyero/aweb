@@ -4,14 +4,14 @@ import "../scripts/test-file-tmpdir.mjs";
  *  refuses hook-bearing or slot-filling additions/removals, and supports full `--undo`. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLI, v2Deployment, git } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
-import { contentDigest } from "../lib/remote.mjs";
+import { contentDigest, createReadSession, isAncestorCommit } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
 
@@ -663,4 +663,73 @@ test("instance upgrade --members: organisation uses running build pair over stal
     (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core"),
   );
   assert.equal(readFileSync(join(fx.dep, "oats-lock.json"), "utf8"), lockBefore, "refused --plan must not modify oats-lock.json");
+});
+
+test("instance upgrade --members: shallow --depth 1 cache deepens for forward move, refuses backward, and unverifiable ancestry fails closed", async (t) => {
+  const { fx, initialCommit: c1 } = memberFixture(t, { soulBody: "# Dev\n" });
+  const digest1 = contentDigest(join(fx.member, "core-package"));
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v2\n" });
+  const c2 = git(fx.member, "rev-parse", "HEAD");
+  const digest2 = contentDigest(join(fx.member, "core-package"));
+  fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": "Boundary v3\n" });
+  const c3 = git(fx.member, "rev-parse", "HEAD");
+  const digest3 = contentDigest(join(fx.member, "core-package"));
+
+  const lockAt = (version, commit, integrity) =>
+    writeLock(fx.dep, {
+      lockfileVersion: 3,
+      packages: {
+        "acme.core": {
+          source: `git:${fx.key}@main`,
+          url: fx.ref,
+          path: "core-package",
+          version,
+          commit,
+          integrity,
+          capabilities: ["oats.core"],
+        },
+      },
+    });
+  lockAt(`1.0.0+${c2.slice(0, 12)}`, c2, digest2);
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+
+  // Locate the cached bare repo for fx.ref and confirm it is shallow (--depth=1).
+  const cacheRoot = fx.remoteOptions.cacheDir;
+  const cachedDirs = readdirSync(cacheRoot).map((d) => join(cacheRoot, d)).filter((p) => existsSync(join(p, "HEAD")));
+  assert.equal(cachedDirs.length, 1, `expected 1 cached bare repo in ${cacheRoot}`);
+  const cacheRepo = cachedDirs[0];
+  // Ensure c2 and c3 are fetched shallowly so `shallow` exists before the ancestry check.
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c1);
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c2);
+  git(cacheRepo, "fetch", "--depth=1", fx.ref, c3);
+  assert.equal(existsSync(join(cacheRepo, "shallow")), true, "cache repo must be shallow before test");
+
+  // 1) Offline with a shallow cache: isAncestorCommit returns null (not false).
+  const offlineAns = await isAncestorCommit(fx.ref, c2, c3, { ...fx.remoteOptions, session: createReadSession({ offline: true }) });
+  assert.equal(offlineAns, null, "offline shallow cache must return null (unverifiable)");
+
+  // 2) Online shallow cache: forward move c2 -> c3 deepens and succeeds.
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3, digest3);
+  const forwardPlan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true }));
+  assert.equal(forwardPlan.modules.length, 1);
+  assert.equal(forwardPlan.modules[0].to.commit, c3);
+  assert.equal(existsSync(join(cacheRepo, "shallow")), false, "cache repo was deepened");
+
+  // 3) Backward move c2 -> c1 on deepened cache is refused with E_UPGRADE_DOWNGRADE.
+  lockAt(`1.0.0+${c1.slice(0, 12)}`, c1, digest1);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core") && /not a descendant/.test(e.message),
+  );
+
+  // 4) Unverifiable ancestry (recorded commit does not exist in any repo): fails closed with "could not be verified".
+  const metaPath = join(home, "instance.json");
+  const meta = json(metaPath);
+  meta.modules["oats.core"].commit = "deadbeef".repeat(5);
+  writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n");
+  lockAt(`1.0.0+${c3.slice(0, 12)}`, c3, digest3);
+  await assert.rejects(
+    fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true })),
+    (e) => e.code === "E_UPGRADE_DOWNGRADE" && e.message.includes("oats.core") && /could not be verified/.test(e.message),
+  );
 });
