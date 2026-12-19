@@ -345,7 +345,9 @@ export function fromPerson(awakening, humanId) {
 
 /**
  * The bridge's record of each message that the seat's channel handed it and that is not marked
- * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600.
+ * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600
+ * in a folder of mode 0700. It holds the text as the channel handed it over: for an encrypted mail,
+ * the decrypted text.
  *
  * Why: the seat's channel counts a message as handed over the moment the bridge has its line, and
  * does not present it again (its delivery store, 24 h); the service keeps it unread until the

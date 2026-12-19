@@ -466,8 +466,10 @@ Its limits:
   bridge has it, and does not present it again for 24 h; the service keeps it
   unread until the bridge marks it read. So from that moment until it is marked read,
   the bridge also keeps it as a file in the home,
-  `.aweb-stream/waiting/<time>-<n>.json` (mode 0600; it holds the sender's
-  text). After a stop, a refresh or a crash, the next start gives Claude the
+  `.aweb-stream/waiting/<time>-<n>.json` (folder 0700, file 0600). A record
+  holds the mail's text as the channel handed it over: for an encrypted mail,
+  its decrypted text. It stays in the agent's home until the mail is marked
+  read. After a stop, a refresh or a crash, the next start gives Claude the
   messages that waited, in their order (the person's first), after the start's
   own prompt and before any new one. A bridge that is told to stop gives
   Claude nothing more: what waits stays for the next start. A message that the
