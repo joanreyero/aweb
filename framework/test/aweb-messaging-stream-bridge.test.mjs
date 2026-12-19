@@ -174,10 +174,12 @@ test("the turn's text answers a mail that was read; drafts need a plain conversa
 const CLAUDE = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
+if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
 const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
-const replay = process.argv.includes("--replay-user-messages");
+// With the file no-echo, a Claude that takes the flag and never echoes.
+const replay = process.argv.includes("--replay-user-messages") && !existsSync(dir + "/no-echo");
 const out = (o) => { if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let chain = Promise.resolve(), taken = 0, term = false, failed = false;
@@ -765,6 +767,21 @@ test("the quiet line is sent again when the service fails", async (t) => {
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"], [MAIL, "state: read\n"]], r.shown);
   assert.match(r.shown, /sending the read line is tried again in 1 s/);
   assert.match(r.shown, new RegExp(`the read line went to ${MAIL}`));
+});
+
+// The expert's review of #29: a Claude that never echoes would leave the bridge waiting for an echo
+// that never comes, and no mail would be given again.
+test("a Claude that never echoes: each turn after a message is that message's turn, every mail is answered, and the terminal says why", async (t) => {
+  const r = await bridge(t, { prompt: "Start.", awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, text(0, "Started.")], [START, text(0, "One.")], [START, text(0, "Two.")]], files: ["no-echo"] });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 3, r.shown);
+  assert.deepEqual(acts(r), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`], r.shown);
+  assert.deepEqual(replies(r), [[FIRST, "One.\n"], [SECOND, "Two.\n"]]);
+  assert.match(r.shown, /Claude did not echo the message \(the first task: its text reaches nobody\)/);
+  assert.match(r.shown, /this Claude's help does not list --replay-user-messages/);
+  // A Claude that echoes is not told so.
+  const echoing = await bridge(t, { prompt: "Start.", turns: [[START, text(0, "Started.")]] });
+  assert.doesNotMatch(echoing.shown, /does not list --replay-user-messages|did not echo/);
 });
 
 // Seen on 19 December 2026 in an expert's session: 15 turns that Claude started by itself when a

@@ -449,7 +449,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
     // `humanId`: the seat's person, once `aweb who` said it; `asked`: its first answer came, or
     // the start stopped waiting for it (learnPerson).
-    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false;
+    // `echoes`: this Claude echoed a message it took; `noEcho`: it ran a turn for a message and
+    // did not echo it, so each turn after a message is that message's (see the `result` line).
+    let current = null, messages = 0, claudeTurn = false, humanId = "", asked = false, echoes = false, noEcho = false;
 
     // ---- Claude, warm ----
     const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--replay-user-messages", ...launch.args, ...thinkingOptions],
@@ -498,7 +500,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const first = turns[0].prompt ? 0 : turns.findIndex((turn) => turn.awakening && fromPerson(turn.awakening, humanId));
       const [turn] = turns.splice(Math.max(first, 0), 1);
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, uuid: randomUUID(), taken: false, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
       toClaude(current.input, current.uuid);
@@ -556,6 +558,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
       return { label: `${why}${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
         target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening), record, key: heldKey(awakening), awakening };
+    };
+
+    // ---- whether this Claude can say when it takes a message: its help lists the flag. A Claude
+    // that does not know the flag ends at once ("unknown option"); this line says why. ----
+    const checkEcho = () => {
+      let help = "", settled = false;
+      const child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+      child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
+      const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimer(timer);
+        if (!ended && !help.includes("--replay-user-messages")) say("this Claude's help does not list --replay-user-messages: the bridge cannot see when Claude takes a message, and takes each turn after a message as that message's turn");
+      };
+      child.once("error", done);
+      child.once("close", done);
     };
 
     // ---- who the seat's person is: their messages go first. Until it is known, messages wait in
@@ -679,40 +698,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       });
     };
 
-    createInterface({ input: claude.stdout }).on("line", (line) => {
-      let message;
-      try { message = JSON.parse(line); } catch { return; }
-      if (!message || typeof message !== "object") return;
-      // Every turn of Claude's starts with `init` and ends with `result`: the bridge's, and a turn
-      // that Claude starts by itself when a background task ends.
-      if (message.type === "system" && message.subtype === "init") {
-        claudeTurn = true;
-        if (!current) say("Claude started a turn of its own: its text reaches nobody");
-        return;
-      }
-      if (message.type === "result") {
-        claudeTurn = false;
-        if (current?.taken) { finishTurn(message); return; }
-        // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
-        // is Claude's next turn.
-        io.stdout.write("\n");
-        say("Claude's own turn ended");
-        startNext();
-        return;
-      }
-      if (message.type === "user" && message.isReplay === true) {
-        if (current && !current.taken && message.uuid === current.uuid) took(current);
-        return;
-      }
-      // Before Claude took the bridge's message, what it writes is of a turn of its own: shown
-      // here, and sent nowhere. Where Claude takes the message in the middle of such a turn, only
-      // what follows is the answer.
-      const turn = current?.taken ? current : null;
-      if (!turn) {
-        const event = message.type === "stream_event" && !message.parent_tool_use_id ? message.event : null;
-        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") io.stdout.write(event.delta.text);
-        return;
-      }
+    // A line of Claude's stream in the bridge's turn.
+    const turnLine = (turn, message) => {
       // A subagent's text is not the agent's reply, and its calls are not the agent's steps.
       if (message.parent_tool_use_id) return;
       if (message.type === "assistant" || message.type === "user") {
@@ -749,6 +736,59 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         turn.text.close(`${messages}:${event.index}`);
         textChanged(turn);
       }
+    };
+
+    createInterface({ input: claude.stdout }).on("line", (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (!message || typeof message !== "object") return;
+      // Every turn of Claude's starts with `init` and ends with `result`: the bridge's, and a turn
+      // that Claude starts by itself when a background task ends.
+      if (message.type === "system" && message.subtype === "init") {
+        claudeTurn = true;
+        if (!current) say("Claude started a turn of its own: its text reaches nobody");
+        else if (!current.taken && noEcho) took(current);
+        else if (!current.taken) { current.initSeen = true; current.early = []; }
+        return;
+      }
+      if (message.type === "result") {
+        claudeTurn = false;
+        if (current?.taken) { finishTurn(message); return; }
+        // A turn ran after the bridge gave its message, and Claude never echoed a message yet:
+        // this Claude does not echo. The turn is the message's (as before the echo was read),
+        // and so is each turn after a message from now on. A Claude that echoes echoes every
+        // message it takes, so there a turn with no echo is one of Claude's own.
+        if (current?.initSeen && !echoes) {
+          noEcho = true;
+          say(`Claude did not echo the message (${current.label}): this Claude does not say when it takes a message (--replay-user-messages), so each turn that runs after a message is taken as that message's turn, as before; a turn that Claude starts by itself at that moment answers the message`);
+          const turn = current;
+          took(turn);
+          for (const early of turn.early) turnLine(turn, early);
+          finishTurn(message);
+          return;
+        }
+        // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
+        // is Claude's next turn.
+        io.stdout.write("\n");
+        say("Claude's own turn ended");
+        startNext();
+        return;
+      }
+      if (message.type === "user" && message.isReplay === true) {
+        if (current && !current.taken && message.uuid === current.uuid) { echoes = true; took(current); }
+        return;
+      }
+      // Before Claude took the bridge's message, what it writes is of a turn of its own: shown
+      // here, and sent nowhere. Where Claude takes the message in the middle of such a turn, only
+      // what follows is the answer. Until this Claude has echoed a message, the lines of a turn
+      // that ran after the bridge gave one are kept: it may be a Claude that does not echo.
+      if (!current?.taken) {
+        if (current?.initSeen && !echoes) current.early.push(message);
+        const event = message.type === "stream_event" && !message.parent_tool_use_id ? message.event : null;
+        if (event?.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") io.stdout.write(event.delta.text);
+        return;
+      }
+      turnLine(current, message);
     });
 
     // ---- a mail's event: the `received` mark, before the mail itself ----
@@ -876,6 +916,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     say(`aweb stream bridge: Claude is ${claudePath}; mail to this agent is answered here, and each answer is shown to its reader while it is written`);
     if (launch.dropped.length) say(`not passed to Claude (the bridge is the channel): ${launch.dropped.join(", ")}`);
     learnPerson();
+    checkEcho();
     const askWait = setTimer(() => { retryTimers.delete(askWait); if (!asked) { asked = true; startNext(); } }, PERSON_WAIT_MS);
     retryTimers.add(askWait);
     if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt, prompt: true });

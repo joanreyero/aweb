@@ -23,7 +23,9 @@
   Claude's own turn as the mail's reply. Now the bridge gives Claude nothing
   while any turn of Claude's runs (`system/init` to `result`), and the mail's
   turn starts where Claude echoes the mail (`--replay-user-messages`): only
-  what Claude writes after it is the answer.
+  what Claude writes after it is the answer. A Claude that never echoes does
+  not make the agent deaf: the bridge then takes each turn after a message as
+  that message's turn, as before, and says so on the terminal.
 
 ## Changed
 

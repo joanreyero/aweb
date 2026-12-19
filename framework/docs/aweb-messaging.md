@@ -449,6 +449,18 @@ Its limits:
   before the bridge gives a message, Claude takes the message in the middle of
   that turn, at a tool's result; only what Claude writes after its echo of the
   message is the answer.
+- **A Claude that does not echo.** A Claude that does not know
+  `--replay-user-messages` ends at once ("unknown option"), and the bridge
+  says at its start when Claude's help does not list the flag. A Claude that
+  takes the flag and still does not echo: when a turn that ran after the
+  bridge gave a message ends with no echo, and this Claude never echoed a
+  message before, the bridge takes that turn as the message's turn, says so on
+  the terminal ("Claude did not echo the message"), and from then on takes
+  each turn after a message as that message's turn, as it did before it read
+  the echo. So no mail waits for an echo that never comes. The cost: a turn
+  that Claude starts by itself at that moment answers the message. A Claude
+  that echoes echoes every message that it takes, so for it a turn with no
+  echo is always one of its own.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
   bridge has it, and does not present it again for 24 h; the service keeps it
