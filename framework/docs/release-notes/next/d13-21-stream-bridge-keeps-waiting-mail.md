@@ -32,3 +32,13 @@
   `human_id` of `aweb who`) is given before the others; the person's messages
   keep their order, and so do the others
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)).
+
+## Added
+
+- **The stream form says "read, nothing follows" for the person's mail that
+  it does not answer.** When a turn on a mail of the seat's own person ends
+  with `[no reply]` or with no text, the bridge sends one quiet line as the
+  reply, `state: idle`. Before, the app showed "No word for 3 minutes." under
+  the person's message, as if the agent were stuck. Nothing for an agent's
+  mail, a turn that replied, or a turn that ended in an error
+  ([aweb.messaging](../aweb-messaging.md#the-stream-form)).

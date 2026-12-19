@@ -180,7 +180,7 @@ const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 const replay = process.argv.includes("--replay-user-messages");
 const out = (o) => { if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let chain = Promise.resolve(), taken = 0, term = false;
+let chain = Promise.resolve(), taken = 0, term = false, failed = false;
 const read = [];
 const take = () => {
   const m = JSON.parse(read.shift());
@@ -190,6 +190,7 @@ const take = () => {
 const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
+    else if (step.fails) failed = true;
     else if (step.absorb) { if (read.length) await run(take()); }
     else if (step.line) out(step.line);
     else out(step.sub ? { type: "stream_event", parent_tool_use_id: "toolu_1", event: step.sub } : { type: "stream_event", parent_tool_use_id: null, event: step });
@@ -201,8 +202,9 @@ const turn = (steps, initAfter = 0) => { chain = chain.then(async () => {
   if (steps === null && !read.length) return;
   out({ type: "system", subtype: "init", session_id: "s" });
   if (steps === null) steps = take();
+  failed = false;
   await run(steps);
-  out({ type: "result", subtype: "success", is_error: false });
+  out(failed ? { type: "result", subtype: "error_during_execution", is_error: true } : { type: "result", subtype: "success", is_error: false });
   if (term || (taken >= turns.length && !read.length)) setTimeout(() => process.exit(0), 50);
 }); };
 if (existsSync(dir + "/linger-on-term")) process.on("SIGTERM", () => { term = true; });
@@ -242,6 +244,7 @@ if (args[0] === "channel") {
   const chosen = args.includes("--draft-message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply")) { console.error("aweb: the service answered 503"); process.exit(1); }
+  if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
 }
@@ -719,6 +722,49 @@ test("a person's mail that comes while two agents' mails wait goes first, and th
   const person = MIXED[1];
   const r = await bridge(t, { prompt: "Start.", awakenings: [agentA, agentB, person], turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers.slice(0, 3)], stopAfterMs: 8000 });
   assert.deepEqual(order(r.given), ["Start.", nth(2), nth(1), nth(6)], r.shown);
+});
+
+// Joan wrote a message that needed no answer; the turn ended with `[no reply]`, and the app showed
+// "No word for 3 minutes." under it, as if the agent were stuck (19 December 2026). A turn on a
+// mail of the person that answers nothing sends one quiet line, `state: idle`.
+const FROM_PERSON = { verified: "true", responsibility: said(PERSON, "human") };
+const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
+
+test("a mail of the person that the turn answers with `[no reply]` gets one quiet line: state: idle", async (t) => {
+  const r = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[START, text(0, "[no reply]")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"]]);
+  assert.ok(!r.client.at(-1).args.includes("--draft-message-id"), "the line is a mail of its own, not the drafts' reply");
+});
+
+test("a mail of the person whose turn writes no text gets the same quiet line", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, calls(0, "Bash", "toolu_q"), called("toolu_q", "Bash", { command: "true", description: "Noting it" }), result("toolu_q")]] });
+  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"]], r.shown);
+});
+
+test("an agent's mail that gets no reply gets no quiet line", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ verified: "true", responsibility: said(PERSON, "agent") }, "FYI.")], turns: [[START, text(0, "[no reply]")]] });
+  assert.deepEqual(acts(r), [`ack ${MAIL}`], r.shown);
+});
+
+test("a mail of the person that the turn answers gets the reply and no quiet line", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "What is 2 + 2?")], turns: [[START, text(0, "4.")]] });
+  assert.deepEqual(replies(r), [[MAIL, "4.\n"]], r.shown);
+});
+
+test("a turn on a mail of the person that ends in an error sends no quiet line: no word came", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, { fails: true }]] });
+  assert.deepEqual(acts(r), [`ack ${MAIL}`], r.shown);
+  assert.match(r.shown, /the turn ended in an error/);
+});
+
+test("the quiet line is sent again when the service fails", async (t) => {
+  // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, text(0, "[no reply]")], []], files: ["fail-reply-once"], ackRetryMs: [50], stopAfterMs: 1500 });
+  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"], [MAIL, "state: idle\n"]], r.shown);
+  assert.match(r.shown, /sending the idle line is tried again in 1 s/);
+  assert.match(r.shown, new RegExp(`the idle line went to ${MAIL}`));
 });
 
 // Seen on 19 December 2026 in an expert's session: 15 turns that Claude started by itself when a

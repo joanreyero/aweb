@@ -363,6 +363,13 @@ What the bridge does with each thing that arrives:
   marked read when Claude takes it: Claude echoes each message that it takes
   (`--replay-user-messages`, with the message's `uuid`), and the bridge's turn
   starts there.
+- **A mail of the person that the turn does not answer** (`[no reply]`, or
+  no text) gets one quiet line as its reply, `state: idle`
+  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
+  follows. So the reader's app stops waiting for an answer. Nothing for a mail
+  of an agent, for a turn that sent a reply, or for a turn that ended in an
+  error. A send that fails is tried again as the read mark is, while the
+  bridge runs. The person is the seat's own person, as below.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is
   whole. It is not part of the reply.

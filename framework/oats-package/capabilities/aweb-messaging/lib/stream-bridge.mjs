@@ -61,6 +61,9 @@ export function isStreamBridge(path) {
 
 export const THINKING = "thinking: ";
 export const NO_REPLY = "[no reply]";
+/** The quiet line that a turn on a mail of the person sends when it answers nothing
+ *  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing follows. */
+export const IDLE_LINE = "state: idle";
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
 /** The shortest time between two drafts of one mail. */
@@ -516,6 +519,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const release = (record, key) => { if (record) store.remove(record); if (key) held.delete(key); };
     // The message is marked read when Claude takes it. A try that fails is made again, on a timer
     // while the bridge runs, and at the next start from its record.
+    // A try that failed is made again after ackRetryMs[attempt], while the bridge runs.
+    const later = (what, attempt, again) => {
+      const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+      say(`${what} is tried again in ${Math.max(1, Math.round(wait / 1000))} s`);
+      const timer = setTimer(() => { retryTimers.delete(timer); if (!ended) again(); }, wait);
+      retryTimers.add(timer);
+    };
     const markRead = (read, record, key, attempt = 0) => {
       runClient(read, "marking it read").then((result) => {
         if (result.ok) return release(record, key);
@@ -524,10 +534,18 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           say(`${read.join(" ")}: not marked read for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);
           return release(record, key);
         }
-        const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
-        say(`marking it read is tried again in ${Math.max(1, Math.round(wait / 1000))} s`);
-        const timer = setTimer(() => { retryTimers.delete(timer); if (!ended) markRead(read, record, key, attempt + 1); }, wait);
-        retryTimers.add(timer);
+        later("marking it read", attempt, () => markRead(read, record, key, attempt + 1));
+      });
+    };
+    // A turn on a mail of the person that answers nothing: one quiet line, so that the reader's
+    // app does not wait for an answer that never comes. Tried again as the read mark is, while the
+    // bridge runs.
+    const sendIdle = (messageId, file = bodyFile(`${randomUUID()}.md`, `${IDLE_LINE}\n`), since = now(), attempt = 0) => {
+      runClient(["mail", "reply", messageId, "--body-file", file], "sending the idle line").then((result) => {
+        if (result.ok) { say(`the idle line went to ${messageId}`); return rmSync(file, { force: true }); }
+        if (ended) return;
+        if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the idle line to ${messageId} is not tried again`); }
+        later("sending the idle line", attempt, () => sendIdle(messageId, file, since, attempt + 1));
       });
     };
     /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
@@ -629,7 +647,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (turn.target) {
         const read = showDraft(turn, true);
         if (read.answer) sendReply(turn, read.answer);
-        else say(read.noReply ? "no reply" : "the turn wrote no reply");
+        else {
+          say(read.noReply ? "no reply" : "the turn wrote no reply");
+          // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
+          if (!result.is_error && fromPerson(turn.awakening, humanId)) sendIdle(turn.target.messageId);
+        }
       }
       startNext();
     };
