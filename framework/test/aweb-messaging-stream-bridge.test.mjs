@@ -726,21 +726,21 @@ test("a person's mail that comes while two agents' mails wait goes first, and th
 
 // Joan wrote a message that needed no answer; the turn ended with `[no reply]`, and the app showed
 // "No word for 3 minutes." under it, as if the agent were stuck (19 December 2026). A turn on a
-// mail of the person that answers nothing sends one quiet line, `state: idle`.
+// mail of the person that answers nothing sends one quiet line, `state: read`.
 const FROM_PERSON = { verified: "true", responsibility: said(PERSON, "human") };
 const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
 
-test("a mail of the person that the turn answers with `[no reply]` gets one quiet line: state: idle", async (t) => {
+test("a mail of the person that the turn answers with `[no reply]` gets one quiet line: state: read", async (t) => {
   const r = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[START, text(0, "[no reply]")]] });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
-  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"]]);
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
   assert.ok(!r.client.at(-1).args.includes("--draft-message-id"), "the line is a mail of its own, not the drafts' reply");
 });
 
 test("a mail of the person whose turn writes no text gets the same quiet line", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, calls(0, "Bash", "toolu_q"), called("toolu_q", "Bash", { command: "true", description: "Noting it" }), result("toolu_q")]] });
-  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"]], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]], r.shown);
 });
 
 test("an agent's mail that gets no reply gets no quiet line", async (t) => {
@@ -762,9 +762,9 @@ test("a turn on a mail of the person that ends in an error sends no quiet line: 
 test("the quiet line is sent again when the service fails", async (t) => {
   // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, text(0, "[no reply]")], []], files: ["fail-reply-once"], ackRetryMs: [50], stopAfterMs: 1500 });
-  assert.deepEqual(replies(r), [[MAIL, "state: idle\n"], [MAIL, "state: idle\n"]], r.shown);
-  assert.match(r.shown, /sending the idle line is tried again in 1 s/);
-  assert.match(r.shown, new RegExp(`the idle line went to ${MAIL}`));
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"], [MAIL, "state: read\n"]], r.shown);
+  assert.match(r.shown, /sending the read line is tried again in 1 s/);
+  assert.match(r.shown, new RegExp(`the read line went to ${MAIL}`));
 });
 
 // Seen on 19 December 2026 in an expert's session: 15 turns that Claude started by itself when a

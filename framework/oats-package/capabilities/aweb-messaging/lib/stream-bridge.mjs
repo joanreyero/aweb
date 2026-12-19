@@ -62,8 +62,10 @@ export function isStreamBridge(path) {
 export const THINKING = "thinking: ";
 export const NO_REPLY = "[no reply]";
 /** The quiet line that a turn on a mail of the person sends when it answers nothing
- *  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing follows. */
-export const IDLE_LINE = "state: idle";
+ *  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing follows. `read`
+ *  changes no state of the thread: the newest state line holds, and an `idle` would erase a
+ *  `state: waiting` that the agent sent in the same turn. */
+export const READ_LINE = "state: read";
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
 /** The shortest time between two drafts of one mail. */
@@ -540,12 +542,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // A turn on a mail of the person that answers nothing: one quiet line, so that the reader's
     // app does not wait for an answer that never comes. Tried again as the read mark is, while the
     // bridge runs.
-    const sendIdle = (messageId, file = bodyFile(`${randomUUID()}.md`, `${IDLE_LINE}\n`), since = now(), attempt = 0) => {
-      runClient(["mail", "reply", messageId, "--body-file", file], "sending the idle line").then((result) => {
-        if (result.ok) { say(`the idle line went to ${messageId}`); return rmSync(file, { force: true }); }
+    const sendReadLine = (messageId, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0) => {
+      runClient(["mail", "reply", messageId, "--body-file", file], "sending the read line").then((result) => {
+        if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
         if (ended) return;
-        if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the idle line to ${messageId} is not tried again`); }
-        later("sending the idle line", attempt, () => sendIdle(messageId, file, since, attempt + 1));
+        if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again`); }
+        later("sending the read line", attempt, () => sendReadLine(messageId, file, since, attempt + 1));
       });
     };
     /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
@@ -650,7 +652,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         else {
           say(read.noReply ? "no reply" : "the turn wrote no reply");
           // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
-          if (!result.is_error && fromPerson(turn.awakening, humanId)) sendIdle(turn.target.messageId);
+          if (!result.is_error && fromPerson(turn.awakening, humanId)) sendReadLine(turn.target.messageId);
         }
       }
       startNext();
