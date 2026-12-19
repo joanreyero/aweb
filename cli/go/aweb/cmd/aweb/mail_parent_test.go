@@ -576,6 +576,53 @@ func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
 	})
 }
 
+func TestAdjustVisibleThreadSummariesParentFirstUnreadCount(t *testing.T) {
+	const convID = "44444444-5555-4666-8777-888888888888"
+	personID := "did:aw:person"
+	agentID := "did:aw:agent"
+	parentMsg := awid.InboxMessage{
+		MessageID:          "m-parent",
+		ConversationID:     convID,
+		FromStableID:       agentID,
+		ToStableID:         personID,
+		Body:               "parent: " + testParentUUID1,
+		CreatedAt:          "2026-12-19T08:00:00Z",
+		VerificationStatus: awid.Verified,
+	}
+	visibleMsg := awid.InboxMessage{
+		MessageID:          "m-body",
+		ConversationID:     convID,
+		FromStableID:       agentID,
+		ToStableID:         personID,
+		Body:               "Work starts.",
+		CreatedAt:          "2026-12-19T08:00:01Z",
+		VerificationStatus: awid.Verified,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{parentMsg, visibleMsg}})
+	}))
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: personID}}
+	c.Client.SetStableID(personID)
+	resp := &awid.ConversationsResponse{
+		Conversations: []awid.ConversationItem{{
+			ConversationID:     convID,
+			LastMessagePreview: "Work starts.",
+			UnreadCount:        2,
+		}},
+	}
+	adjustVisibleThreadSummaries(context.Background(), c, resp)
+	got := resp.Conversations[0]
+	if got.UnreadCount != 1 || got.LastMessagePreview != "Work starts." {
+		t.Fatalf("adjusted summary = (unread=%d, preview=%q), want (1, %q)", got.UnreadCount, got.LastMessagePreview, "Work starts.")
+	}
+}
+
 func TestOpeningMailAskParentFirstAndFailureRecovery(t *testing.T) {
 	const childConvID = "33333333-4444-4555-8666-777777777777"
 

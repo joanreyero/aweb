@@ -146,7 +146,7 @@ func TestAgentThreadParentSendAndAsk(t *testing.T) {
 		t.Fatalf("parent after re-parent: %q, want %q", reparented.Thread.ParentConversationID, parent2)
 	}
 
-	// 4. mail ask --subject ... --parent sends the question and then the parent line; question stays open.
+	// 4. mail ask --subject ... --parent sends the parent line first and then the question; question stays open.
 	asked := agent("ask", "--subject", "Approve", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--parent", parent1).thread(t)
 	if asked.Thread.ParentConversationID != parent1 {
 		t.Fatalf("ask thread parent %q, want %q", asked.Thread.ParentConversationID, parent1)
