@@ -112,6 +112,9 @@ func newMailSendCmd() *cobra.Command {
 			if parent != "" && c.person != nil {
 				return usage("--parent is only for an agent's identity")
 			}
+			if err := checkParent(ctx, c, strings.TrimSpace(f.conversationID), parent); err != nil {
+				return err
+			}
 			// The send is a write that comes after reads: the question whether
 			// the service takes gzip is asked beside them, not after them.
 			c.WarmRequestCompression(ctx)

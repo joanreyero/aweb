@@ -96,7 +96,10 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 
 // threadStateOfForPerson is threadStateOf knowing personID, the person in the
 // conversation (when known), so that a person's mail starting with "parent: "
-// is treated as an ordinary message rather than an agent's parent line.
+// (or another line's key) is treated as an ordinary message rather than an
+// agent's line. ParentConversationID is the newest parent line's, and empty
+// when it names the thread itself; a loop through other threads is found only
+// by reading them (settleParent).
 func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage, binding [2]string, personID string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
 	resolvedPersonID := resolveThreadPersonID(messages, personID)
@@ -121,12 +124,20 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 			if isAgentParentLine(message, resolvedPersonID) {
 				if parentVal, parentValid, _ := parseParentLine(message.Body); parentValid &&
 					(message.VerificationStatus == awid.Verified || message.VerificationStatus == awid.VerifiedCustodial) {
-					if parentVal == "none" {
+					// The newest line holds. A line that names the thread
+					// itself, or "none", leaves the thread with no parent.
+					if parentVal == "none" || parentVal == conversationID {
 						state.ParentConversationID = ""
 					} else {
 						state.ParentConversationID = parentVal
 					}
 				}
+				counted[id] = true
+				continue
+			}
+			// Any other line, and the person's rename, is no message: it
+			// answers no question.
+			if isThreadLine(message, resolvedPersonID) {
 				counted[id] = true
 				continue
 			}
@@ -263,10 +274,14 @@ type mailThreadItem struct {
 }
 
 // readThreads is each thread of the page with its state, which reads the
-// whole of each.
+// whole of each. A thread whose chain of parents comes back to it reads as a
+// top thread (settleParent).
 func readThreads(ctx context.Context, c messaging, page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
 	reader := c.identity()
+	// Each thread's stored parent, so that the loop check reads only the
+	// parents that are not on this page.
+	known := map[string]string{}
 	for _, conversation := range page.Conversations {
 		item := mailThreadItem{conversation, threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
@@ -278,12 +293,17 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				item.Thread.Unknown = err.Error()
 			} else {
 				item.Thread = state
-				if hasAnyParentLine(messages) {
+				known[conversation.ConversationID] = state.ParentConversationID
+				if hasAnyThreadLine(messages) {
 					applyVisibleThreadSummary(&item.ConversationItem, messages, c.threadPersonID(ctx), reader)
 				}
 			}
 		}
 		answer.Conversations = append(answer.Conversations, item)
+	}
+	for i := range answer.Conversations {
+		item := &answer.Conversations[i]
+		settleParent(ctx, c, item.ConversationID, &item.Thread, known)
 	}
 	return answer, nil
 }
@@ -294,32 +314,47 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	if !conversationUUID.MatchString(conversationID) {
 		return nil, threadState{}, usage("%q is not a conversation ID", conversationID)
 	}
-	var messages []awid.InboxMessage
-	cursor, seen := "", map[string]bool{}
-	for {
-		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
-		if err != nil {
-			return nil, threadState{}, mailShowConversationError(err, conversationID)
+	messages, err := readConversation(ctx, c, conversationID)
+	if err != nil {
+		if errors.Is(err, errInvalidContinuation) {
+			return nil, threadState{}, err
 		}
-		messages = append(messages, page.Messages...)
-		if !page.HasMore {
-			break
-		}
-		cursor = strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
-			return nil, threadState{}, errors.New("mail conversation: invalid continuation")
-		}
-		seen[cursor] = true
+		return nil, threadState{}, mailShowConversationError(err, conversationID)
 	}
 	self := c.identity().id()
 	if indexed == nil {
 		indexed = findThreadParticipants(ctx, c, conversationID, messages)
 	}
 	personID := ""
-	if hasAnyParentLine(messages) {
+	if hasAnyThreadLine(messages) {
 		personID = c.threadPersonID(ctx)
 	}
 	return messages, threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID), nil
+}
+
+var errInvalidContinuation = errors.New("mail conversation: invalid continuation")
+
+// readConversation is the whole mail of a conversation, in the server's
+// order, with the service's own error when a read fails. It marks nothing
+// read.
+func readConversation(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, error) {
+	var messages []awid.InboxMessage
+	cursor, seen := "", map[string]bool{}
+	for {
+		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, page.Messages...)
+		if !page.HasMore {
+			return messages, nil
+		}
+		cursor = strings.TrimSpace(page.NextCursor)
+		if cursor == "" || seen[cursor] {
+			return nil, errInvalidContinuation
+		}
+		seen[cursor] = true
+	}
 }
 
 // nativeThreadPair accepts only the caller and one exact native peer from
@@ -542,6 +577,9 @@ func newMailAskCmd() *cobra.Command {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
 			c.setPersonID(*who.HumanID)
+			if err := checkParent(ctx, c, conversationID, parentVal); err != nil {
+				return err
+			}
 			var messages []awid.InboxMessage
 			if conversationID != "" {
 				var state threadState

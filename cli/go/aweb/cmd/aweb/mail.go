@@ -100,8 +100,9 @@ func newMailShowCmd() *cobra.Command {
 					state.Unknown = err.Error()
 				} else {
 					state = read
+					settleParent(ctx, c, conversationID, &state, nil)
 				}
-				if hasAnyParentLine(resp.Messages) {
+				if hasAnyThreadLine(resp.Messages) {
 					personID = c.threadPersonID(ctx)
 				}
 			}

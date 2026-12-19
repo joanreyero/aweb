@@ -74,8 +74,9 @@ func newMailThreadsCmd() *cobra.Command {
 }
 
 // adjustVisibleThreadSummaries reads only threads whose preview looks like a
-// hidden parent line, so plain `aweb mail threads` (without --state) does not
-// count an agent's parent line as unread or show it as the thread's last line.
+// line or that have unread mail, so plain `aweb mail threads` (without
+// --state) does not count a line (isThreadLine) as unread or show it as the
+// thread's last line.
 func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.ConversationsResponse) {
 	reader := c.identity()
 	for i := range resp.Conversations {
@@ -83,8 +84,7 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 		if thread.ConversationID == "" {
 			continue
 		}
-		_, _, looksLikeParent := parseParentLine(thread.LastMessagePreview)
-		if !looksLikeParent && thread.UnreadCount == 0 {
+		if threadLineKey(thread.LastMessagePreview) == "" && thread.UnreadCount == 0 {
 			continue
 		}
 		messages, _, err := readThread(ctx, c, thread.ConversationID, thread)
