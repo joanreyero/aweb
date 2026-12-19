@@ -26,7 +26,13 @@
   A fact for the apps: no client enforces it. `aweb-agent`, the soul that
   comes with aweb, says `true`. Add the key to a committed soul only once
   every deployment reading it runs this release: an earlier kernel refuses
-  it.
+  it. `aweb-agent` may have it now, with no higher minimum kernel for
+  `oats.framework`: that package comes with aweb, and an aweb pair's catalog
+  pins it at the pair's own commit, so the kernel that reads this
+  `aweb-agent` is this release's. An older kernel that locks this version of
+  `oats.framework` (an OATS workspace that lists the package) lists every
+  other soul of it, and reports `aweb-agent`'s `soul.yaml` as not valid at
+  `threads`; `aweb-agent` is for an aweb organisation only.
 
 ## Changed
 
