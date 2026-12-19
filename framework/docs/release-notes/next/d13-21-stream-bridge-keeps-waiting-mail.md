@@ -2,10 +2,11 @@
 
 - **The stream form loses no mail that waits behind a turn.** A mail or a
   chat message that comes while Claude is in a turn waits in the bridge until
-  the turns before it ended, and the seat's channel does not present it again.
-  Before, it waited only in the bridge's memory, so a stop, a refresh or a
-  crash of the bridge in that time lost it with no trace, unread on the
-  service. Now the bridge keeps each such message as a file in the home
+  the turns before it ended, and the seat's channel does not present it again
+  for 24 h. Before, it waited only in the bridge's memory, so a stop, a
+  refresh or a crash of the bridge in that time lost it with no trace, unread
+  on the service: the channel presented it again only a day later, and only
+  while it was among the newest 50 unread mails. Now the bridge keeps each such message as a file in the home
   (`.aweb-stream/waiting/`) until it is marked read, and the next start gives
   Claude the messages that waited, in their order, after its own prompt. A
   message that Claude took is not given again, a message that Claude read and

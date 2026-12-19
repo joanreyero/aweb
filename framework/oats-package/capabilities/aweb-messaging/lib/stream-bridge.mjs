@@ -346,7 +346,8 @@ export function fromPerson(awakening, humanId) {
  * does not present it again (its delivery store, 24 h); the service keeps it unread until the
  * bridge marks it read. A message waits in the bridge while Claude is in a turn, and a turn can
  * last hours. Kept only in memory, every message that waited was lost when the bridge stopped
- * (`aweb stop`, a refresh, a crash), with no trace (seen on 19 December 2026).
+ * (`aweb stop`, a refresh, a crash), with no trace: the channel presented it again only after
+ * its 24 h, and only while it was among the newest 50 unread (seen on 19 December 2026).
  *
  * A record is `waiting` until Claude says that it took the message (its echo of the message's
  * `uuid`): a start of the bridge gives it to Claude again, in the order of the names. Then it is

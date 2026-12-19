@@ -441,8 +441,8 @@ Its limits:
   message is the answer.
 - **A message that waits is never lost when the bridge stops.** The seat's
   channel counts a mail or a chat message as handed over the moment the
-  bridge has it, and does not present it again; the service keeps it unread
-  until the bridge marks it read. So from that moment until it is marked read,
+  bridge has it, and does not present it again for 24 h; the service keeps it
+  unread until the bridge marks it read. So from that moment until it is marked read,
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (mode 0600; it holds the sender's
   text). After a stop, a refresh or a crash, the next start gives Claude the
