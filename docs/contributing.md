@@ -104,6 +104,17 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `workspace status` that each home is the agent named. A and B must not run
   sessions: a running agent's wake reads and answers the mail, and the unread
   counts go wrong (with `--dir`, the script refuses a running A or B).
+- **The spawned agent runs its soul's own rules, and its person is the
+  organisation's person.** Its task tells it to do nothing, but a soul that
+  writes at its start can still mail that person. So the soul must start no
+  mail, thread or agent by itself, and the caller answers for that choice.
+  The script takes only a soul of its list `QUIET_SOULS`: the developer and
+  reviewer souls, which report only to the agent that started them and never
+  write to the person (`reyero.app-threads`, "Threads"). It refuses any
+  other soul before the first mail. A soul joins the list only by a reviewed
+  change of the script. Before each spawn the script picks a `scratch-<8 hex>`
+  name that `aweb status` does not list, so the retire at the end can only
+  reach an agent of this run.
 - **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
   child (`--parent`), a thread opened by `mail ask`, re-parent and
   `--parent none`, parents that cannot be (the thread itself, a loop, no
@@ -146,6 +157,18 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 - **At the end, and also after a failure or an interrupt,** A resolves every
   thread of the run (each subject starts with `scratch <run>`), and each
   spawned agent is retired.
+- **After a `kill -9`** (or a lost machine) nothing of that runs. The first
+  line of the run names the run and its temporary folder. Clean up by hand:
+  - resolve each open thread of A whose title starts with `scratch <run>`
+    (`aweb --identity-home <A's home> mail threads --state --json` lists them):
+    `aweb --identity-home <A's home> mail resolve <conversation_id>`, after
+    `aweb --identity-home <A's home> mail withdraw <message_id>` when a
+    question is open in it;
+  - retire the agent that the run spawned, the `scratch-<8 hex>` agent in
+    `aweb status --dir <organisation's folder>`:
+    `aweb retire <name> --dir <organisation's folder>`;
+  - delete the run's temporary folder, `${TMPDIR:-/tmp}/thread-scenarios.*`:
+    in scenario 10 it holds a copy of A's home, with A's key.
 - **A `FAIL` always means that the client did a wrong thing.** A step of the
   script itself that fails (copying A's home, setting its `aweb_url`,
   finding a spawned agent's identity home) prints an `ERROR` line and stops

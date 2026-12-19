@@ -13,14 +13,22 @@
 #
 # Mail goes only between A and B, and, with --with-lifecycle, from A to the
 # scratch agent that the script spawned itself. Both names must start with
-# "scratch-", and neither may be "joan". The script prints no key and no file
-# of an identity home. Each check is PASS, FAIL, or NEEDS-PERSON: a check
-# that only the person of A can make (mail ask asks only that person), not
-# run, listed apart, and covered by the tests that the doc names. Exit: 0
-# when no check failed, 1 when one failed, 2 when the run was refused before
-# its first mail, 3 when a step of the script itself failed (an ERROR line:
-# not the client's fault, but the run proves less). NEEDS-PERSON does not
-# change the exit. A FAIL always means that the client did a wrong thing.
+# "scratch-", and neither may be "joan". The spawned agent runs its soul's own
+# rules, and its person is the organisation's person: the soul must start no
+# mail, thread or agent by itself, and the caller answers for that choice. So
+# --soul must be on the script's list QUIET_SOULS: a developer or a reviewer
+# soul, which reports only to the agent that started it and never writes to
+# the person. After a kill -9 nothing is cleaned up: the doc says how to do it
+# by hand.
+#
+# The script prints no key and no file of an identity home. Each check is
+# PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
+# (mail ask asks only that person), not run, listed apart, and covered by the
+# tests that the doc names. Exit: 0 when no check failed, 1 when one failed,
+# 2 when the run was refused before its first mail, 3 when a step of the
+# script itself failed (an ERROR line: not the client's fault, but the run
+# proves less). NEEDS-PERSON does not change the exit. A FAIL always means
+# that the client did a wrong thing.
 
 set -uo pipefail
 
@@ -73,9 +81,18 @@ for name in "$A_NAME" "$B_NAME"; do
   [[ $name =~ ^scratch-[a-z0-9-]+$ ]] || refuse "a name holds lowercase letters, digits and dashes only, got '$name'"
 done
 [[ $A_NAME != "$B_NAME" ]] || refuse "--a-name and --b-name are one name"
+# The souls that --with-lifecycle may spawn: a developer and a reviewer report
+# only to the agent that started them and never write to the person
+# (reyero.app-threads, "Threads", point 0, which every agent of reyero.io has).
+# A soul is added here only by a reviewed change.
+QUIET_SOULS=(weasley moody voz-developer voz-reviewer calma-developer calma-reviewer
+  pi-claudio-developer pi-claudio-reviewer constellation-developer constellation-reviewer)
 if ((LIFECYCLE)); then
   [[ $DIR == /* && -d $DIR ]] || refuse "--with-lifecycle needs --dir, the organisation's folder, as an absolute path"
   [[ -n $SOUL ]] || refuse "--with-lifecycle needs --soul, the soul to spawn"
+  quiet=0
+  for name in "${QUIET_SOULS[@]}"; do [[ $SOUL == "$name" ]] && quiet=1; done
+  ((quiet)) || refuse "--soul $SOUL may write to the person; give one of: ${QUIET_SOULS[*]} (a developer or a reviewer soul)"
   [[ -n $TEAM ]] || refuse "--team is empty"
 elif [[ -n $DIR || -n $SOUL || -n $LAUNCH_CONFIG ]]; then
   refuse "--dir, --soul and --launch-config are for --with-lifecycle"
@@ -598,6 +615,7 @@ trap 'exit 130' INT TERM
 
 RUN=$(q rand)
 printf 'thread-scenarios: run %s, A=%s, B=%s\n' "$RUN" "$A_NAME" "$B_NAME"
+printf 'temporary folder: %s (it holds a copy of A'"'"'s home in scenario 10; the exit trap deletes it)\n' "$WORK"
 printf 'client: %s (%s)\n' "$AWEB" "$("$AWEB" version 2>&1 | head -n1)"
 
 for who in A B; do
@@ -1068,6 +1086,26 @@ scenario_10() {
 
 SPAWN_NAME='' SPAWN_HOME=''
 
+# new_spawn_name: SPAWN_NAME is scratch-<random>, a name that no agent of
+# --dir has now. So whatever has that name after the spawn is this run's, and
+# cleanup may retire it.
+new_spawn_name() {
+  local _
+  for _ in 1 2 3 4 5; do
+    SPAWN_NAME="scratch-$(q rand)"
+    run_lc "" status --json --dir "$DIR"
+    if ((RC != 0)); then
+      script_error "list the agents before a spawn" "exit $RC: $(words)"
+      SPAWN_NAME=''
+      return 1
+    fi
+    [[ $(q status "$WORK/out" "$SPAWN_NAME" instance) == "$SPAWN_NAME" ]] || return 0
+  done
+  script_error "find a free scratch name" "five random names were all in use"
+  SPAWN_NAME=''
+  return 1
+}
+
 scratch_task() {
   body_file "You are a scratch agent of a test run of scripts/thread-scenarios.sh (run $RUN). Do nothing: open no thread, send no mail, start no agent, change no file. When a mail comes, write exactly [no reply] and nothing else."
 }
@@ -1109,11 +1147,12 @@ scenario_11() {
   local p=$P t="scratch $RUN spawned agent" tf n0 n1 line home
   local -a flags
   mapfile -t flags < <(spawn_flags)
-  SPAWN_NAME="scratch-$(q rand)"
-  SPAWNED+=("$SPAWN_NAME")
+  new_spawn_name || return
   tf=$(scratch_task)
   run_lc "$A_HOME" spawn "${flags[@]}" --name "$SPAWN_NAME" --task-file "$tf" --for-thread "$p" --thread-title "$t" --json
-  ran "aweb spawn --for-thread --thread-title" "$p"
+  SPAWNED+=("$SPAWN_NAME")
+  ran "aweb spawn $SOUL --for-thread --thread-title" "$p"
+  if ((RC != 0)); then SPAWN_NAME=''; return; fi # 12 spawns its own; cleanup still looks for this one
   local answer
   answer=$(keep spawn.json)
   eq "the spawn says the starting line was sent" true "$(q get "$answer" starting_sent)" "$p"
@@ -1150,11 +1189,12 @@ scenario_12() {
   if [[ -z $SPAWN_NAME ]]; then
     local -a flags
     mapfile -t flags < <(spawn_flags)
-    SPAWN_NAME="scratch-$(q rand)"
-    SPAWNED+=("$SPAWN_NAME")
+    new_spawn_name || return
     tf=$(scratch_task)
     run_lc "" spawn "${flags[@]}" --name "$SPAWN_NAME" --task-file "$tf" --json
-    ran "aweb spawn a scratch agent"
+    SPAWNED+=("$SPAWN_NAME")
+    ran "aweb spawn $SOUL as a scratch agent"
+    ((RC == 0)) || return
     SPAWN_HOME=$(agent_field "$SPAWN_NAME" home)
   fi
   running=$(wait_running "$SPAWN_NAME" true "$RUN_WAIT")
