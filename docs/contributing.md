@@ -145,8 +145,13 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   script sets it to A's home for the spawn only.
 - **At the end, and also after a failure or an interrupt,** A resolves every
   thread of the run (each subject starts with `scratch <run>`), and each
-  spawned agent is retired. Exit 0 means no check failed, 1 that one failed,
-  and 2 that the run was refused before its first mail.
+  spawned agent is retired.
+- **A `FAIL` always means that the client did a wrong thing.** A step of the
+  script itself that fails (copying A's home, setting its `aweb_url`,
+  finding a spawned agent's identity home) prints an `ERROR` line and stops
+  its scenario. Exit 0 means no check failed, 1 that one failed, 2 that the
+  run was refused before its first mail, and 3 that no check failed but an
+  `ERROR` kept some checks from running.
 
 ## How to Add a REST Endpoint
 

@@ -18,7 +18,9 @@
 # that only the person of A can make (mail ask asks only that person), not
 # run, listed apart, and covered by the tests that the doc names. Exit: 0
 # when no check failed, 1 when one failed, 2 when the run was refused before
-# its first mail. NEEDS-PERSON does not change the exit.
+# its first mail, 3 when a step of the script itself failed (an ERROR line:
+# not the client's fault, but the run proves less). NEEDS-PERSON does not
+# change the exit. A FAIL always means that the client did a wrong thing.
 
 set -uo pipefail
 
@@ -348,7 +350,7 @@ body_file() {
 
 # --- Checks ----------------------------------------------------------------------
 
-SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0 TOTAL_NEED=0
+SCN='' NCHK=0 TOTAL_PASS=0 TOTAL_FAIL=0 TOTAL_NEED=0 TOTAL_ERROR=0
 declare -a ORDER=() NEED_LIST=()
 declare -A TITLE=() NPASS=() NFAIL=() NNEED=()
 
@@ -386,6 +388,13 @@ needs_person() {
   NNEED[$SCN]=$((NNEED[$SCN] + 1))
   NEED_LIST+=("$SCN.$NCHK $1")
   printf 'NEEDS-PERSON %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
+}
+
+# script_error <what> <why>: a step of the script itself failed, not the
+# client; the scenario stops there.
+script_error() {
+  TOTAL_ERROR=$((TOTAL_ERROR + 1))
+  printf 'ERROR %s %s: %s (a step of the script, not the client)\n' "$SCN" "$1" "$2"
 }
 
 # eq <what> <expected> <got> [conversation id]
@@ -1021,13 +1030,19 @@ scenario_10() {
   COPY=$(mktemp -d "$WORK/copy.XXXXXX")
   chmod 700 "$COPY"
   if ! cp -a "$A_HOME" "$COPY/home" 2>/dev/null; then
-    fail "copy A's home" "the copy failed"
+    script_error "copy A's home" "the copy failed"
     rm -rf "$COPY"
     COPY=''
     return
   fi
   nset=$(q set_url "$COPY/home" "$url" 2>&1)
-  ok "aweb_url of the copy is $url (workspace.yaml and teams.yaml)" "$([[ $nset =~ $two_counts ]] && echo 1 || echo 0)" "lines changed: $(val "$nset")"
+  if ! [[ $nset =~ $two_counts ]]; then
+    # Without the edit, the send below would reach the real service.
+    script_error "set aweb_url of the copy to $url" "lines changed in workspace.yaml and teams.yaml: $(val "$nset")"
+    rm -rf "$COPY"
+    COPY=''
+    return
+  fi
   q hash_home "$COPY/home" "$WORK/hash-before.json" >/dev/null
 
   run_as "$COPY/home" mail threads --json
@@ -1045,7 +1060,7 @@ scenario_10() {
   changed=$(q changed "$WORK/hash-before.json" "$WORK/hash-after.json")
   ok "the client wrote nothing in the copied home" "$([[ -z $changed ]] && echo 1 || echo 0)" "files changed: $changed"
   rm -rf "$COPY"
-  ok "the copy is deleted" "$([[ ! -e $COPY ]] && echo 1 || echo 0)" "$COPY is still there"
+  if [[ -e $COPY ]]; then script_error "delete the copy of A's home" "$COPY is still there; delete it by hand"; fi
   COPY=''
 }
 
@@ -1146,7 +1161,7 @@ scenario_12() {
   eq "$SPAWN_NAME runs after its spawn" true "$running"
   seat="$SPAWN_HOME/.aweb-standing-seat"
   if [[ $SPAWN_HOME != /* || ! -d $seat ]]; then
-    fail "find the new agent's identity home" "no .aweb-standing-seat in its home ($(val "$SPAWN_HOME"))"
+    script_error "find the new agent's identity home" "no .aweb-standing-seat in its home ($(val "$SPAWN_HOME"))"
     return
   fi
 
@@ -1223,6 +1238,11 @@ if ((TOTAL_NEED > 0)); then
 fi
 need_note=''
 ((TOTAL_NEED == 0)) || need_note="; $TOTAL_NEED checks need the person and were not run"
+((TOTAL_ERROR == 0)) || need_note+="; $TOTAL_ERROR steps of the script failed (ERROR lines), so some checks did not run"
+if ((TOTAL_FAIL == 0 && TOTAL_ERROR > 0)); then
+  printf 'Result: INCOMPLETE, run %s: no check failed%s\n' "$RUN" "$need_note"
+  exit 3
+fi
 if ((TOTAL_FAIL == 0)); then
   printf 'Result: PASS, run %s%s\n' "$RUN" "$need_note"
   exit 0
