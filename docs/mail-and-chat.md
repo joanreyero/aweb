@@ -653,11 +653,13 @@ cleared by `none`); a person's mail starting with `parent: ` is a normal message
 nothing.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when
-the parent is the thread itself (`parent_is_thread`), when it is no conversation that this
-identity can read (`parent_not_found`), or when the parent's own chain of parents leads back
-to the thread (`parent_loop`). The check reads the parent and walks up its parents, at most
-32; a parent further up that cannot be read ends the walk with no refusal. `--parent none`
-is always allowed. A parent line that an older client stored, which names the thread itself
+the parent is the thread itself (`parent_is_thread`), or when the parent's own chain of
+parents leads back to the thread (`parent_loop`). The check reads the parent and walks up its
+parents, at most 32. A parent that this identity cannot read is sent with no walk: it is most
+often another agent's thread with the person (a lead's thread under the coordinator's), and
+the service answers 404 to a reader that is not in a conversation, also when it exists. A
+parent further up that cannot be read ends the walk the same way. A value that is not a
+lowercase conversation UUID or `none` is a usage error. `--parent none` is always allowed. A parent line that an older client stored, which names the thread itself
 or whose chain comes back to the thread, gives no `parent_conversation_id` in `mail show`
 and `mail threads --state`: such a thread reads as a top thread. A thread that only points
 into a loop keeps its parent.

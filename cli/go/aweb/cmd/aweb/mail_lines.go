@@ -9,11 +9,13 @@ import (
 
 // threadLineKeys are the keys of the lines that the threads rule
 // (reyero.app-threads: "The thinking line", "The parent of a thread", "A
-// points update", "Three quiet lines" and the quiet lines after them, "A
-// thread that moved") defines as never a message of a thread. A line is a
-// mail whose body, after any white space at its start, begins with its key, a
-// colon and one space. This list is the one place of them: a new line is one
-// more key here.
+// points update", "Three quiet lines", "A thread that moved") defines as never
+// a message of a thread. "agent" and "task" are the fourth and the fifth quiet
+// line of "Three quiet lines, v1": "An agent that works for a thread and opens
+// none: `agent: `" and "The Task of a thread: `task: `" (added to the rule on
+// 19 December 2026, for the pins of task-d13-14). A line is a mail whose body,
+// after any white space at its start, begins with its key, a colon and one
+// space. This list is the one place of them: a new line is one more key here.
 var threadLineKeys = []string{
 	"parent",
 	"thinking",

@@ -12,6 +12,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // plainMailOf is a signed plain mail of a thread, as threadMailOf is an act.
@@ -228,6 +229,9 @@ type helperWorld struct {
 	w                     personTeamWorld
 	agent, person         func(...string) commandRun
 	agentText, personText func(...string) commandRun
+	// newAgent joins one more agent of the person to the team, under the
+	// same machine, and gives its mail command.
+	newAgent func(name string) func(...string) commandRun
 }
 
 func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
@@ -245,10 +249,19 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 		exit := runCLI(args, &stdout, &stderr)
 		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 	}
-	return helperWorld{
-		w: w,
-		agent: func(args ...string) commandRun {
+	mailOf := func(seat standinghome.Home) func(...string) commandRun {
+		return func(args ...string) commandRun {
 			return runCommandLine(t, resolver, seat.Root, append([]string{"mail"}, args...)...)
+		}
+	}
+	return helperWorld{
+		w:     w,
+		agent: mailOf(seat),
+		newAgent: func(name string) func(...string) commandRun {
+			t.Helper()
+			other := w.person.seatUnderMachine(t, ctx, machine, machineID)
+			joined(t, ctx, w.op, other, name)
+			return mailOf(other)
 		},
 		person: func(args ...string) commandRun {
 			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
@@ -339,16 +352,21 @@ func TestParentIsCheckedBeforeItIsSent(t *testing.T) {
 	h.agent("send", "--conversation-id", x, "--parent", y).refused(t, "parent_loop")
 	h.agent("send", "--conversation-id", x, "--parent", z).refused(t, "parent_loop")
 	h.agent("ask", "--conversation-id", x, "--body", "Here?", "--choice", "Yes", "--parent", z).refused(t, "parent_loop")
-	// No conversation that this identity can read.
-	missing := "0f0f0f0f-1111-4222-8333-444444444444"
-	h.agent("send", "--conversation-id", x, "--parent", missing).refused(t, "parent_not_found")
-	h.agent("send", "--to-did", to, "--subject", "Orphan", "--body", "No parent.", "--parent", missing).refused(t, "parent_not_found")
-	h.agent("ask", "--subject", "Orphan", "--body", "No parent?", "--choice", "Yes", "--parent", missing).refused(t, "parent_not_found")
+	// A value that is no conversation ID.
+	h.agent("send", "--conversation-id", x, "--parent", "not-a-thread").refused(t, "error")
+	h.agent("send", "--to-did", to, "--subject", "Orphan", "--body", "No parent.", "--parent", "not-a-thread").refused(t, "error")
 	if got := mails(x); got != nX {
 		t.Fatalf("a refused parent sent mail: thread X has %d mails, had %d", got, nX)
 	}
 	if got := threads(); got != nThreads {
 		t.Fatalf("a refused parent opened a thread: %d threads, had %d", got, nThreads)
+	}
+	// A conversation that this identity cannot read is sent: the service
+	// does not say whether it exists (TestChildUnderAnotherAgentsThread).
+	missing := "0f0f0f0f-1111-4222-8333-444444444444"
+	orphan := open("Orphan", missing)
+	if got := h.agent("show", "--conversation-id", orphan).thread(t).Thread.ParentConversationID; got != missing {
+		t.Fatalf("the agent reads the parent of a thread under an unread one as %q; want %s", got, missing)
 	}
 
 	// "none" stays allowed, and once Y has no parent, Z may be X's parent.
@@ -357,6 +375,47 @@ func TestParentIsCheckedBeforeItIsSent(t *testing.T) {
 	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", x), "person": h.person("show", "--conversation-id", x)} {
 		if got := run.thread(t).Thread.ParentConversationID; got != z {
 			t.Fatalf("the %s reads X's parent %q; want Z %s", who, got, z)
+		}
+	}
+}
+
+// A lead's thread hangs under the coordinator's thread with the person, and
+// the lead is not in that thread: the service answers it 404. The parent is
+// sent all the same, by send and by ask, also to an existing thread, and the
+// person reads it. A loop that only the person can see (the coordinator
+// sets the lead's thread as the parent of its own) is dropped on read.
+func TestChildUnderAnotherAgentsThread(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	h := newHelperWorld(t, ctx)
+	to := h.w.person.Person.StableID
+	coordinator, lead := h.agent, h.newAgent("lead")
+	top := coordinator("send", "--to-did", to, "--subject", "Top", "--body", "Top starts.").thread(t).ConversationID
+	if r := lead("show", "--conversation-id", top); r.exit == 0 {
+		t.Fatalf("the lead reads the coordinator's thread: %s", r.stdout)
+	}
+
+	sent := lead("send", "--to-did", to, "--subject", "Child", "--body", "Child starts.", "--parent", top).thread(t).ConversationID
+	asked := lead("ask", "--subject", "Asked child", "--body", "Go?", "--choice", "Yes", "--parent", top).thread(t).ConversationID
+	moved := lead("send", "--to-did", to, "--subject", "Moved child", "--body", "No parent yet.").thread(t).ConversationID
+	lead("send", "--conversation-id", moved, "--parent", top).thread(t)
+	for _, child := range []string{sent, asked, moved} {
+		for who, run := range map[string]commandRun{"lead": lead("show", "--conversation-id", child), "person": h.person("show", "--conversation-id", child)} {
+			if got := run.thread(t).Thread.ParentConversationID; got != top {
+				t.Fatalf("the %s reads the parent of %s as %q; want the coordinator's thread %s", who, child, got, top)
+			}
+		}
+		if got := threadItem(t, h.person("threads", "--state"), child).Thread.ParentConversationID; got != top {
+			t.Fatalf("the person's threads --state read the parent of %s as %q; want %s", child, got, top)
+		}
+	}
+
+	// The coordinator cannot read the lead's thread either, so it can make
+	// a loop; the person, who reads both, drops it on each side.
+	coordinator("send", "--conversation-id", top, "--parent", sent).thread(t)
+	for _, conversation := range []string{top, sent} {
+		if got := h.person("show", "--conversation-id", conversation).thread(t).Thread.ParentConversationID; got != "" {
+			t.Fatalf("the person reads the parent of %s in a loop as %q; want none", conversation, got)
 		}
 	}
 }

@@ -114,8 +114,9 @@ to an app: the `thread` object of `aweb mail show --json` has
 `--parent <id>`, the client sends the `parent: <id>` line first as the
 opening mail and then sends the message or question into that conversation
 (`docs/mail-and-chat.md` says how). Before it sends, the client refuses a
-parent that is the thread itself, that it cannot read, or whose chain of
-parents leads back to the thread. On read it gives no
+parent that is the thread itself, or whose chain of parents leads back to
+the thread. A parent that it cannot read (another agent's thread with the
+person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
 itself or comes back to it.
 

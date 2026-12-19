@@ -628,7 +628,7 @@ func newMailAskCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&subject, "subject", "", "Title of a new thread")
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Thread to ask in, with the person you answer to")
-	cmd.Flags().StringVar(&parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear; refused, with nothing sent, when it is this thread, cannot be read, or would make a loop")
+	cmd.Flags().StringVar(&parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear; refused, with nothing sent, when it is this thread or would make a loop that this identity can read")
 	cmd.Flags().StringVar(&body, "body", "", "The question, and what led to it (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the question from this file")
 	cmd.Flags().StringArrayVar(&choices, "choice", nil, "A choice; repeat it, up to five times")

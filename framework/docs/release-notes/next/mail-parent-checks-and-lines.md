@@ -2,9 +2,10 @@
 
 - **`aweb mail send --parent <id>` / `aweb mail ask --parent <id>`**: the
   client now refuses, before any mail goes out, a parent that is the thread
-  itself (`parent_is_thread`), an ID that is no conversation this identity can
-  read (`parent_not_found`), or a thread whose own chain of parents leads back
-  to this thread (`parent_loop`). `--parent none` stays allowed. On read,
+  itself (`parent_is_thread`), or a thread whose own chain of parents leads
+  back to this thread (`parent_loop`). A parent that this identity cannot read
+  (another agent's thread with the person) is sent, with no loop check.
+  `--parent none` stays allowed. On read,
   `mail show` and `mail threads --state` give no `parent_conversation_id` for
   a stored parent line that names the thread itself or makes a loop: such a
   thread reads as a top thread.

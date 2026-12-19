@@ -237,10 +237,14 @@ func storedParentOf(ctx context.Context, c messaging, conversationID string) (st
 
 // checkParent refuses, before any mail is sent, a --parent value that cannot
 // be the parent of the thread conversationID ("" for a thread that is not
-// opened yet): the thread itself; an ID that is no conversation that this
-// identity can read; or a thread whose own chain of parents leads back to
-// conversationID (a loop). "none" and "" pass. A parent further up the chain
-// that cannot be read ends the walk: no loop is known, and that is no refusal.
+// opened yet): the thread itself, or a thread whose own chain of parents
+// leads back to conversationID (a loop). "none" and "" pass. A parent that
+// this identity cannot read passes too, with no walk: it is most often
+// another agent's thread with the person (a lead's thread under the
+// coordinator's), and the service answers 404 to a reader that is not in a
+// conversation, also when it exists. So nothing is known of its chain, and a
+// reader drops a loop that it can see (settleParent). A parent further up the
+// chain that cannot be read ends the walk the same way.
 func checkParent(ctx context.Context, c messaging, conversationID, parent string) error {
 	if parent == "" || parent == "none" {
 		return nil
@@ -251,7 +255,7 @@ func checkParent(ctx context.Context, c messaging, conversationID, parent string
 	next, err := storedParentOf(ctx, c, parent)
 	if err != nil {
 		if code, ok := awid.HTTPStatusCode(err); ok && (code == 403 || code == 404) {
-			return refuse("parent_not_found", "--parent %s is no conversation that this identity can read; nothing was sent", parent)
+			return nil
 		}
 		return fmt.Errorf("read the parent thread %s: %w; nothing was sent", parent, err)
 	}
