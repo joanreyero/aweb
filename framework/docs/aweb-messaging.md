@@ -415,7 +415,26 @@ Its limits:
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
 - Turns run one at a time, in the order in which they arrived. A mail does
-  not interrupt a turn.
+  not interrupt a turn: it waits until the turns before it ended. In
+  `claude -p` a turn stays open while the agent's background work runs, so a
+  mail can wait for a long time (hours, for a developer that runs a long test
+  in the background).
+- **A message that waits is never lost when the bridge stops.** The seat's
+  channel counts a mail or a chat message as handed over the moment the
+  bridge has it, and does not present it again; the service keeps it unread
+  until the bridge marks it read. So from that moment until it is marked read,
+  the bridge also keeps it as a file in the home,
+  `.aweb-stream/waiting/<time>-<n>.json` (mode 0600; it holds the sender's
+  text). After a stop, a refresh or a crash, the next start gives Claude the
+  messages that waited, in their order, after the start's own prompt and
+  before any new one. A message whose turn had started is not given again: it
+  is only marked read. A message that the channel hands over again while the
+  bridge has it is not a second turn. A file there that is not a record of the
+  bridge is named on the terminal and left in place.
+- **Marking read is tried again.** When the client cannot mark a message read
+  (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
+  and then every 5 min while it runs, and again at the next start. After 7
+  days it stops trying, and says so on the terminal.
 - The service must know live drafts. Where it does not, each draft is
   refused, and the reply still arrives as one mail.
 

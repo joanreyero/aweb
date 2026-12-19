@@ -21,13 +21,17 @@
 //   is the description that Claude gives a command or a subagent's task, one line, and never the
 //   command, the call's input or its result; a call of another tool is a step with no text.
 //   When the calls that run have their results, a `thinking_started` mark follows: the model
-//   thinks about them.
+//   thinks about them;
+// - a mail or a chat message that comes while Claude is in a turn waits until the turns before it
+//   ended. While it waits, and until it is marked read, it is also a file in the home
+//   (`.aweb-stream/waiting/`), so that a stop of the bridge loses none: the next start gives Claude
+//   the waiting messages, in order, after its own prompt (WaitingStore).
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -73,6 +77,12 @@ const REMEMBERED_MAIL_EVENTS = 500;
 /** Lines typed into the bridge's terminal within this time are one turn (a paste). */
 const TYPED_SETTLE_MS = 150;
 const CLIENT_TIMEOUT_MS = 60_000;
+/** How long the bridge waits before it tries again to mark a message read, one delay for each
+ *  failed try; the last delay repeats while the bridge runs. A message that is not marked read
+ *  stays unread on the service, and its sender sees that nobody took it. */
+export const ACK_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** A message that could not be marked read for this long is not tried again. */
+export const ACK_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
 const STOP_GRACE_MS = 5_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -301,12 +311,87 @@ export function stepWords(call) {
 const clock = () => new Date().toTimeString().slice(0, 8);
 const oneLine = (text, max = 300) => { const line = String(text).replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max)}…` : line; };
 
+/** The key of a message that the bridge marks read itself (a mail, a chat message), or null. */
+export const heldKey = (awakening) => (markReadArgs(awakening) ? `${awakening.kind}:${awakening.meta.message_id}` : null);
+
+/**
+ * The bridge's record of each message that the seat's channel handed it and that is not marked
+ * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600.
+ *
+ * Why: the seat's channel counts a message as handed over the moment the bridge has its line, and
+ * does not present it again (its delivery store, 24 h); the service keeps it unread until the
+ * bridge marks it read. A message waits in the bridge while Claude is in a turn, and a turn can
+ * last hours. Kept only in memory, every message that waited was lost when the bridge stopped
+ * (`aweb stop`, a refresh, a crash), with no trace (seen on 19 December 2026).
+ *
+ * A record is `waiting` until its turn starts: a start of the bridge gives it to Claude again, in
+ * the order of the names. Then it is `given`: Claude has it, so a start never gives it again, and
+ * only marks it read. It is removed when the message is marked read. A record that cannot be
+ * written is said on the terminal, and the message still waits in memory.
+ */
+export class WaitingStore {
+  #dir; #say; #seq = 0;
+  constructor(dir, say) { this.#dir = dir; this.#say = say; }
+
+  /** The records an earlier run left, oldest first. A file that is not a record is named and left. */
+  load() {
+    let names;
+    try { names = readdirSync(this.#dir); } catch (error) {
+      if (error.code !== "ENOENT") this.#say(`the waiting messages could not be read: ${oneLine(error.message)}`);
+      return [];
+    }
+    const records = [];
+    for (const name of names.sort()) {
+      const file = join(this.#dir, name);
+      // A write that did not end: the record before it is whole, or there was none.
+      if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }
+      if (!name.endsWith(".json")) continue;
+      try {
+        const value = JSON.parse(readFileSync(file, "utf8"));
+        const awakening = readAwakening(JSON.stringify(value?.awakening ?? null));
+        if (!awakening || !heldKey(awakening) || (value.state !== "waiting" && value.state !== "given")) throw new Error("it is not a record of the bridge");
+        records.push({ file, state: value.state, since: Date.parse(value.since) || 0, awakening });
+      } catch (error) {
+        this.#say(`the waiting message ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
+      }
+    }
+    return records;
+  }
+
+  /** A new `waiting` record of a message, at `at` (ms). */
+  add(awakening, at) {
+    const record = { file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening };
+    this.#write(record);
+    return record;
+  }
+
+  /** The record's message is with Claude now. */
+  give(record) { record.state = "given"; this.#write(record); }
+
+  remove(record) {
+    try { rmSync(record.file, { force: true }); } catch (error) { this.#say(`the record ${record.file} could not be removed: ${oneLine(error.message)}`); }
+  }
+
+  #write(record) {
+    const { kind, content, meta } = record.awakening;
+    const tmp = `${record.file}.tmp`;
+    try {
+      mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, `${JSON.stringify({ state: record.state, since: new Date(record.since).toISOString(), awakening: { kind, content, meta } })}\n`, { mode: 0o600 });
+      renameSync(tmp, record.file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      this.#say(`the record of ${kind} ${meta.message_id} could not be written (${oneLine(error.message)}): a stop of the bridge loses it`);
+    }
+  }
+}
+
 /**
  * Runs the bridge until Claude ends, and resolves with the exit status.
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS }) {
   const launch = readBridgeArgs(argv);
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
   let seat, claudePath, draftArgs, thinkingOptions;
@@ -317,6 +402,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   const clientArgs = (args) => ["--identity-home", seat.identityHome, ...args];
   const scratch = mkdtempSync(join(tmpdir(), "aweb-stream-"));
   const unsent = join(cwd, ".aweb-stream", "unsent");
+  const store = new WaitingStore(join(cwd, ".aweb-stream", "waiting"), say);
 
   return new Promise((resolve) => {
     let ended = false, stopping = false;
@@ -367,10 +453,42 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       current = { ...turn, text: new ReplyText(), seq: turn.mark?.seq ?? 0, shown: turn.mark ? { kind: "received", text: "" } : null, mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
-      if (current.read) runClient(current.read, "marking it read");
+      // From here Claude has the message: a later start of the bridge never gives it again.
+      if (current.record) store.give(current.record);
+      if (current.read) markRead(current.read, current.record, current.key);
       toClaude(current.input);
     };
     const enqueue = (turn) => { turns.push(turn); startNext(); };
+
+    // ---- what the bridge holds: every message it marks read itself, from the channel's line
+    // until it is marked read (WaitingStore). The key keeps a message that the channel hands over
+    // again from being a second turn. ----
+    const held = new Map();
+    const retryTimers = new Set();
+    const release = (record, key) => { if (record) store.remove(record); if (key) held.delete(key); };
+    // The message is marked read when Claude takes it. A try that fails is made again, on a timer
+    // while the bridge runs, and at the next start from its record.
+    const markRead = (read, record, key, attempt = 0) => {
+      runClient(read, "marking it read").then((result) => {
+        if (result.ok) return release(record, key);
+        if (ended) return;
+        if (record && now() - record.since > ACK_GIVE_UP_MS) {
+          say(`${read.join(" ")}: not marked read for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);
+          return release(record, key);
+        }
+        const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+        say(`marking it read is tried again in ${Math.max(1, Math.round(wait / 1000))} s`);
+        const timer = setTimer(() => { retryTimers.delete(timer); if (!ended) markRead(read, record, key, attempt + 1); }, wait);
+        retryTimers.add(timer);
+      });
+    };
+    /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
+    const turnOf = (awakening, mark, record, why = "") => {
+      const target = replyTarget(awakening);
+      const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
+      return { label: `${why}${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
+        target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening), record, key: heldKey(awakening) };
+    };
 
     const mailThinking = (turn, lines) => {
       for (const line of lines.slice(turn.mailed)) {
@@ -554,11 +672,18 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
-        const target = replyTarget(awakening);
-        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, target) : null;
-        const from = awakening.meta.from ? ` from ${oneLine(awakening.meta.from, 80)}` : "";
-        enqueue({ label: `${awakening.kind}${from}${awakening.meta.message_id ? ` (${awakening.meta.message_id})` : ""}${target ? "" : ": its text reaches nobody"}`,
-          target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening) });
+        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null;
+        const key = heldKey(awakening);
+        if (key && held.has(key)) {
+          // The channel handed it over again (its store lost it, or its mark expired while the
+          // message was not marked read): the bridge has it already.
+          if (mark) endMark(awakening.meta.message_id, mark);
+          say(`${awakening.kind} ${awakening.meta.message_id} came again: the bridge has it already`);
+          return;
+        }
+        const record = key ? store.add(awakening, now()) : null;
+        if (key) held.set(key, record);
+        enqueue(turnOf(awakening, mark, record));
       });
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {
@@ -596,7 +721,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const finish = (status) => {
       if (ended) return;
       ended = true;
-      for (const timer of [channelTimer, typedTimer, current?.timer, ...[...received.values()].map((mark) => mark.timer)]) if (timer) clearTimer(timer);
+      for (const timer of [channelTimer, typedTimer, current?.timer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
       typedLines.close();
       stopChild(channel);
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
@@ -624,6 +749,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     say(`aweb stream bridge: Claude is ${claudePath}; mail to this agent is answered here, and each answer is shown to its reader while it is written`);
     if (launch.dropped.length) say(`not passed to Claude (the bridge is the channel): ${launch.dropped.join(", ")}`);
     if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt });
+    // What an earlier run of the bridge in this home held when it stopped: the messages that
+    // waited are given to Claude now, in their order, after the start's own prompt and before any
+    // new one; the messages that Claude had are only marked read.
+    for (const record of store.load()) {
+      const key = heldKey(record.awakening);
+      if (held.has(key)) { store.remove(record); continue; }
+      held.set(key, record);
+      if (record.state === "given") {
+        say(`${record.awakening.kind} ${record.awakening.meta.message_id} was with Claude before the stop and is not marked read yet: it is marked read now`);
+        markRead(markReadArgs(record.awakening), record, key);
+      } else {
+        enqueue(turnOf(record.awakening, null, record, "waited across a stop: "));
+      }
+    }
     startChannel();
   });
 }

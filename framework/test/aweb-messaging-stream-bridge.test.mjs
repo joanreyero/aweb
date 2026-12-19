@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -545,7 +545,8 @@ test("where the client refuses the chosen ID before it sends, the reply goes wit
   const replies = r.client.filter((c) => c.args[1] === "reply");
   assert.deepEqual(replies.map((c) => c.args.includes("--draft-message-id")), [true, false]);
   assert.deepEqual(replies.map((c) => c.body), ["Yes.\n", "Yes.\n"]);
-  assert.ok(!existsSync(join(r.home, ".aweb-stream")), "nothing is kept: the reply was sent");
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept: the reply was sent");
+  assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "waiting")), [], "the mail was marked read, so no record of it is left");
 });
 
 test("a reply that is not sent is kept in the home, and Claude is told where it is", async (t) => {
@@ -584,6 +585,11 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   const busy = await bridge(t, { prompt: "Read TASK.md and start.", awakenings: waiting, turns: [[START, { wait: 5000 }, text(0, "Started.")]], stopAfterMs: 600 });
   assert.deepEqual(busy.given, ["Read TASK.md and start."], busy.shown);
   assert.deepEqual(acts(busy), [], "neither mail was given, so neither was marked read");
+  // Each waiting mail is a record in the home that only its user reads.
+  const records = join(busy.home, ".aweb-stream", "waiting");
+  assert.equal(statSync(records).mode & 0o777, 0o700);
+  assert.equal(readdirSync(records).length, 2);
+  for (const name of readdirSync(records)) assert.equal(statSync(join(records, name)).mode & 0o777, 0o600);
 
   // It starts again in the same home. The seat's channel presents neither mail again.
   const again = await bridge(t, { dir: busy.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")], [START, text(0, "One.")], [START, text(0, "Two.")]], stopAfterMs: 5000 });
@@ -598,6 +604,21 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   const third = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, text(0, "Fine.")]], stopAfterMs: 3000 });
   assert.deepEqual(third.given, ["Go on."], third.shown);
   assert.deepEqual(acts(third), []);
+  assert.deepEqual(readdirSync(records), [], "every mail was marked read");
+});
+
+test("a file in the waiting records that is not a record is named and left, and a write that did not end is removed", async (t) => {
+  const first = await bridge(t, { prompt: "Start.", turns: [[START, text(0, "Started.")]] });
+  const records = join(first.home, ".aweb-stream", "waiting");
+  mkdirSync(records, { recursive: true });
+  writeFileSync(join(records, "0000000000000001-000001.json"), "not json");
+  writeFileSync(join(records, "0000000000000002-000001.json"), JSON.stringify({ state: "waiting", since: "2026-12-19T15:01:37Z", awakening: { kind: "control", content: "", meta: { signal: "pause" } } }));
+  writeFileSync(join(records, "0000000000000003-000001.json.tmp"), "{");
+  const r = await bridge(t, { dir: first.dir, prompt: "Start.", turns: [[START, text(0, "Started.")]] });
+  assert.deepEqual(r.given, ["Start."]);
+  assert.match(r.shown, /the waiting message 0000000000000001-000001\.json could not be read, and is left in place/);
+  assert.match(r.shown, /the waiting message 0000000000000002-000001\.json could not be read, and is left in place: it is not a record of the bridge/);
+  assert.deepEqual(readdirSync(records).sort(), ["0000000000000001-000001.json", "0000000000000002-000001.json"]);
 });
 
 test("a mail that the channel hands over again while it waits is one turn", async (t) => {
