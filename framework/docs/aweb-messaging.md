@@ -520,6 +520,12 @@ Both phases check the move, and write nothing:
 - the client reads the seat: `--identity-home <seat home> who --json` answers
   its id.
 
+The hook runs for an undo too: the kernel says so
+(`OATS_UPGRADE_DIRECTION=undo`), and the settings are the record's it goes back
+to. Older copies of the module declare no upgrade hook, so an undo to one runs
+this hook, of the copy it leaves; it makes the same checks of the old client,
+and says that it handles the undo (`undo: true`).
+
 When every check passes, the plan adopts the move, and the apply answers the
 seat receipt as it is and `env: {AWEB_STANDING_CLIENT: <client_path>}`
 ([The upgrade event](capabilities.md#the-upgrade-event)). The next start

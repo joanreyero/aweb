@@ -211,7 +211,8 @@ Undo verifies that copy and asks the version being restored to adopt the
 current state through its own `upgrade` hook. When that version lacks the hook
 and the current copy declares one, the current copy's hook answers instead,
 from the home's own copy, verified against the home's record (not in a home on
-a session provider). A module with no hook in either copy cannot be restored
+a session provider). That hook is told that it is an undo, and must say that
+it handles one, or the undo is refused. A module with no hook in either copy cannot be restored
 through undo; respawn instead. Each successful move replaces
 the one previous state, and retirement carries it into recovery.
 
@@ -249,10 +250,13 @@ registration, which names no client.
   the module, it applies the rest and starts the agent. Else it starts the
   agent as it was and answers the error.
 - **An undo goes back to the old client.** The undo asks the hook of the copy
-  it leaves (older copies of `aweb.messaging` declare no upgrade hook), with
-  the settings of the record it goes back to. That hook checks the old client
-  the same way. When the old client is missing, or is not the bytes its digest
-  pins, the undo is refused whole, and the agent keeps the new client.
+  it leaves (older copies of `aweb.messaging` declare no upgrade hook), told
+  that it is an undo, with the settings of the record it goes back to. That
+  hook checks the old client the same way, and says that it handles the undo.
+  The settings, the launch environment and the module's copy move back
+  together, or none of them does. When the old client is missing, is not the
+  bytes its digest pins, or cannot read the seat, the undo is refused whole,
+  and the agent keeps the new client.
 - **When the old client may be removed.** A home can undo only its latest
   move: each applied move replaces the one previous state. So a client stays
   needed while it is the client of some home's previous state. It may be

@@ -229,12 +229,14 @@ function writeUpgradedComposition(home, composition) {
     throw fail("E_UPGRADE_INTEGRITY", `the receipt of ${home} is missing, or names no session provider; nothing of it was rewritten. Retire the instance and spawn it again`);
   writeFileAtomic(findRetirementBaseline(home), JSON.stringify({ ...baseline, composition }, null, 2) + "\n", { mode: 0o600 });
 }
-/** One upgrade hook's run, for `phase`. `settings` (when given) are the module's settings as the
- *  home records them after the move (OATS_SETTINGS): a `--members` upgrade moves aweb.messaging's
- *  client to the running build's, and an undo goes back to the previous record's. `envNames` are
- *  the launch environment names the module's own recorded contribution holds: an apply answer's
- *  `env` may set those, and no other (refused as an invalid answer, naming the module and the name). */
-function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(home, ".oats/modules", module.name), settings, envNames = [] }) {
+/** One upgrade hook's run, for `phase`. `undo`: the move is an undo; the hook is told so
+ *  (OATS_UPGRADE_DIRECTION, `forward` or `undo`), and OATS_UPGRADE_TO names the copy it goes back
+ *  to. `settings` (when given) are the module's settings as the home records them after the move
+ *  (OATS_SETTINGS): a `--members` upgrade moves aweb.messaging's client to the running build's, and
+ *  an undo goes back to the previous record's. `envNames` are the launch environment names the
+ *  module's own recorded contribution holds: an apply answer's `env` may set those, and no other
+ *  (refused as an invalid answer, naming the module and the name). */
+function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(home, ".oats/modules", module.name), settings, envNames = [], undo = false }) {
   const cap = toCapabilityRows(
     {
       modules: [module],
@@ -265,6 +267,7 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
     priorMeta: meta.capabilityMeta || {},
     extraEnv: {
       OATS_UPGRADE_PHASE: phase,
+      OATS_UPGRADE_DIRECTION: undo ? "undo" : "forward",
       // (A provider home's apply: the kernel's copy of the module, where its code runs from then on.)
       OATS_UPGRADE_MODULE_DIR: moduleDir,
       // (A provider home: `from` and `commit` are the receipt's; the home's own record of the
@@ -373,12 +376,20 @@ function assertMemberAddRemoveAllowed(name, manifest, action, meta = null) {
  *  `settings`: the module's settings after the move (runHook). `departingDir`: on an undo, the copy
  *  the home leaves (its own, verified against the record): when the copy the undo goes back to
  *  declares no upgrade hook and the one it leaves declares one, the hook of the copy it leaves
- *  answers for the undo (`departing: true`), as it made the move. */
+ *  answers for the undo (`departing: true`), as it made the move. That hook is told it is an undo,
+ *  and adopts only by saying it handles one (`{adopt: true, undo: true}`): any other answer
+ *  refuses, and the undo refuses whole. */
 function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settings, departingDir } = {}) {
   if (undo && departingDir && !hookCommand(module.manifest) && hookCommand(oldManifest)) {
-    const answer = runHook("plan", { home, meta, module: { ...module, manifest: oldManifest }, dir: departingDir, to, root, settings });
+    const answer = runHook("plan", { home, meta, module: { ...module, manifest: oldManifest }, dir: departingDir, to, root, settings, undo });
+    if (answer.adopt && answer.undo === true) return { decision: "adopt", reason: null, departing: true };
     return answer.adopt
-      ? { decision: "adopt", reason: null, departing: true }
+      ? {
+          decision: "refuse",
+          reason: `${module.name}'s upgrade hook, in the copy this undo leaves, does not handle an undo (its plan answered no "undo": true)`,
+          remedy: "respawn the instance",
+          departing: true,
+        }
       : {
           decision: "refuse",
           reason: answer.reason || "provider refused adoption",
@@ -421,7 +432,7 @@ function adoption(home, meta, module, dir, to, root, undo, oldManifest, { settin
       reason: "skills/inject only; no provider state",
     };
   }
-  const answer = runHook("plan", { home, meta, module, dir, to, root, settings });
+  const answer = runHook("plan", { home, meta, module, dir, to, root, settings, undo });
   return answer.adopt
     ? { decision: "adopt", reason: null }
     : {
@@ -2280,6 +2291,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
           root,
           settings: receipt.resolution.payloads?.[module.name],
           envNames,
+          undo: !!receipt.undo,
         });
       } catch (error) {
         if (error.hookRefused === true) {
@@ -2307,8 +2319,10 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         ...receipt.nextMeta.capabilityMeta,
         [module.name]: answer.meta,
       };
-      // The launch environment its apply set (only names its own contribution holds: runHook).
-      if (answer.env !== undefined && Object.keys(answer.env).length)
+      // The launch environment its apply set (only names its own contribution holds: runHook). An
+      // undo restores the previous record's launch environment as data (derivedMetadata), with its
+      // settings and its copy, in the one swap: an `env` answer changes nothing there.
+      if (!receipt.undo && answer.env !== undefined && Object.keys(answer.env).length)
         receipt.nextMeta.launch = {
           ...receipt.nextMeta.launch,
           hooks: { ...receipt.nextMeta.launch.hooks, env: { ...receipt.nextMeta.launch.hooks.env, ...answer.env } },

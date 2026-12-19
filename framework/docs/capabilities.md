@@ -1164,6 +1164,8 @@ copy of the new module, see
 with the usual lifecycle environment plus:
 
 - `OATS_UPGRADE_PHASE`: `plan` or `apply`;
+- `OATS_UPGRADE_DIRECTION`: `forward`, or `undo` for `--undo`. On an undo,
+  `OATS_UPGRADE_TO` names the copy the undo goes back to;
 - `OATS_META`: the old recorded `capabilityMeta[capability]`;
 - `OATS_UPGRADE_FROM`: JSON containing the recorded `from`, `commit` and
   `digest`;
@@ -1208,6 +1210,8 @@ The hook has exited zero at that point, so, as for any invalid apply answer,
 the move is partial (`E_UPGRADE_PARTIAL`). A hook that answers no `env`
 changes no launch environment, as before. `aweb.messaging` answers
 `AWEB_STANDING_CLIENT` with it ([aweb.messaging](aweb-messaging.md#upgrade)).
+On an undo the kernel restores the launch environment of the record it goes
+back to, as data, and an `env` answer changes nothing.
 
 A moving module's launch contribution follows its destination copy. A module
 with a launch hook gets its contribution again at the next start. A module
@@ -1231,17 +1235,21 @@ After swap and baseline commit the receipt, the kernel publishes the success
 event and cleans staging. A failure after commit is retried without hooks or
 copies; start is allowed with a warning naming that retry.
 Undo uses the hook of the version being restored, so it requires that version
-to support adoption too. One case is different: when the restored copy
-declares no upgrade hook and the copy that the undo leaves declares one, the
-hook of the copy it leaves answers both phases. That copy runs from the home's
-`<home>/.oats/modules/<cap>`, and it must be the bytes the home's record names
-(else `E_UPGRADE_INTEGRITY`, and nothing is undone). A home on a session
-provider keeps the rule above. The event must never declare `required: true`.
+to support adoption too. One case is different: on an undo to a copy with no
+upgrade hook, the hook of the copy that it leaves runs. It answers both phases,
+with `OATS_UPGRADE_DIRECTION=undo` and the settings of the record it goes back
+to. It adopts only by saying that it handles an undo, `{"adopt":true,
+"undo":true}`: any other answer refuses, and the undo refuses whole. That copy
+runs from the home's `<home>/.oats/modules/<cap>`, and it must be the bytes the
+home's record names (else `E_UPGRADE_INTEGRITY`, and nothing is undone). A home
+on a session provider keeps the rule above. An undo moves the settings, the
+launch environment and the module's copy back together, in one swap, or none
+of them. The event must never declare `required: true`.
 
-The contract change, in short: an upgrade hook gets the settings after the
-move, its apply may answer `env` for its own launch names, a spawn hook's
-launch contribution survives a move, and an undo back to a hookless copy asks
-the hook of the copy it leaves.
+The contract changes, in short. First: an upgrade hook gets the settings after
+the move and the direction, its apply may answer `env` for its own launch
+names, and a spawn hook's launch contribution survives a move. Second: on an
+undo to a copy with no upgrade hook, the hook of the copy that it leaves runs.
 
 ### The spawn receipt
 

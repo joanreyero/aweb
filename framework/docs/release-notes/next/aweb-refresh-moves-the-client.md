@@ -11,11 +11,13 @@
   applies. The plan's moving entry shows the change in `settings`, and
   `aweb refresh --plan` prints it under the module
   ([Upgrading](../upgrading.md#the-agents-client-moves-with-awebmessaging)).
-- **The upgrade hook contract gains three things.** A hook gets the settings
-  after the move in `OATS_SETTINGS`. Its apply may answer an optional `env`,
-  only for names that its module's own launch contribution holds; any other
-  name is refused, naming the module and the name. An undo back to a copy with
-  no upgrade hook asks the hook of the copy it leaves
+- **The upgrade hook contract changes in two ways.** First: a hook gets the
+  settings after the move in `OATS_SETTINGS` and the direction in
+  `OATS_UPGRADE_DIRECTION`, and its apply may answer an optional `env`, only
+  for names that its module's own launch contribution holds; any other name is
+  refused, naming the module and the name. Second: on an undo to a copy with
+  no upgrade hook, the hook of the copy that it leaves runs; it must answer
+  that it handles the undo, or the undo is refused whole
   ([The upgrade event](../capabilities.md#the-upgrade-event)).
 - **A move keeps a spawn hook's launch environment.** A moving module with a
   spawn hook and no launch hook kept nothing of the launch environment that

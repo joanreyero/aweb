@@ -284,43 +284,94 @@ test("a check that fails in the apply rolls the move back whole; planned again, 
   assert.equal(launchEnv(home).AWEB_STANDING_CLIENT, h.old.path);
 });
 
-test("an undo of the move goes back to the old client, which must still be there; the seat is untouched", async (t) => {
-  const { fx, h, nextBuild } = fixture(t);
-  const { home, seat } = await spawnSeat(fx);
-  const seatBefore = bytesOf(seat);
-  const before = recordedSettings(home);
-  nextBuild();
-  const runningClient = { client_path: h.next.path, client_sha256: h.next.sha256 };
-  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, runningClient }));
-  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, members: true, runningClient, planRevision: plan.planRevision, idempotencyKey: "move" }));
-  assert.equal(launchEnv(home).AWEB_STANDING_CLIENT, h.next.path);
+/** A home moved to the new client: the fixture, the seat, and the state before the move. */
+async function movedSeat(t) {
+  const f = fixture(t);
+  const seat = await spawnSeat(f.fx);
+  const before = { settings: recordedSettings(seat.home), seat: bytesOf(seat.seat) };
+  f.nextBuild();
+  const runningClient = { client_path: f.h.next.path, client_sha256: f.h.next.sha256 };
+  const plan = await f.fx.inEnv(() => planUpgrade(f.fx.dep, f.fx.root, "seat", { remoteOptions: f.fx.remoteOptions, members: true, runningClient }));
+  await f.fx.inEnv(() => applyUpgrade(f.fx.dep, f.fx.root, "seat", { remoteOptions: f.fx.remoteOptions, members: true, runningClient, planRevision: plan.planRevision, idempotencyKey: "move" }));
+  assert.equal(launchEnv(seat.home).AWEB_STANDING_CLIENT, f.h.next.path);
+  return { ...f, ...seat, before };
+}
+/** What an undo moves back together: the settings, the launch environment, the module's copy, and the rules. */
+const undoState = (home) => ({
+  settings: recordedSettings(home),
+  env: launchEnv(home),
+  copy: bytesOf(join(home, ".oats/modules", MESSAGING)),
+  agents: readFileSync(join(home, "AGENTS.md"), "utf8"),
+});
+const undoPlan = (m) => m.fx.inEnv(() => planUpgrade(m.fx.dep, m.fx.root, "seat", { remoteOptions: m.fx.remoteOptions, undo: true }));
+const undoApply = (m, plan, key) => m.fx.inEnv(() => applyUpgrade(m.fx.dep, m.fx.root, "seat", { remoteOptions: m.fx.remoteOptions, undo: true, planRevision: plan.planRevision, idempotencyKey: key }));
 
-  // With the old client gone, the undo refuses whole, and the agent keeps the new client.
-  const hidden = `${h.old.path}.away`;
-  renameSync(h.old.path, hidden);
-  const refused = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
-  const refusedRow = refused.modules.find((m) => m.capability === MESSAGING);
-  assert.equal(refusedRow.provider.decision, "refuse");
-  assert.match(refusedRow.provider.reason, /client .* is missing/);
-  await assert.rejects(fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: refused.planRevision, idempotencyKey: "undo-refused" })), (e) => e.code === "E_UPGRADE_REFUSED");
-  assert.equal(launchEnv(home).AWEB_STANDING_CLIENT, h.next.path);
-
-  // With it back, the undo asks the hook of the copy it leaves (the old copy has none), and goes back.
-  renameSync(hidden, h.old.path);
-  const undo = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
-  const undoRow = undo.modules.find((m) => m.capability === MESSAGING);
-  assert.equal(undoRow.provider.decision, "adopt");
-  assert.deepEqual(undoRow.settings.client_path, { from: h.next.path, to: h.old.path });
-  const calls = h.calls().length;
-  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: undo.planRevision, idempotencyKey: "undo" }));
-  assert.equal(launchEnv(home).AWEB_STANDING_CLIENT, h.old.path);
-  assert.deepEqual(recordedSettings(home), before, "every record of the client is the old one again");
-  assert.equal(json(join(home, ".oats/modules", MESSAGING, "oats.json")).hooks.upgrade, undefined, "the old copy is back");
-  assert.ok(h.calls().slice(calls).every((c) => c.client === "old"), "the undo checked the old client");
-  assert.deepEqual(bytesOf(seat), seatBefore);
+test("an undo that cannot go back to the old client refuses whole: the settings, the launch environment and the module's copy stay as the move left them", async (t) => {
+  const cases = {
+    "the old client is gone": {
+      breakIt: (h) => renameSync(h.old.path, `${h.old.path}.away`),
+      reason: /the client .* is missing/,
+    },
+    "the old client is not the bytes its digest pins": {
+      breakIt: (h) => writeFileSync(h.old.path, `${CLIENT("old")}// other bytes\n`, { mode: 0o755 }),
+      reason: /is not the client whose digest the settings pin/,
+    },
+    "the hook refuses: the old client cannot read the seat": {
+      breakIt: (h) => writeFileSync(join(h.host, "old.unreadable"), ""),
+      reason: /cannot read the seat/,
+    },
+  };
+  for (const [name, { breakIt, reason }] of Object.entries(cases)) {
+    await t.test(name, async (t) => {
+      const m = await movedSeat(t);
+      const moved = undoState(m.home);
+      breakIt(m.h);
+      const plan = await undoPlan(m);
+      const row = plan.modules.find((r) => r.capability === MESSAGING);
+      assert.equal(row.provider.decision, "refuse");
+      assert.match(row.provider.reason, reason);
+      await assert.rejects(undoApply(m, plan, "undo-refused"), (e) => e.code === "E_UPGRADE_REFUSED" && reason.test(e.message));
+      assert.deepEqual(undoState(m.home), moved, "nothing moved back");
+      assert.deepEqual(bytesOf(m.seat), m.before.seat);
+    });
+  }
+  await t.test("the hook refuses in the apply", async (t) => {
+    const m = await movedSeat(t);
+    const moved = undoState(m.home);
+    // The seat reads for the plan and for the apply's own plan, and no more.
+    const count = join(m.h.host, "old.who-count");
+    const n = existsSync(count) ? Number(readFileSync(count, "utf8")) : 0;
+    writeFileSync(join(m.h.host, "old.who-fails-after"), String(n + 2));
+    const plan = await undoPlan(m);
+    assert.equal(plan.modules.find((r) => r.capability === MESSAGING).provider.decision, "adopt");
+    await assert.rejects(undoApply(m, plan, "undo-apply-fails"), (e) => e.code === "E_UPGRADE_REFUSED" && e.details?.capability === MESSAGING && e.details?.phase === "apply" && e.details?.rolledBack === true);
+    assert.deepEqual(undoState(m.home), moved, "nothing moved back");
+  });
 });
 
-// ---- the hook alone: the checks the moves above do not reach ------------------------------------
+test("an undo of the move goes back to the old client: the copy it leaves answers, the settings, the launch environment and the copy move back together, and the seat runs the old client", async (t) => {
+  const m = await movedSeat(t);
+  const plan = await undoPlan(m);
+  const row = plan.modules.find((r) => r.capability === MESSAGING);
+  assert.equal(row.provider.decision, "adopt");
+  assert.deepEqual(row.settings.client_path, { from: m.h.next.path, to: m.h.old.path });
+  const calls = m.h.calls().length;
+  await undoApply(m, plan, "undo");
+  const back = undoState(m.home);
+  assert.equal(back.env.AWEB_STANDING_CLIENT, m.h.old.path);
+  assert.deepEqual(back.settings, m.before.settings, "every record of the client is the old one again");
+  assert.equal(json(join(m.home, ".oats/modules", MESSAGING, "oats.json")).hooks.upgrade, undefined, "the old copy is back");
+  assert.doesNotMatch(back.agents, /Messaging v2\./);
+  const undoCalls = m.h.calls().slice(calls);
+  assert.ok(undoCalls.length > 0 && undoCalls.every((c) => c.client === "old"), "the undo checked the old client");
+  assert.ok(undoCalls.some((c) => c.argv.join(" ") === `--identity-home ${m.seat} who --json`), "the old client read the seat");
+  assert.deepEqual(bytesOf(m.seat), m.before.seat);
+  // The seat's commands after the undo run the old client: a retire's.
+  const r = m.fx.cli(["retire", "seat", "--json"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const retireCalls = m.h.calls().slice(calls + undoCalls.length);
+  assert.ok(retireCalls.length > 0 && retireCalls.every((c) => c.client === "old"), "the retire ran the old client");
+});
 
 test("the upgrade hook adopts only a seat this home holds, with a client that runs, and its apply sets the launch's client alone", (t) => {
   const h = hostOf(t);
@@ -349,6 +400,11 @@ test("the upgrade hook adopts only a seat this home holds, with a client that ru
   assert.equal(apply.status, 1);
   assert.match(apply.answer.warning, /the client 1\.2\.3 cannot read the seat .*: not a standing home/);
   assert.equal(upgradeSeat(env("undo"), runs).status, 1);
+  // The direction: an undo is handled, and said so; a direction it does not know is refused.
+  assert.deepEqual(upgradeSeat(env("plan", { OATS_UPGRADE_DIRECTION: "undo" }), runs), { status: 0, answer: { adopt: true, undo: true } });
+  assert.deepEqual(upgradeSeat(env("apply", { OATS_UPGRADE_DIRECTION: "undo" }), runs), { status: 0, answer: { meta: receipt, env: { AWEB_STANDING_CLIENT: h.next.path }, undo: true } });
+  assert.deepEqual(upgradeSeat(env("plan", { OATS_UPGRADE_DIRECTION: "forward" }), runs), { status: 0, answer: { adopt: true } });
+  assert.match(refused(env("plan", { OATS_UPGRADE_DIRECTION: "sideways" })), /direction "sideways" is neither forward nor undo/);
 });
 
 // ---- the kernel's side, for any module ---------------------------------------------------------
@@ -363,39 +419,75 @@ function envModule(upgrade) {
     "core-package/capabilities/acme.env/upgrade.mjs": upgrade ?? null,
   };
 }
-const UPGRADE = (env) => `const phase = process.env.OATS_UPGRADE_PHASE;
-if (phase === "plan") console.log(JSON.stringify({ adopt: true }));
-else console.log(JSON.stringify({ meta: JSON.parse(process.env.OATS_META), ${env ? `env: ${JSON.stringify(env)}` : ""} }));
+/** An upgrade hook's source: it answers `env` in its apply when given, says it handles an undo when
+ *  `handlesUndo`, and appends what it is told (phase, direction, target) to `log` when given. */
+const UPGRADE = (env, { handlesUndo = true, log = null } = {}) => `import { appendFileSync } from "node:fs";
+const phase = process.env.OATS_UPGRADE_PHASE, direction = process.env.OATS_UPGRADE_DIRECTION;
+${log ? `appendFileSync(${JSON.stringify(log)}, JSON.stringify({ phase, direction, to: JSON.parse(process.env.OATS_UPGRADE_TO) }) + "\\n");` : ""}
+const undo = ${handlesUndo} && direction === "undo" ? { undo: true } : {};
+if (phase === "plan") console.log(JSON.stringify({ adopt: true, ...undo }));
+else console.log(JSON.stringify({ meta: JSON.parse(process.env.OATS_META), ${env ? `env: ${JSON.stringify(env)}, ` : ""}...undo }));
 `;
 
 function envFixture(t) {
   const fx = v2Deployment({ t, souls: { dev: { soul: { work: "directory", capabilities: { "oats.core": { from: "package" }, "acme.env": { from: "package" } } } } } });
   const lockAt = (commit) => writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.core": { source: `git:${fx.key}@main`, url: fx.ref, path: "core-package", version: "1.0.0", commit, integrity: contentDigest(join(fx.member, "core-package")), capabilities: ["oats.core", "acme.env"] } } });
   const commit = (files) => { const c = fx.commit(files); lockAt(c); return c; };
-  commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.core": `git:${fx.key}@main` } } }, ...CORE, ...envModule(null) });
-  return { fx, commit };
+  const c1 = commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.core": `git:${fx.key}@main` } } }, ...CORE, ...envModule(null) });
+  return { fx, commit, c1 };
 }
 const upgradeOnce = async (fx, key, opts = {}) => {
   const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, ...opts }));
   return fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, ...opts, planRevision: plan.planRevision, idempotencyKey: key }));
 };
 
-test("a moving module with no launch hook keeps the launch environment its spawn hook contributed, on the move and on its undo", async (t) => {
-  const { fx, commit } = envFixture(t);
+test("a moving module with no launch hook keeps the launch environment its spawn hook contributed, on the move and on its undo; its hook is told the direction", async (t) => {
+  const { fx, commit, c1 } = envFixture(t);
   const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
   assert.equal(launchEnv(home).ACME_TOOL, "/v1/tool");
   const contribution = () => json(join(home, "instance.json")).launch.hooks.contributions.find((c) => c.capability === "acme.env");
   assert.deepEqual(contribution().env, ["ACME_TOOL"]);
+  const logDir = realpathSync(mkdtempSync(join(tmpdir(), "acme-hook-")));
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const log = join(logDir, "calls.log");
+  const told = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-  commit(envModule(UPGRADE(null)));
+  commit(envModule(UPGRADE(null, { log })));
   await upgradeOnce(fx, "move");
   assert.equal(launchEnv(home).ACME_TOOL, "/v1/tool", "an apply that answers no env leaves the spawn's value");
   assert.deepEqual(contribution().env, ["ACME_TOOL"]);
+  assert.ok(told().length > 0 && told().every((c) => c.direction === "forward"), "a move forward says so");
 
+  const before = told().length;
   await upgradeOnce(fx, "undo", { undo: true });
   assert.equal(launchEnv(home).ACME_TOOL, "/v1/tool", "the undo keeps it too");
   assert.deepEqual(contribution().env, ["ACME_TOOL"]);
   assert.equal(json(join(home, ".oats/modules/acme.env/oats.json")).hooks.upgrade, undefined, "the undo went back to the copy with no upgrade hook");
+  // The hook of the copy the undo left answered both phases, told that it is an undo and what it goes back to.
+  const undone = told().slice(before);
+  assert.deepEqual(undone.map((c) => c.direction), undone.map(() => "undo"));
+  assert.ok(undone.some((c) => c.phase === "plan") && undone.some((c) => c.phase === "apply"));
+  assert.ok(undone.every((c) => c.to.commit === c1), "OATS_UPGRADE_TO names the copy the undo goes back to");
+});
+
+test("on an undo to a copy with no upgrade hook, a hook of the copy it leaves that does not handle an undo refuses it, and the undo refuses whole", async (t) => {
+  const { fx, commit } = envFixture(t);
+  const { home } = await fx.spawn("dev", { name: "seat", noLaunch: true });
+  commit(envModule(UPGRADE({ ACME_TOOL: "/v2/tool" }, { handlesUndo: false })));
+  await upgradeOnce(fx, "move");
+  const state = () => ({ env: launchEnv(home), copy: bytesOf(join(home, ".oats/modules/acme.env")), meta: json(join(home, "instance.json")).capabilityMeta["acme.env"] });
+  const moved = state();
+  assert.equal(moved.env.ACME_TOOL, "/v2/tool");
+
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true }));
+  const row = plan.modules.find((m) => m.capability === "acme.env");
+  assert.equal(row.provider.decision, "refuse");
+  assert.match(row.provider.reason, /does not handle an undo/);
+  await assert.rejects(
+    fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { remoteOptions: fx.remoteOptions, undo: true, planRevision: plan.planRevision, idempotencyKey: "undo" })),
+    (e) => e.code === "E_UPGRADE_REFUSED" && /acme\.env.*does not handle an undo/.test(e.message),
+  );
+  assert.deepEqual(state(), moved, "nothing moved back");
 });
 
 test("an upgrade hook's env sets the names its module's own contribution holds, and any other name is refused with the module and the name", async (t) => {

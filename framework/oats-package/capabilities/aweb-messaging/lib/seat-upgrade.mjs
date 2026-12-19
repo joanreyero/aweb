@@ -8,6 +8,12 @@
 // the seat receipt (OATS_META, its binding included) is answered as it is, and the seat's identity
 // files, its threads and its wake registration (which names no client) are not touched. A check
 // that fails refuses: the plan names the reason, and the agent keeps the client it has.
+//
+// The kernel says the direction (OATS_UPGRADE_DIRECTION). An undo back to a copy of this module that
+// declares no upgrade hook runs this hook, the hook of the copy the undo leaves: it handles it, as
+// the same checks of the client the undo goes back to (the previous record's, in OATS_SETTINGS), and
+// says so (`undo: true`), which the kernel requires. The kernel restores the launch environment, the
+// settings and the copy of the previous record together.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -67,10 +73,17 @@ export function checkMove(env, run = runNative) {
 export function upgradeSeat(env, run = runNative) {
   const phase = env.OATS_UPGRADE_PHASE;
   if (phase !== "plan" && phase !== "apply") return { status: 1, answer: { warning: "aweb.messaging: OATS_UPGRADE_PHASE must be plan or apply" } };
+  // An older kernel names no direction: a move forward.
+  const direction = env.OATS_UPGRADE_DIRECTION || "forward";
+  if (direction !== "forward" && direction !== "undo") {
+    const reason = `aweb.messaging: the upgrade's direction ${JSON.stringify(direction)} is neither forward nor undo`;
+    return phase === "plan" ? { status: 0, answer: { adopt: false, reason, remedy: REMEDY } } : { status: 1, answer: { warning: reason } };
+  }
+  const undo = direction === "undo" ? { undo: true } : {};
   const checked = checkMove(env, run);
   if (phase === "plan") {
-    return { status: 0, answer: checked.ok ? { adopt: true } : { adopt: false, reason: checked.reason, remedy: REMEDY } };
+    return { status: 0, answer: checked.ok ? { adopt: true, ...undo } : { adopt: false, reason: checked.reason, remedy: REMEDY } };
   }
   if (!checked.ok) return { status: 1, answer: { warning: checked.reason } };
-  return { status: 0, answer: { meta: checked.meta, env: { AWEB_STANDING_CLIENT: checked.client.path } } };
+  return { status: 0, answer: { meta: checked.meta, env: { AWEB_STANDING_CLIENT: checked.client.path }, ...undo } };
 }
