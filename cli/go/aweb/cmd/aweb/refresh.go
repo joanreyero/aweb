@@ -52,7 +52,20 @@ type upgradePlanResult struct {
 	Modules      []upgradeModuleEntry `json:"modules"`
 	Added        []upgradeAddedEntry  `json:"added"`
 	Removed      []upgradeRemovedItem `json:"removed"`
+	Kept         []upgradeKeptEntry   `json:"kept"`
 	Soul         *upgradeSoulPlan     `json:"soul"`
+	// TopLevelThreads is the home's record of feature top-level-threads that
+	// the upgrade writes, when it is not what the soul says.
+	TopLevelThreads *upgradeThreadsPlan `json:"topLevelThreads"`
+}
+
+// upgradeKeptEntry is a module that the plan leaves as it is. NeedsRespawn marks a
+// package module that has a newer version and cannot move in place (for example it
+// declares no upgrade hook): the refresh applies the rest, and names this one.
+type upgradeKeptEntry struct {
+	Capability   string `json:"capability"`
+	Reason       string `json:"reason"`
+	NeedsRespawn bool   `json:"needsRespawn"`
 }
 
 type upgradeModuleEntry struct {
@@ -67,6 +80,32 @@ type upgradeModuleEntry struct {
 		Version string `json:"version"`
 		Commit  string `json:"commit"`
 	} `json:"to"`
+	Provider struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+		Remedy   string `json:"remedy"`
+	} `json:"provider"`
+}
+
+// refusals lists, one per line, the moving modules whose provider refuses the move.
+// The apply refuses the whole plan for any of them, so the refresh must refuse first,
+// before it stops the agent.
+func (p *upgradePlanResult) refusals() string {
+	if p == nil {
+		return ""
+	}
+	var lines []string
+	for _, m := range p.Modules {
+		if m.Provider.Decision != "refuse" {
+			continue
+		}
+		line := m.Capability + ": " + m.Provider.Reason
+		if m.Provider.Remedy != "" {
+			line += "; " + m.Provider.Remedy
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 type upgradeAddedEntry struct {
@@ -97,11 +136,18 @@ type upgradeSoulPlan struct {
 	} `json:"to"`
 }
 
+// upgradeThreadsPlan moves the record from what the home holds (nil: no
+// record) to what its soul says.
+type upgradeThreadsPlan struct {
+	From *bool `json:"from"`
+	To   *bool `json:"to"`
+}
+
 func (p *upgradePlanResult) hasChanges() bool {
 	if p == nil {
 		return false
 	}
-	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved)
+	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved) || p.TopLevelThreads != nil
 }
 
 type refreshStep struct {
@@ -249,6 +295,9 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		if err := json.Unmarshal(rawPlan, &plan); err != nil {
 			return fmt.Errorf("parse upgrade plan: %w", err)
 		}
+		if refused := plan.refusals(); refused != "" {
+			return refuse("E_UPGRADE_REFUSED", "%s", refused)
+		}
 		if opts.jsonOutput {
 			return json.NewEncoder(out).Encode(refreshPlanOutput{
 				Agent:          agent,
@@ -372,6 +421,21 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 			fmt.Fprintf(errOut, "warning: could not restart %s: %v\n", agent, restartErr)
 		}
 		return fmt.Errorf("parse upgrade plan: %w", err)
+	}
+
+	// The apply refuses the whole plan when a provider refuses one module. Refuse here,
+	// before the stop: a stop for nothing cuts the agent's turn.
+	if refused := plan.refusals(); refused != "" {
+		recordStep("plan", "refused", refused)
+		if restartErr := restartIfStopped(); restartErr != nil {
+			fmt.Fprintf(errOut, "warning: could not restart %s after refused plan: %v\n", agent, restartErr)
+		}
+		return refuse("E_UPGRADE_REFUSED", "%s", refused)
+	}
+	for _, k := range plan.Kept {
+		if k.NeedsRespawn {
+			recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
+		}
 	}
 
 	if !plan.hasChanges() {
@@ -612,15 +676,35 @@ func summarizePlanChanges(p *upgradePlanResult) string {
 	if p.Soul != nil && p.Soul.Moved {
 		parts = append(parts, "soul moved")
 	}
+	if p.TopLevelThreads != nil {
+		parts = append(parts, "top-level threads recorded")
+	}
 	return strings.Join(parts, ", ")
 }
 
+// recordedThreads is a record of top-level threads as a plan says it.
+func recordedThreads(value *bool) string {
+	if value == nil {
+		return "not recorded"
+	}
+	return fmt.Sprint(*value)
+}
+
 func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
+	writeKept := func() {
+		for _, k := range p.Kept {
+			if k.NeedsRespawn {
+				fmt.Fprintf(out, "  = %s: %s\n", k.Capability, k.Reason)
+			}
+		}
+	}
 	if !p.hasChanges() {
 		fmt.Fprintf(out, "%s: already current\n", agent)
+		writeKept()
 		return
 	}
 	fmt.Fprintf(out, "refresh plan %s (%s):\n", agent, p.PlanRevision)
+	defer writeKept()
 	for _, m := range p.Modules {
 		if m.From.Kind == "member" {
 			fmt.Fprintf(out, "  %s (member): %s → %s\n", m.Capability, shortCommit(m.From.Commit), shortCommit(m.To.Commit))
@@ -636,5 +720,8 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	}
 	if p.Soul != nil && p.Soul.Moved {
 		fmt.Fprintf(out, "  soul %s: %s → %s\n", p.Soul.Name, shortCommit(p.Soul.From.Commit), shortCommit(p.Soul.To.Commit))
+	}
+	if p.TopLevelThreads != nil {
+		fmt.Fprintf(out, "  top-level threads: %s → %s\n", recordedThreads(p.TopLevelThreads.From), recordedThreads(p.TopLevelThreads.To))
 	}
 }
