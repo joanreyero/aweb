@@ -144,7 +144,13 @@ func (c *Client) signEnvelope(ctx context.Context, env *MessageEnvelope) (signed
 	// resolves the address, as released aw does, so a local seat does not
 	// depend on the registry answering.
 	if c.resolver != nil && env.ToDID == "" && bindingTarget != "" && !storedRouteGlobalTarget {
-		identity, err := c.resolver.Resolve(ctx, bindingTarget)
+		var identity *ResolvedIdentity
+		var err error
+		if rr, ok := c.resolver.(RecipientIdentityResolver); ok {
+			identity, err = rr.ResolveRecipient(ctx, bindingTarget)
+		} else {
+			identity, err = c.resolver.Resolve(ctx, bindingTarget)
+		}
 		if err != nil {
 			var crossErr *CrossRegistryNotFoundError
 			if bindingRequired || errors.As(err, &crossErr) {

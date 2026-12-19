@@ -314,7 +314,145 @@ func TestCrossRegistryRefusesBeforeSendWhenExternalKeyMismatches(t *testing.T) {
 	if postCount != 0 {
 		t.Fatalf("postCount = %d, want 0", postCount)
 	}
-	if !strings.Contains(err.Error(), "sender_current_key_mismatch") {
-		t.Fatalf("error = %q, want sender_current_key_mismatch", err.Error())
+	if !strings.Contains(err.Error(), "sender_current_key_mismatch") ||
+		!strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("error = %q, want 'could not be checked' with sender_current_key_mismatch", err.Error())
+	}
+}
+
+func TestCrossRegistryRefusesWithOutageReasonWhenExternalDiscoveryFails(t *testing.T) {
+	fx := newCrossRegistryFixture(t, false, false)
+	fx.resolver.External.TXTResolver = crossRegistryStubTXT{
+		"_awid.alpha.example.com": {Outcome: "error"},
+	}
+
+	postCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		postCount++
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewWithIdentity(server.URL, priv, ComputeDIDKey(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetRequireRecipientBindingForDirectAddresses(false)
+	c.SetResolver(fx.resolver)
+
+	_, err = c.SendMessage(context.Background(), &SendMessageRequest{
+		ToAddress: "alpha.example.com/alice",
+		Subject:   "DNS failure",
+		Body:      "Never sent",
+	})
+	if err == nil {
+		t.Fatalf("expected error on DNS outage")
+	}
+	if postCount != 0 {
+		t.Fatalf("postCount = %d, want 0", postCount)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "could not be checked") || strings.Contains(msg, "no registry holds") {
+		t.Fatalf("error = %q, want 'could not be checked' (not 'no registry holds')", msg)
+	}
+}
+
+func TestCrossRegistryInboundPinnedOldKeyStaysVerificationStale(t *testing.T) {
+	fx := newCrossRegistryFixture(t, false, false)
+
+	// Generate a key pair and pin alpha.example.com/alice to it as an older key,
+	// while the external registry reports a different (rotated) current key.
+	oldPub, oldPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDID := ComputeDIDKey(oldPub)
+
+	_, recvPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recvPub := recvPriv.Public().(ed25519.PublicKey)
+	recvDID := ComputeDIDKey(recvPub)
+
+	env := &MessageEnvelope{
+		From:      "alpha.example.com/alice",
+		FromDID:   oldDID,
+		To:        "reyero.io/weasley",
+		ToDID:     recvDID,
+		Type:      "mail",
+		Subject:   "Hi",
+		Body:      "Signed with old key",
+		Timestamp: "2026-12-18T12:00:00Z",
+		MessageID: "11111111-2222-3333-4444-555555555555",
+	}
+	sig, err := SignMessage(oldPriv, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxBody, _ := json.Marshal(map[string]any{
+		"messages": []map[string]any{{
+			"message_id":     env.MessageID,
+			"from_alias":     "alice",
+			"from_address":   env.From,
+			"from_did":       env.FromDID,
+			"to_did":         env.ToDID,
+			"subject":        env.Subject,
+			"body":           env.Body,
+			"signature":      sig,
+			"signing_key_id": oldDID,
+			"signed_payload": CanonicalJSON(env),
+			"created_at":     env.Timestamp,
+		}},
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages/inbox" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(inboxBody)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	for _, withExternal := range []bool{false, true} {
+		name := "without_external"
+		if withExternal {
+			name = "with_external"
+		}
+		t.Run(name, func(t *testing.T) {
+			pins := NewPinStore()
+			pins.StorePin(oldDID, "alpha.example.com/alice", "", "")
+
+			resolver := &ChainResolver{
+				Registry: fx.resolver.Registry,
+				Pin:      &PinResolver{Store: pins},
+			}
+			if withExternal {
+				resolver.External = fx.resolver.External
+			}
+
+			c, err := NewWithIdentity(server.URL, recvPriv, recvDID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.SetPinStore(pins, "")
+			c.SetResolver(resolver)
+
+			resp, err := c.Inbox(context.Background(), InboxParams{})
+			if err != nil {
+				t.Fatalf("Inbox failed: %v", err)
+			}
+			if len(resp.Messages) != 1 {
+				t.Fatalf("len(messages) = %d, want 1", len(resp.Messages))
+			}
+			if got := resp.Messages[0].VerificationStatus; got != VerificationStale {
+				t.Fatalf("withExternal=%v: status = %q, want %q", withExternal, got, VerificationStale)
+			}
+		})
 	}
 }
