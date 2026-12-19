@@ -78,6 +78,7 @@ import {
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
+import { recordedTopLevelThreads, soulHoldsTopLevelThreads, topLevelThreadsRecord } from "./top-level-threads.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -615,7 +616,9 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
     }
     let discovery = null,
       freshResolution = null,
-      soulPlan = null;
+      soulPlan = null,
+      // Feature top-level-threads: the definition of the soul a members upgrade moves to.
+      targetSoulDefinition = null;
     if (members && !opts.undo) {
       const local = loadLocal(deployment).local;
       // In an organisation directory, oats.framework comes from the running build's
@@ -684,6 +687,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           to: { commit: soulEntry.commit },
           moved: soulEntry.commit !== soulMeta.commit,
         };
+        targetSoulDefinition = soulEntry.definition;
       }
     }
     const ids = [
@@ -1240,6 +1244,13 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       soulAgentsMd: body,
       targetSoul: soulPlan?.moved ? soul : null,
       prevHomeSoul: opts.undo && soulPlan?.moved ? prevHome?.meta?.workspace?.soul ?? null : null,
+      // Feature top-level-threads: what the record says once the soul moved: the new soul's
+      // `threads.topLevel`, or on an undo the previous home's record.
+      targetTopLevelThreads: soulPlan?.moved
+        ? opts.undo
+          ? recordedTopLevelThreads(prevHome?.meta)
+          : soulHoldsTopLevelThreads(targetSoulDefinition)
+        : null,
       blocks,
       workBriefing,
       lock,
@@ -1483,8 +1494,12 @@ function derivedMetadata(p, tx, receipt) {
             },
       }
     : meta.workspace;
+  // Feature top-level-threads: the record follows the soul: rewritten when it moved, kept otherwise.
+  const { topLevelThreads: _recordedTopLevelThreads, ...unthreaded } = meta;
+  const topLevelThreads = p.targetSoul ? p.targetTopLevelThreads === true : recordedTopLevelThreads(meta);
   return {
-    ...meta,
+    ...unthreaded,
+    ...topLevelThreadsRecord(topLevelThreads),
     workspace,
     modules,
     providers: clone(resolution.payloads ?? meta.providers ?? {}),
