@@ -670,7 +670,10 @@ and so is the person's rename: a mail of the person whose whole body, trimmed, i
 `title: ` line. Any other mail of the person is a message, also one that starts with a key.
 A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
 unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
-thread's last line. An agent's line closes no open question, as the parent line does not;
+thread's last line, with one exception: plain `mail threads` (without `--state`) reads a
+thread only when it has unread mail or its last mail looks like a parent line, so a thread
+with no unread mail whose last mail is another line keeps that line as its preview there.
+An agent's line closes no open question, as the parent line does not;
 the person's rename is the person's next mail, and closes an open question as any mail of
 theirs does. In `--json`, `messages` keeps every line.
 When the person cannot be established, nothing is left out. `aweb mail sync` sends every

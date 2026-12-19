@@ -12,5 +12,7 @@
   `starting: `, `title: `, `moved: `, `agent: ` and `task: ` mail, and the
   person's one-line `title: ` rename, are now left out of the text of
   `mail show`, `mail inbox` and `mail threads`, out of every unread count, and
-  are never a thread's last line, as the `parent: ` line already was. `--json`
+  are never a thread's last line, as the `parent: ` line already was. Plain
+  `mail threads` reads no more threads than before, so a thread with no unread
+  mail whose last mail is such a line keeps it as its preview there. `--json`
   keeps them in `messages`. Any other mail of the person stays a message.
