@@ -178,7 +178,7 @@ if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.arg
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
 const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 const replay = process.argv.includes("--replay-user-messages");
-const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const out = (o) => { if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let chain = Promise.resolve(), taken = 0, term = false;
 const read = [];
@@ -209,6 +209,7 @@ if (existsSync(dir + "/linger-on-term")) process.on("SIGTERM", () => { term = tr
 if (existsSync(dir + "/own.json")) { const own = JSON.parse(readFileSync(dir + "/own.json", "utf8")); turn(own.steps, own.initAfter); }
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   appendFileSync(dir + "/claude-turns.jsonl", line + "\\n");
+  appendFileSync(dir + "/claude-order.jsonl", JSON.stringify("read") + "\\n");
   read.push(line);
   turn(null);
 });
@@ -225,7 +226,7 @@ const args = argv.slice(2);
 if (argv[0] !== "--identity-home") { console.error("no identity home"); process.exit(64); }
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
-  process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8"));
+  setTimeout(() => process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8")), Number(readFileSync(dir + "/awakenings-after", "utf8") || 0));
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (args[0] === "who") {
@@ -265,16 +266,18 @@ const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content
 // `dir`: a run of an earlier bridge whose home this one starts in, as a stop and a start of the
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
 // stop (SIGTERM) after that time, as `aweb stop` and a refresh do. `own`: a turn of Claude's own
-// at its start (the stand-in's own.json).
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null }) {
+// at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
+// over after that time.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0 }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
   writeFileSync(join(dir, "awakenings.jsonl"), awakenings.map((a) => `${JSON.stringify(a)}\n`).join(""));
+  writeFileSync(join(dir, "awakenings-after"), String(awakeningsAfterMs));
   for (const name of files) writeFileSync(join(dir, name), "");
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
@@ -288,7 +291,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { status, dir, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
+  return { status, dir, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
 }
 
 test("a mail is answered by the turn's text: drafts while it is written, the thinking line as a mail, then one reply under the drafts' ID", async (t) => {
@@ -710,16 +713,27 @@ test("a mail of the seat's person that waits goes first: the person's keep their
   assert.deepEqual(order(again.given), ["OATS continued this session.", nth(2), nth(5), nth(1), nth(3), nth(4)], again.shown);
 });
 
+test("a person's mail that comes while two agents' mails wait goes first, and the two keep their order", async (t) => {
+  const agentA = MIXED[0];
+  const agentB = mail({ message_id: nth(6), from: "acme.com/another-agent", verified: "true", responsibility: said(PERSON, "agent") }, "From another agent.");
+  const person = MIXED[1];
+  const r = await bridge(t, { prompt: "Start.", awakenings: [agentA, agentB, person], turns: [[START, { wait: 600 }, text(0, "Started.")], ...answers.slice(0, 3)], stopAfterMs: 8000 });
+  assert.deepEqual(order(r.given), ["Start.", nth(2), nth(1), nth(6)], r.shown);
+});
+
 // Seen on 19 December 2026 in an expert's session: 15 turns that Claude started by itself when a
 // background task ended, and 6 mails that Claude took in the middle of such a turn. Each turn of
 // Claude's starts with `init` and ends with `result`; Claude echoes a message when it takes it.
 test("a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs", async (t) => {
+  // The mail comes while the turn of Claude's own runs.
   const r = await bridge(t, {
-    own: { steps: [START, text(0, "A background task ended. "), { wait: 500 }, text(0, "All is well.")] },
-    awakenings: [EVENT, mail()],
+    own: { steps: [START, text(0, "A background task ended. "), { wait: 600 }, text(0, "All is well.")] },
+    awakenings: [EVENT, mail()], awakeningsAfterMs: 200,
     turns: [[START, text(0, "The answer is 4.")]],
   });
   assert.equal(r.status, 0, r.shown);
+  // Claude reads the mail only after the `result` of its own turn, and the mail is a turn of its own.
+  assert.deepEqual(r.claudeOrder, ["init", "result", "read", "init", "result"], r.shown);
   assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
   assert.equal(r.client.at(-1).body, "The answer is 4.\n");
   assert.doesNotMatch(JSON.stringify(r.drafts), /background|well/, "Claude's own turn is no draft of the mail");
