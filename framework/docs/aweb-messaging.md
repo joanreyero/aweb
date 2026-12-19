@@ -368,10 +368,11 @@ What the bridge does with each thing that arrives:
   (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
   follows. So the reader's app stops waiting for an answer. It changes no
   state of the thread: a `state: waiting` that the agent sent in the turn
-  holds. Nothing for a mail
+  holds. Only the bridge sends it; the agent never does. Nothing for a mail
   of an agent, for a turn that sent a reply, or for a turn that ended in an
   error. A send that fails is tried again as the read mark is, while the
-  bridge runs. The person is the seat's own person, as below.
+  bridge runs; a stop of the bridge ends the tries, and the line is not sent.
+  The person is the seat's own person, as below.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is
   whole. It is not part of the reply.
