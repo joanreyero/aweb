@@ -7,7 +7,9 @@
   the hosted one (100 unread rows of the person: 271 s). It now walks the
   unread inbox once, and reads a thread's newest mails only when its last
   line looks like a line; a thread that the walk cannot settle is read
-  whole, as before. The rows are the same.
+  whole, as before. The rows are the same. On a local service, 100 unread
+  threads of 10 mails: 57.5 s before, 0.39 s after when the threads end
+  with a message, and 5.9 s when each ends with a line.
 
 ## Changed
 
