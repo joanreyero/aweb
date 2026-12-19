@@ -167,19 +167,21 @@ parent) is a fact of their soul, in its `soul.yaml`:
 threads: { topLevel: true }
 ```
 
-It is a boolean, and absent means `false`. Any other value, and any other key
-under `threads:`, is refused as every bad soul key is
-([souls-and-instances.md](souls-and-instances.md)). Each team has at least
-one such soul: its coordinator.
+It is a boolean: `true`, the soul's agents may hold one; `false`, they may
+not. A soul without the key says nothing: not known, never `false`. Any other
+value, and any other key under `threads:`, is refused as every bad soul key
+is ([souls-and-instances.md](souls-and-instances.md)). Each team has at least
+one soul with `true`: its coordinator.
 
 - **What a client reads.** An agent's row of `aweb status --json` has
-  `topLevelThreads`, `true` or `false`: the value of the agent's soul as it
-  was spawned, or, after `aweb refresh`, of the refreshed soul
-  ([the row](desktop-cli-api.md#row-top-level-threads)). The row of an
-  agent spawned before aweb knew the key has no `topLevelThreads`: not known,
-  never `false`, and the client decides by its own rule until an
-  `aweb refresh` of the agent records it. The text of `aweb status` does not
-  show it.
+  `topLevelThreads`, `true` or `false`, when the agent's soul has the key:
+  the value of the soul as it was spawned, or, after `aweb refresh`, of the
+  refreshed soul ([the row](desktop-cli-api.md#row-top-level-threads)). The
+  row has no `topLevelThreads` when the soul has no key, also after a
+  refresh, and for an agent spawned before aweb knew the key until an
+  `aweb refresh` records its soul's value: not known, never `false`, and the
+  client decides by its own rule. The text of `aweb status` does not show
+  it.
 - **What `aweb org check` says.** After the file is valid, it reads the souls
   each team offers, from this host's cache only: it reaches no remote, changes
   nothing in the cache, and reads each repository at the head this host last

@@ -24,7 +24,6 @@
       }
     }
   },
-  "topLevelThreads": false,
   "capabilityMeta": {
     "golden.messaging": {
       "alias": "dev-claude-checkout-knone-mstub",

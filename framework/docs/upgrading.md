@@ -155,8 +155,9 @@ capability with any hook or provider slot refuses the whole plan with
 `E_UPGRADE_REFUSED` — respawn instead). It also writes the home's record of
 top-level threads (feature `top-level-threads`, `instance.json`
 `topLevelThreads`) when the record is not the value of the soul the home will
-record (a package soul's at its recorded commit): the plan's
-`topLevelThreads: {from, to}`, `from` null for a home without a record. That
+record (a package soul's at its recorded commit), and takes the record away
+when that soul has no `threads.topLevel`: the plan's
+`topLevelThreads: {from, to}`, null for no record. That
 alone is a change, so a home spawned before the feature gets its record from
 `aweb refresh` when nothing else moves; an undo restores the previous home's
 record, or its lack of one. `--members --plan` is read-only and

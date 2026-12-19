@@ -78,7 +78,7 @@ import {
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
-import { recordedTopLevelThreads, soulHoldsTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
+import { declaredTopLevelThreads, recordedTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
 import { parseConfigData } from "./config-data.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -689,7 +689,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           to: { commit: soulEntry.commit },
           moved: soulEntry.commit !== soulMeta.commit,
         };
-        threadsTarget = soulHoldsTopLevelThreads(soulEntry.definition);
+        threadsTarget = declaredTopLevelThreads(soulEntry.definition);
       } else {
         // A package soul does not move here: the record is its soul's at the recorded commit.
         threadsTarget = await recordedSoulTopLevelThreads(name, soulMeta, opts.remoteOptions);
@@ -1295,9 +1295,10 @@ export async function planUpgrade(ctx, root, name, opts = {}) {
   }
 }
 
-/** Feature top-level-threads: whether the soul a home records (`meta.workspace.soul`: a package soul, which
- *  `--members` does not move) says `threads.topLevel: true`, from its soul.yaml at the recorded commit: the
- *  file whose AGENTS.md the upgrade reads. A file that cannot be read or parsed is E_UPGRADE_SOUL. */
+/** Feature top-level-threads: what the soul a home records (`meta.workspace.soul`: a package soul, which
+ *  `--members` does not move) says in `threads.topLevel` (true, false, or null without the key), from its
+ *  soul.yaml at the recorded commit: the file whose AGENTS.md the upgrade reads. A file that cannot be read
+ *  or parsed is E_UPGRADE_SOUL. */
 async function recordedSoulTopLevelThreads(name, soul, remoteOptions) {
   const file = `${soul.package?.path}/soul.yaml`;
   let bytes;
@@ -1306,7 +1307,7 @@ async function recordedSoulTopLevelThreads(name, soul, remoteOptions) {
   let definition;
   try { definition = parseConfigData(bytes, { format: "yaml" }).value; }
   catch (e) { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml at recorded commit ${soul.commit} cannot be read as YAML: ${e.message}`); }
-  return soulHoldsTopLevelThreads(definition);
+  return declaredTopLevelThreads(definition);
 }
 function derivedMetadata(p, tx, receipt) {
   const { meta, resolution, home } = p,

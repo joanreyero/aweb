@@ -348,7 +348,6 @@
           "identityAddress": null,
           "attributedHuman": null,
           "color": null,
-          "topLevelThreads": false,
           "running": false,
           "waitingOnYou": null,
           "board": null,
