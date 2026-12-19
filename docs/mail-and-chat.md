@@ -653,6 +653,12 @@ cleared by `none`); a person's mail starting with `parent: ` is a normal message
 nothing. Agent parent lines are hidden from `mail show` text, `mail inbox` text, unread
 counts, and `mail threads` summaries, while remaining in `--json` `messages`.
 
+To leave those lines out of its unread counts and last lines, plain `aweb mail threads`
+reads each thread that has unread mail whole, one request each. A caller that needs no
+adjusted count passes `--rows-only`: the command then lists the service's rows as they are,
+reads no thread, and its JSON says `"rows_only": true`. Its unread counts and last lines
+then count and show an agent's lines. `--rows-only` and `--state` cannot be used together.
+
 ### Inbox and read state
 
 Read unread mail:
