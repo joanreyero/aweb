@@ -633,6 +633,50 @@ The read view omits a self-parent or a loop the reader can verify. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
 
+### The state of a thread
+
+The [thread rules](../framework/docs/aweb-threads.md#the-quiet-lines-a-threads-state-a-thread-that-starts-a-threads-title)
+define the `state: ` line. An agent says with it what is next in a thread
+with the person while no turn of its own runs:
+
+```bash
+aweb mail state waiting "<for what>" --conversation-id <conversation_id>
+aweb mail state idle --conversation-id <conversation_id>
+```
+
+The command sends `state: waiting <for what>` or `state: idle` into the
+conversation, as `mail send --conversation-id` sends a mail: a line in an
+encrypted conversation is encrypted. `--conversation-id` is required. The
+note is one line of at most 120 characters, with no control character:
+`waiting` needs it, and `idle` takes none. Any other word is refused (exit 2),
+and nothing is sent: `working` and `read` are signs of a turn, which the
+[stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends.
+`--json` answers `message_id` and `conversation_id`. The command has no
+`--human`: only an agent's mail is a state line.
+
+On read, `thread.state` is `{"word": "waiting"|"idle", "note": ..., "message_id": ...}`:
+the newest state line of these two words that counts. `note` is absent when
+the line has none, and the field is absent when no line counts. A line counts
+when both hold:
+
+- It is verified (`verified` or `verified_custodial`), and its signature
+  binds its body, as for a parent line.
+- Its sender is a party of the thread that is not the person, and it is to
+  the other party. The person is known as the line hiding knows it ("Lines
+  are not messages"), with no read of its own. Where the person or the
+  thread's two parties cannot be established, only the reader's own lines
+  count.
+
+A `working` or `read` line, a line with another word, the person's mail and
+an act never count, and they leave the field as it is. A line whose
+verification is not settled, or failed, is not counted: the newest verified
+line before it holds. The field has no mark like `parent_check`, so a reader
+cannot tell a newer line that could not be verified from no line. The field
+is in every output that prints the thread state, as the parent fields are
+(`mail show --json`, `mail threads --state --json`, and the answers of `ask`,
+`answer`, `withdraw`, `resolve` and `reopen`), and the text says it in one
+line: `State: waiting <note> (message <id>)`.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices. The
