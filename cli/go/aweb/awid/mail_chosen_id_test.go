@@ -162,6 +162,21 @@ func TestSettleChosenMailByTheRead(t *testing.T) {
 			t.Fatalf("%+v, %v", resp, err)
 		}
 	})
+	t.Run("a person's mail names its sender by the stable ID", func(t *testing.T) {
+		person := func(e *MessageEnvelope) { e.FromStableID = "did:aw:person" }
+		ours = signedChosenTestMail(t, key, person)
+		defer func() { ours = signedChosenTestMail(t, key, nil) }()
+		row := ours.row
+		row.FromDID = "did:aw:person"
+		if resp, err := settle(t, row, http.StatusOK, false); err != nil || resp.Result != SendResultSentBefore {
+			t.Fatalf("%+v, %v", resp, err)
+		}
+		row.FromDID = "did:aw:someone-else"
+		var unknown *SendOutcomeUnknownError
+		if _, err := settle(t, row, http.StatusOK, false); !errors.As(err, &unknown) {
+			t.Fatalf("a row of another sender than it signed: %v, want the outcome unknown", err)
+		}
+	})
 	t.Run("another body", func(t *testing.T) {
 		_, err := settle(t, signedChosenTestMail(t, key, func(e *MessageEnvelope) { e.Body = "Something else" }).row, http.StatusOK, false)
 		conflict(t, err, "body")

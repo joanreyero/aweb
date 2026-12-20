@@ -138,7 +138,10 @@ func storedChosenMail(row InboxMessage) (chosenMail, bool) {
 		return mail, true
 	}
 	mail, ok := plainChosenMail(row.SignedPayload, false)
-	if !ok || mail.messageID != row.MessageID || mail.fromDID == "" || mail.fromDID != row.FromDID ||
+	// The row names its sender by the signed key, or, for a person, by the
+	// signed stable ID.
+	if !ok || mail.messageID != row.MessageID || mail.fromDID == "" ||
+		(row.FromDID != mail.fromDID && (mail.fromStableID == "" || row.FromDID != mail.fromStableID)) ||
 		(row.ConversationID != "" && mail.conversationID != row.ConversationID) {
 		return chosenMail{}, false
 	}
