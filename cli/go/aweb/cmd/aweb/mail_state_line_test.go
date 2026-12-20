@@ -293,3 +293,103 @@ func TestMailStateOnTheService(t *testing.T) {
 		t.Fatalf("a refused state line sent mail: %d mails, had %d", after, before)
 	}
 }
+
+// stateCheckField is the JSON of the thread state's state_check, or "".
+func stateCheckField(t *testing.T, state threadState) string {
+	t.Helper()
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return string(fields["state_check"])
+}
+
+// stale is a state line whose sender's evidence could not be got now.
+func stale(row awid.InboxMessage) awid.InboxMessage {
+	row.VerificationStatus = awid.VerificationStale
+	return row
+}
+
+// A newer waiting or idle line of a party that is not the person, whose
+// evidence could not be got now, is state_check: the older verified state
+// stays, and a later verified line removes the check. A proven failure is
+// no check: such a line never counts.
+func TestThreadStateLineUnavailable(t *testing.T) {
+	person, agent, other, binding := stateWorld()
+	first := plainMailOf("m0", person, agent, "Can you fix the count?")
+	waiting := plainMailOf("m1", agent, person, "state: waiting for the review")
+	idle := stale(plainMailOf("m2", agent, person, "state: idle"))
+	const wantWaiting = `{"word":"waiting","note":"for the review","message_id":"m1"}`
+	const wantCheck = `{"message_id":"m2","status":"unavailable"}`
+
+	state := foldState([]awid.InboxMessage{first, waiting, idle}, binding, person.stableID, agent)
+	if got, check := stateField(t, state), stateCheckField(t, state); got != wantWaiting || check != wantCheck {
+		t.Fatalf("a newer line that cannot be verified now: state %s, state_check %s; want %s and %s", got, check, wantWaiting, wantCheck)
+	}
+	if shown := formatThreadState(state); !strings.Contains(shown, "State line m2 could not be verified now (unavailable)") {
+		t.Fatalf("the text does not name the line:\n%s", shown)
+	}
+	// The person reads the same.
+	if check := stateCheckField(t, foldState([]awid.InboxMessage{first, waiting, idle}, binding, person.stableID, person)); check != wantCheck {
+		t.Fatalf("the person's state_check: %s", check)
+	}
+	// A later verified line removes it.
+	later := plainMailOf("m3", agent, person, "state: waiting for the build")
+	state = foldState([]awid.InboxMessage{first, waiting, idle, later}, binding, person.stableID, agent)
+	if got, check := stateField(t, state), stateCheckField(t, state); got != `{"word":"waiting","note":"for the build","message_id":"m3"}` || check != "" {
+		t.Fatalf("after a later verified line: state %s, state_check %s", got, check)
+	}
+	// With no verified line, the check alone.
+	state = foldState([]awid.InboxMessage{first, idle}, binding, person.stableID, agent)
+	if got, check := stateField(t, state), stateCheckField(t, state); got != "" || check != wantCheck {
+		t.Fatalf("a line that cannot be verified, alone: state %s, state_check %s", got, check)
+	}
+	// None is a check: a proven failure, a line of no party or of the person,
+	// a body that is not the signed one, a word that is no state.
+	forged := stale(plainMailOf("m2", agent, person, "state: waiting for nothing"))
+	forged.Body = "state: idle"
+	for name, row := range map[string]awid.InboxMessage{
+		"failed": func() awid.InboxMessage {
+			r := plainMailOf("m2", agent, person, "state: idle")
+			r.VerificationStatus = awid.Failed
+			return r
+		}(),
+		"identity mismatch": func() awid.InboxMessage {
+			r := plainMailOf("m2", agent, person, "state: idle")
+			r.VerificationStatus = awid.IdentityMismatch
+			return r
+		}(),
+		"unverified": func() awid.InboxMessage {
+			r := plainMailOf("m2", agent, person, "state: idle")
+			r.VerificationStatus = awid.Unverified
+			return r
+		}(),
+		"verified legacy": func() awid.InboxMessage {
+			r := plainMailOf("m2", agent, person, "state: idle")
+			r.VerificationStatus = awid.VerifiedLegacy
+			return r
+		}(),
+		"the person's":     stale(plainMailOf("m2", person, agent, "state: idle")),
+		"a third identity": stale(plainMailOf("m2", other, person, "state: idle")),
+		"to a third":       stale(plainMailOf("m2", agent, other, "state: idle")),
+		"not the signed":   forged,
+		"working":          stale(plainMailOf("m2", agent, person, "state: working")),
+		"read":             stale(plainMailOf("m2", agent, person, "state: read")),
+	} {
+		state := foldState([]awid.InboxMessage{first, waiting, row}, binding, person.stableID, agent)
+		if got, check := stateField(t, state), stateCheckField(t, state); got != wantWaiting || check != "" {
+			t.Errorf("%s: state %s, state_check %s; want %s and none", name, got, check, wantWaiting)
+		}
+	}
+	// With no person known, only the reader's own line is a check.
+	if check := stateCheckField(t, foldState([]awid.InboxMessage{first, idle}, binding, "", agent)); check != wantCheck {
+		t.Fatalf("the agent's own line, no person known: state_check %s", check)
+	}
+	if check := stateCheckField(t, foldState([]awid.InboxMessage{first, idle}, binding, "", person)); check != "" {
+		t.Fatalf("another's line, no person known: state_check %s", check)
+	}
+}

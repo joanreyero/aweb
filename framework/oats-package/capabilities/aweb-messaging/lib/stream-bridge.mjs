@@ -380,18 +380,24 @@ export function threadOfTurn(awakening, humanId) {
 /** What the gate reads in the answer of `aweb mail show --conversation-id <id> --json`, or null
  *  when it cannot tell the thread's state (an answer that is not one, or `thread.unknown`): never
  *  a guess. `passes`: the thread says what is next (resolved, a question open, or waiting).
- *  `waiting`: the line to say again, in a thread that is not resolved. */
+ *  `waiting`: the line to say again, in a thread that is not resolved. `pending`: the message ID
+ *  of a newer state line that could not be verified now (`thread.state_check`): the state may be
+ *  out of date, so the gate passes and says nothing (the next turn's gate decides). */
 export function gateOf(answer) {
   let value;
   try { value = JSON.parse(answer); } catch { return null; }
   const thread = value?.thread;
   if (!thread || typeof thread !== "object" || Array.isArray(thread) || typeof thread.resolved !== "boolean" || !Array.isArray(thread.questions)) return null;
   if (thread.unknown) return null;
+  const check = thread.state_check;
+  if (check && typeof check === "object" && !Array.isArray(check)) {
+    return { passes: true, waiting: null, pending: typeof check.message_id === "string" && check.message_id ? check.message_id : "?" };
+  }
   const open = thread.questions.some((question) => question?.state === "open");
   const state = thread.state && typeof thread.state === "object" && !Array.isArray(thread.state) ? thread.state : null;
   const note = typeof state?.note === "string" ? state.note.split(/[\r\n]/)[0].trim() : "";
   const waiting = state?.word === "waiting" ? `state: waiting${note ? ` ${note}` : ""}` : null;
-  return { passes: thread.resolved || open || Boolean(waiting), waiting: thread.resolved ? null : waiting };
+  return { passes: thread.resolved || open || Boolean(waiting), waiting: thread.resolved ? null : waiting, pending: null };
 }
 
 /**
@@ -676,14 +682,17 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The gate, after the turn's reply: one read of the thread's state. It passes when the thread
     // is resolved, a question is open in it, or it waits (that line is said again: the working
     // lines came after it). Else the agent gets one extra turn, and after that one the bridge says
-    // `idle`. A read that fails or cannot tell makes no gate. A newer turn on the thread has its
-    // own gate, so this one ends. A bridge that stops asks Claude nothing more.
+    // `idle`. A read that fails or cannot tell makes no gate. A newer state line that could not be
+    // verified now (`state_check`) passes, and nothing is sent: `idle` over it would be a guess.
+    // A newer turn on the thread has its own gate, so this one ends. A bridge that stops asks
+    // Claude nothing more.
     const gate = (turn) => {
       const thread = turn.thread, generation = threadTurns.get(thread);
       return runClient(["mail", "show", "--conversation-id", thread, "--newest", "1", "--json"], "reading the thread's state", { capture: true }).then((result) => {
         if (!result.ok || threadTurns.get(thread) !== generation) return;
         const state = gateOf(result.stdout);
         if (!state) return say(`the thread's state of ${thread} cannot be told now: no gate for this turn`);
+        if (state.pending) return say(`the state line ${oneLine(state.pending, 80)} of ${thread} could not be verified now: the gate passes, and the next turn's gate decides`);
         if (state.waiting) return sendState(thread, state.waiting, "sending the waiting line again");
         if (state.passes) return;
         if (turn.gateRound) return sendState(thread, IDLE_LINE, "sending the idle line");

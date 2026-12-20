@@ -437,7 +437,10 @@ What the bridge does with each thing that arrives:
     the person's messages, and it is dropped when a turn on the same thread
     starts first: that turn has its own gate.
   - A read that fails, or whose `thread.unknown` says that the state cannot
-    be told now, makes no gate, with one line on the terminal. A turn that
+    be told now, makes no gate, with one line on the terminal. A
+    `thread.state_check` (a newer state line that could not be verified now)
+    passes, with one line on the terminal, and the bridge sends nothing: an
+    `idle` over it would be a guess. The next turn's gate decides. A turn that
     ended in an error is gated too. A bridge that stops runs a gate that
     started to its end, and asks Claude nothing more.
   - The agent is told the rule in one line of the bridge's rules.
@@ -502,9 +505,8 @@ Its limits:
 - The gate's read reads the whole thread, and the client checks each mail's
   sender: on our fork that is one read of the team's member list for each
   gated turn. The state counts only a verified line
-  ([The state of a thread](../../docs/mail-and-chat.md)): a `waiting` line
-  whose sender cannot be checked now is not counted, and the agent is then
-  asked although it said what it waits for.
+  ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
+  sender cannot be checked now is `state_check`, and that turn has no gate.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.

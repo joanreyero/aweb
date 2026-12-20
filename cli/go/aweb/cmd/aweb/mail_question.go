@@ -33,6 +33,8 @@ type threadState struct {
 	// State is the thread's newest verified state line of the words waiting
 	// and idle, from its agent (foldThreadStateLine), or nil.
 	State *threadStateLine `json:"state,omitempty"`
+	// StateCheck names a newer state line whose evidence could not be got.
+	StateCheck *threadStateCheck `json:"state_check,omitempty"`
 	// threadParentCheck says which verified line gave the parent, and names
 	// a newer parent line whose evidence could not be got (mail_parent.go).
 	threadParentCheck
@@ -892,6 +894,9 @@ func formatThreadState(state threadState) string {
 	}
 	if line := state.State; line != nil {
 		fmt.Fprintf(&sb, "State: %s (message %s)\n", termtext.Line(strings.TrimSpace(line.Word+" "+line.Note)), termtext.Line(line.MessageID))
+	}
+	if check := state.StateCheck; check != nil {
+		sb.WriteString(check.text())
 	}
 	if state.Resolved {
 		sb.WriteString("This thread is resolved.\n")

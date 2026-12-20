@@ -33,6 +33,20 @@ type threadStateLine struct {
 	MessageID string `json:"message_id"`
 }
 
+// threadStateCheck says that the thread's newest state line of the words
+// waiting and idle could not be verified now: its sender's evidence could not
+// be got (verification_stale), so the state above it may be out of date. It
+// has the shape of parent_check.
+type threadStateCheck struct {
+	MessageID string `json:"message_id"`
+	Status    string `json:"status"`
+}
+
+// text is the line that the text of a thread's state gives it.
+func (check *threadStateCheck) text() string {
+	return fmt.Sprintf("State line %s could not be verified now (%s), so the state may be out of date.\n", termtext.Line(check.MessageID), termtext.Line(check.Status))
+}
+
 // stateLineOf is the word and the note of body when body is a state line by
 // the wire: after the key, one of the four words, and the rest of the first
 // line, with the white space at both ends taken off, cut at stateNoteMax.
@@ -65,8 +79,14 @@ func stateLineOf(body string) (word, note string, ok bool) {
 // (signedParentParties) and its sender is a party of the thread that is not
 // the person: the person is known as the line hiding knows it
 // (resolveThreadPersonID), with no read of its own. Where the person or the
-// thread's pair cannot be established, only reader's own lines count. A line
-// that cannot be verified is not counted, so an older verified line holds.
+// thread's pair cannot be established, only reader's own lines count.
+//
+// A line that cannot be verified is not counted, so an older verified line
+// holds. When the newest such line is verification_stale (its sender's
+// evidence could not be got now) and would count by what it claims, it is
+// state.StateCheck, status unavailable: the state may be out of date. A later
+// verified line removes it. A proven failure (failed, identity_mismatch), an
+// unsigned or legacy mail is never a check.
 func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, personID string, reader threadIdentity, state *threadState) {
 	person := resolveThreadPersonID(rows, personID)
 	pair := state.partyPair()
@@ -78,6 +98,17 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !ok || (word != "waiting" && word != "idle") {
 			continue
 		}
+		if row.VerificationStatus == awid.VerificationStale {
+			// The parties that the mail claims: its structure, checked as for
+			// a verified line, with no trust in its signature.
+			claimed := row
+			claimed.VerificationStatus = awid.Verified
+			sender, recipient := signedParentParties(claimed)
+			if sender != "" && !isPersonSender(row, person) && stateLineFromParty(row, sender, recipient, person, pair, reader) {
+				state.StateCheck = &threadStateCheck{MessageID: row.MessageID, Status: parentCheckUnavailable}
+			}
+			continue
+		}
 		sender, recipient := signedParentParties(row)
 		if sender == "" || isPersonSender(row, person) {
 			continue
@@ -85,7 +116,7 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !stateLineFromParty(row, sender, recipient, person, pair, reader) {
 			continue
 		}
-		state.State = &threadStateLine{Word: word, Note: note, MessageID: row.MessageID}
+		state.State, state.StateCheck = &threadStateLine{Word: word, Note: note, MessageID: row.MessageID}, nil
 	}
 }
 

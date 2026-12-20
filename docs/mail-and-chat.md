@@ -670,12 +670,22 @@ when both hold:
 A `working` or `read` line, a line with another word, the person's mail and
 an act never count, and they leave the field as it is. A line whose
 verification is not settled, or failed, is not counted: the newest verified
-line before it holds. The field has no mark like `parent_check`, so a reader
-cannot tell a newer line that could not be verified from no line. The field
-is in every output that prints the thread state, as the parent fields are
-(`mail show --json`, `mail threads --state --json`, and the answers of `ask`,
-`answer`, `withdraw`, `resolve` and `reopen`), and the text says it in one
-line: `State: waiting <note> (message <id>)`.
+line before it holds.
+
+`thread.state_check` is `{"message_id": ..., "status": "unavailable"}`, in the
+shape of `parent_check`: the newest line of these two words that would count
+by what it claims is `verification_stale`, because its sender's evidence could
+not be got now (DNS, the registry's route, its refusal or its rate limit). The
+state above it may be out of date; the older verified `state` stays. A later
+verified line removes it, and it is absent when nothing is pending. A proven
+failure (`failed`, `identity_mismatch`), an unsigned mail and a legacy one are
+never a check: such a line does not count, and nothing marks it.
+
+Both fields are in every output that prints the thread state, as the parent
+fields are (`mail show --json`, `mail threads --state --json`, and the answers
+of `ask`, `answer`, `withdraw`, `resolve` and `reopen`). The text says each in
+one line: `State: waiting <note> (message <id>)`, and `State line <id> could
+not be verified now (unavailable), so the state may be out of date.`
 
 ### Questions in a thread
 

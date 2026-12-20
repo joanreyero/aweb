@@ -1100,15 +1100,15 @@ test("an act of the person is `Resolved.`, `Reopened.` or one `title: ` line; a 
 
 test("the gate reads the thread's state: resolved, an open question or waiting passes; a waiting line in an open thread is said again; an answer it cannot read is no gate", () => {
   const of = (answer) => gateOf(JSON.stringify(answer));
-  assert.deepEqual(of(OPEN), { passes: false, waiting: null });
-  assert.deepEqual(of(IDLE), { passes: false, waiting: null });
-  assert.deepEqual(of(RESOLVED), { passes: true, waiting: null });
-  assert.deepEqual(of(ASKED), { passes: true, waiting: null });
-  assert.deepEqual(of(threadAnswer({ questions: [{ ...ASKED.thread.questions[0], state: "answered", choice: 1 }] })), { passes: false, waiting: null }, "a closed question");
-  assert.deepEqual(of(WAITING), { passes: true, waiting: "state: waiting for the review" });
-  assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: true, waiting: "state: waiting" }, "a waiting line with no note");
-  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, waiting: null }, "a resolved thread's waiting line is from before: it is not said again");
-  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, waiting: "state: waiting for the review" });
+  assert.deepEqual(of(OPEN), { passes: false, waiting: null, pending: null });
+  assert.deepEqual(of(IDLE), { passes: false, waiting: null, pending: null });
+  assert.deepEqual(of(RESOLVED), { passes: true, waiting: null, pending: null });
+  assert.deepEqual(of(ASKED), { passes: true, waiting: null, pending: null });
+  assert.deepEqual(of(threadAnswer({ questions: [{ ...ASKED.thread.questions[0], state: "answered", choice: 1 }] })), { passes: false, waiting: null, pending: null }, "a closed question");
+  assert.deepEqual(of(WAITING), { passes: true, waiting: "state: waiting for the review", pending: null });
+  assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: true, waiting: "state: waiting", pending: null }, "a waiting line with no note");
+  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, waiting: null, pending: null }, "a resolved thread's waiting line is from before: it is not said again");
+  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, waiting: "state: waiting for the review", pending: null });
   for (const answer of ["not json", "null", "{}", JSON.stringify({ thread: [] }), JSON.stringify({ thread: { questions: [] } }), JSON.stringify({ thread: { resolved: false } }), JSON.stringify(threadAnswer({ unknown: "message m cannot be checked (unverified)" }))]) {
     assert.equal(gateOf(answer), null, answer);
   }
@@ -1121,4 +1121,26 @@ test("a bridge that stops in a turn on the person's mail sends no working line a
   assert.ok(before >= 2, `${before} working lines in 450 ms, one each 100 ms\n${r.shown}`);
   await new Promise((done) => setTimeout(done, 400));
   assert.equal(sent(), before, "a working line after the bridge's end");
+});
+
+// The expert's change (6f9a75a1): a bridge that writes `idle` over a real waiting line is a guess.
+// When the thread's newest state line could not be verified now, the thread state says
+// `state_check`, and the gate passes: the next turn's gate decides.
+const UNSURE = threadAnswer({ state: WAITING.thread.state, state_check: { message_id: "55555555-0000-4000-8000-000000000006", status: "unavailable" } });
+
+test("the gate reads a state line that could not be verified now as a pass, and says nothing again", () => {
+  assert.deepEqual(gateOf(JSON.stringify(UNSURE)), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
+  assert.deepEqual(gateOf(JSON.stringify(threadAnswer({ state_check: UNSURE.thread.state_check }))), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
+});
+
+test("a state line that could not be verified now: the gate passes with one line on the terminal, and sends no extra turn, no waiting line, no idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Not asked.")]], shows: [UNSURE], stopAfterMs: 1500 });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`], r.shown);
+  assert.match(r.shown, /could not be verified now/);
+
+  // After the extra turn too: no idle.
+  const after = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Said it.")]], shows: [OPEN, UNSURE], stopAfterMs: 8000 });
+  assert.equal(after.given.length, 2, after.shown);
+  assert.deepEqual(runs(after), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`], after.shown);
 });
