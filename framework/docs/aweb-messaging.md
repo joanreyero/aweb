@@ -412,9 +412,13 @@ What the bridge does with each thing that arrives:
   (`reyero.app-threads`, "A thread's state"). The thread is the mail's
   conversation, when the mail is plain and is no act of the person: its text
   is not exactly `Resolved.` or `Reopened.`, and not one line that starts with
-  `title: `. Any other turn has no thread: an act of the person, an encrypted
-  mail, an agent's mail, a chat, a notice, a typed line. The person is the
-  seat's own person, as below.
+  `title: `. A system message of an app is no thread either: a mail of the
+  person whose first line is one bracketed lowercase word, alone or before a
+  space (`^\[[a-z][a-z0-9-]{0,31}\]`, as the aweb app's check mail `[check]`
+  and Hermione's desk `[desk] …`); its turn, reply and read line are as for
+  any mail of the person. Any other turn has no thread: an act of the person,
+  an encrypted mail, an agent's mail, a chat, a notice, a typed line. The
+  person is the seat's own person, as below.
   - **`state: working`.** When Claude takes the mail, the bridge sends
     `state: working` into the thread's conversation
     (`aweb mail send --conversation-id`, never a reply), and again every 2

@@ -369,11 +369,23 @@ export function isPersonAct(content) {
   return body === "Resolved." || body === "Reopened." || (body.startsWith("title: ") && !body.includes("\n"));
 }
 
+/** Whether a mail's text is a system message of an app, which the app writes from the person's
+ *  address and which is no word of the person (`reyero.app-threads`, "Who the person is"): its
+ *  first line, after the white space at the body's start and with the white space at its ends
+ *  taken off, starts with one bracketed lowercase word, then ends or goes on after a space. The
+ *  aweb app's check mail is `[check]`; Hermione's desk is `[desk] …`. No app's name is listed
+ *  here: the form is the rule. */
+export function isAppSystemMessage(content) {
+  const first = String(content ?? "").replaceAll("\r\n", "\n").trimStart().split("\n", 1)[0].trim();
+  return /^\[[a-z][a-z0-9-]{0,31}\](?: |$)/.test(first);
+}
+
 /** The thread whose state a turn keeps, or null: the conversation of a mail of the seat's own
- *  person that is no act of the person, when it is a plain one (an encrypted conversation has
- *  none). Any other turn has none: a chat, an agent's mail, a notice, a turn of Claude's own. */
+ *  person that is no act of the person and no system message of an app, when it is a plain one
+ *  (an encrypted conversation has none). Any other turn has none: a chat, an agent's mail, a
+ *  notice, a turn of Claude's own. */
 export function threadOfTurn(awakening, humanId) {
-  if (!awakening || awakening.kind !== "mail" || !fromPerson(awakening, humanId) || isPersonAct(awakening.content)) return null;
+  if (!awakening || awakening.kind !== "mail" || !fromPerson(awakening, humanId) || isPersonAct(awakening.content) || isAppSystemMessage(awakening.content)) return null;
   return replyTarget(awakening)?.conversationId ?? null;
 }
 

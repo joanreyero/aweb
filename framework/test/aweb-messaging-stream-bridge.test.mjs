@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isStreamBridge, markReadArgs, modelThinkingOptions,
+  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
   nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
@@ -1086,6 +1086,32 @@ test("the extra turn is dropped when a turn on the same thread starts before it"
 
 test("the agent is told the gate in one short rule", () => {
   assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
+});
+
+// A system message of an app comes from the person's address, and its first line is one
+// bracketed lowercase word: the aweb app's check mail (`[check]`) and Hermione's desk
+// (`[desk] …`). It has no thread: no working line and no gate. Its turn, reply and read line are
+// as for any mail of the person.
+test("a system message of an app (`[check]`) has no thread: its `[no reply]` gets the read line, and no working line and no gate", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "[check]\nThe app checks that its coordinator answers.")], turns: [[START, text(0, "[no reply]")]], shows: [OPEN] });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
+});
+
+test("a system message of an app (`[desk] …`) has no thread: its reply goes as today, with no working line and no gate", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "  [desk] Your last reply was cut at 4 words: send it again.")], turns: [[START, text(0, "The whole reply, again.")]], shows: [OPEN] });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "The whole reply, again.\n"]]);
+});
+
+test("a system message of an app is a first line of one bracketed lowercase word, alone or before a space", () => {
+  for (const body of ["[check]", "[desk] Your last reply was cut.", " [check]\nmore", "[desk]\r\nmore", "[a]", "[qa-round-2] done", `[a${"b".repeat(31)}]`]) assert.equal(isAppSystemMessage(body), true, body);
+  for (const body of ["[Check]", "[check]:", "[check]x", "[desk]\tX", "[2fa] code", "[-x]", "[]", "[ check]", `[a${"b".repeat(32)}]`, "Hi [check]", "Can you fix it?", "[check me]", "title: [check]", "Not [desk]\n[desk]"]) assert.equal(isAppSystemMessage(body), false, body);
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "[check]"), PERSON), null, "the aweb app's check mail");
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "[desk] Send it again."), PERSON), null, "Hermione's desk");
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "Please [check] the count."), PERSON), THREAD, "a bracket later in the line");
 });
 
 test("an act of the person is `Resolved.`, `Reopened.` or one `title: ` line; a turn's thread is a plain mail of the person that is no act", () => {
