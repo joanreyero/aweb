@@ -223,7 +223,8 @@ const PERSON = "did:aw:SeatsOwnPerson";
 // The aweb client: the channel prints the scripted awakenings and stays, and the later ones after
 // their time; the drafts are recorded a line each; every other run is recorded with its body, and
 // fails where the script says so. `mail show` answers the next of the scripted thread answers
-// (shows.json; "fail" is a failed read), and after them a resolved thread.
+// (shows.json; "fail" is a failed read), and after them a resolved thread; with the file
+// slow-show it takes 500 ms.
 const CLIENT = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
@@ -254,6 +255,8 @@ if (args[0] === "channel") {
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "show") {
+    // With the file slow-show, the read takes 500 ms.
+    if (existsSync(dir + "/slow-show")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
     const scripted = existsSync(dir + "/shows.json") ? JSON.parse(readFileSync(dir + "/shows.json", "utf8")) : [];
     const used = existsSync(dir + "/shows-used") ? Number(readFileSync(dir + "/shows-used", "utf8")) : 0;
     writeFileSync(dir + "/shows-used", String(used + 1));
@@ -822,10 +825,10 @@ test("a mail of the person that the turn answers gets the reply and no quiet lin
   assert.deepEqual(replies(r), [[MAIL, "4.\n"]], r.shown);
 });
 
-test("a turn on a mail of the person that ends in an error sends no quiet line: no word came", async (t) => {
+test("a turn on a mail of the person that ends in an error sends no quiet line and has no gate: no word came", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, { fails: true }]] });
-  // No reply and no quiet line; the thread's working line and the gate's read still come.
-  assert.deepEqual(acts(r), [`ack ${MAIL}`, "send --conversation-id", "show --conversation-id"], r.shown);
+  // No reply, no quiet line and no gate's read; the thread's working line came while it ran.
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, "send --conversation-id"], r.shown);
   assert.match(r.shown, /the turn ended in an error/);
 });
 
@@ -1131,6 +1134,8 @@ const UNSURE = threadAnswer({ state: WAITING.thread.state, state_check: { messag
 test("the gate reads a state line that could not be verified now as a pass, and says nothing again", () => {
   assert.deepEqual(gateOf(JSON.stringify(UNSURE)), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
   assert.deepEqual(gateOf(JSON.stringify(threadAnswer({ state_check: UNSURE.thread.state_check }))), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
+  // A check with no message ID is an answer that is not one: no gate.
+  assert.equal(gateOf(JSON.stringify(threadAnswer({ state_check: { status: "unavailable" } }))), null);
 });
 
 test("a state line that could not be verified now: the gate passes with one line on the terminal, and sends no extra turn, no waiting line, no idle", async (t) => {
@@ -1143,4 +1148,47 @@ test("a state line that could not be verified now: the gate passes with one line
   const after = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Said it.")]], shows: [OPEN, UNSURE], stopAfterMs: 8000 });
   assert.equal(after.given.length, 2, after.shown);
   assert.deepEqual(runs(after), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`], after.shown);
+});
+
+// moody-aweb-pr-38's review of 813fd193, finding 2: an error turn has no answer, so `idle` after
+// it would say "nothing follows" over a mail that has none.
+test("a turn on the person's mail that ends in an error, in an open thread: no gate, no extra turn, no idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, { fails: true }], [START, text(0, "Noted.")]], shows: [OPEN, OPEN], stopAfterMs: 1500 });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING], r.shown);
+  assert.match(r.shown, /ended in an error: no gate/);
+});
+
+// Finding 1: two quick mails of the person in one thread. The first turn's gate belongs to the
+// turn on the thread that follows it: one extra turn at most, and never an idle while a turn on
+// the thread runs or waits.
+test("two quick mails of the person in one thread: the first gate gives way to the second turn, one extra turn at most, and the idle comes last", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")],
+    turns: [[START, { wait: 300 }, text(0, "Fixed.")], [START, { wait: 1500 }, text(0, "Done too.")], [START, text(0, "Noted.")], [START, text(0, "Noted again.")]],
+    shows: [OPEN, OPEN, OPEN, OPEN], stopAfterMs: 9000,
+  });
+  assert.equal(r.given.filter((given) => given === GATE_NOTICE).length, 1, r.shown);
+  assert.equal(r.given.length, 3, r.shown);
+  const all = runs(r);
+  assert.equal(all.filter((run) => run === `send ${THREAD} state: idle`).length, 1, all.join("\n"));
+  assert.equal(all.at(-1), `send ${THREAD} state: idle`, `the idle comes after every turn on the thread:\n${all.join("\n")}`);
+  assert.ok(all.indexOf(`show ${THREAD}`) > all.indexOf(`reply ${SECOND}`), `the first gate does not read while the second turn runs:\n${all.join("\n")}`);
+});
+
+// The same, where the second mail waits behind an agent's turn when the first gate's read ends (it
+// is slow): the gate gives way to it, and queues no extra turn that a later start would drop.
+test("a gate that reads while a mail of the person in the same thread waits queues no extra turn", async (t) => {
+  const r = await bridge(t, {
+    files: ["slow-show"],
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: nth(1), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
+    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterAfterMs: 100,
+    turns: [[START, text(0, "Fixed.")], [START, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
+    shows: [OPEN, RESOLVED],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(order(r.given), [FIRST, nth(1), SECOND], r.shown);
+  assert.ok(!r.given.includes(GATE_NOTICE), r.shown);
+  assert.match(r.shown, /gives way/);
+  assert.doesNotMatch(r.shown, /extra turn is dropped/);
 });

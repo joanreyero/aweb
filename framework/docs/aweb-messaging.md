@@ -436,13 +436,19 @@ What the bridge does with each thing that arrives:
     time and never writes to the person in words. The extra turn waits behind
     the person's messages, and it is dropped when a turn on the same thread
     starts first: that turn has its own gate.
+  - **A gate gives way** to a turn on the same thread that started after its
+    own turn ended, or that runs or waits, before its read and after it: it
+    sends nothing and queues no extra turn, with one line on the terminal.
+    The later turn's gate decides. So two quick mails of the person in one
+    thread get one gate.
   - A read that fails, or whose `thread.unknown` says that the state cannot
     be told now, makes no gate, with one line on the terminal. A
     `thread.state_check` (a newer state line that could not be verified now)
     passes, with one line on the terminal, and the bridge sends nothing: an
     `idle` over it would be a guess. The next turn's gate decides. A turn that
-    ended in an error is gated too. A bridge that stops runs a gate that
-    started to its end, and asks Claude nothing more.
+    ended in an error has no gate, with one line on the terminal: it has no
+    answer, and `idle` would say that nothing follows. A bridge that stops
+    runs a gate that started to its end, and asks Claude nothing more.
   - The agent is told the rule in one line of the bridge's rules.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is

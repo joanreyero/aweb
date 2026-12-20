@@ -391,7 +391,8 @@ export function gateOf(answer) {
   if (thread.unknown) return null;
   const check = thread.state_check;
   if (check && typeof check === "object" && !Array.isArray(check)) {
-    return { passes: true, waiting: null, pending: typeof check.message_id === "string" && check.message_id ? check.message_id : "?" };
+    // A check with no message ID is an answer that is not one.
+    return typeof check.message_id === "string" && check.message_id ? { passes: true, waiting: null, pending: check.message_id } : null;
   }
   const open = thread.questions.some((question) => question?.state === "open");
   const state = thread.state && typeof thread.state === "object" && !Array.isArray(thread.state) ? thread.state : null;
@@ -595,7 +596,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         threadTurns.set(thread, (threadTurns.get(thread) ?? 0) + 1);
         // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
         for (let i = turns.length - 1; i >= 0; i--) {
-          if (turns[i].gateRound && turns[i].thread === thread) { say(`the thread ${thread} has a new turn: its extra turn is dropped`); turns.splice(i, 1); }
+          if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} has a new turn: its extra turn is dropped`); turns.splice(i, 1); }
         }
       }
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
@@ -684,21 +685,29 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // lines came after it). Else the agent gets one extra turn, and after that one the bridge says
     // `idle`. A read that fails or cannot tell makes no gate. A newer state line that could not be
     // verified now (`state_check`) passes, and nothing is sent: `idle` over it would be a guess.
-    // A newer turn on the thread has its own gate, so this one ends. A bridge that stops asks
-    // Claude nothing more.
-    const gate = (turn) => {
-      const thread = turn.thread, generation = threadTurns.get(thread);
+    // A turn on the thread that started after this one (`generation`, taken when this turn
+    // ended), or that runs or waits, has its own gate: this one gives way to it, before its read
+    // and after it. A bridge that stops asks Claude nothing more.
+    const gate = (turn, generation) => {
+      const thread = turn.thread;
+      const givesWay = () => {
+        const onThread = (waiting) => (waiting.thread ?? threadOfTurn(waiting.awakening, humanId)) === thread;
+        if (threadTurns.get(thread) === generation && current?.thread !== thread && !turns.some(onThread)) return false;
+        say(`the thread ${thread} has a turn that runs or waits: this gate gives way to it`);
+        return true;
+      };
+      if (givesWay()) return Promise.resolve();
       return runClient(["mail", "show", "--conversation-id", thread, "--newest", "1", "--json"], "reading the thread's state", { capture: true }).then((result) => {
-        if (!result.ok || threadTurns.get(thread) !== generation) return;
+        if (!result.ok || givesWay()) return;
         const state = gateOf(result.stdout);
         if (!state) return say(`the thread's state of ${thread} cannot be told now: no gate for this turn`);
         if (state.pending) return say(`the state line ${oneLine(state.pending, 80)} of ${thread} could not be verified now: the gate passes, and the next turn's gate decides`);
         if (state.waiting) return sendState(thread, state.waiting, "sending the waiting line again");
         if (state.passes) return;
-        if (turn.gateRound) return sendState(thread, IDLE_LINE, "sending the idle line");
+        if (turn.gateTurn) return sendState(thread, IDLE_LINE, "sending the idle line");
         if (ended || stopping) return;
         say(`the thread ${thread} says nothing about what is next: Claude is asked one time`);
-        enqueue({ label: `the gate of the thread ${thread}: its text reaches nobody`, target: null, read: null, thread, gateRound: 2, input: gateNotice(thread) });
+        enqueue({ label: `the gate of the thread ${thread}: its text reaches nobody`, target: null, read: null, thread, gateTurn: true, input: gateNotice(thread) });
       });
     };
     // What the bridge's end waits for, besides the client's runs: each gate that started.
@@ -832,7 +841,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (!result.is_error && fromPerson(turn.awakening, humanId)) replied = sendReadLine(turn.target.messageId);
         }
       }
-      if (turn.thread) keep(replied.then(() => gate(turn)));
+      // A turn that ended in an error has no answer: `idle` after it would say that nothing
+      // follows, over a mail that has none. The generation is taken before the next turn starts.
+      if (turn.thread && result.is_error) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
+      else if (turn.thread) { const generation = threadTurns.get(turn.thread); keep(replied.then(() => gate(turn, generation))); }
       startNext();
     };
     const sendReply = (turn, answer) => {

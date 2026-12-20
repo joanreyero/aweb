@@ -10,7 +10,8 @@
   agent gets one more turn, one time, that asks it to do one of the three;
   after that turn, when none holds still, the bridge sends `state: idle`.
   When the thread's newest state line could not be verified now
-  (`state_check`), the gate passes and sends nothing.
+  (`state_check`), the gate passes and sends nothing. A turn that ended in an
+  error has no gate, and a gate gives way to a later turn on the same thread.
   Before, an agent sent these lines by hand and forgot them. An encrypted
   thread, a chat and an agent's mail get none
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)). The client
