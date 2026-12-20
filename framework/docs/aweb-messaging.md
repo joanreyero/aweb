@@ -534,17 +534,28 @@ Its limits:
   - The line holds only the sender's address, the message ID and the send
     time, from the record's metadata. Never the subject and never the text:
     both are the sender's words, and a hook's context reads to Claude as an
-    instruction. A sender or an ID of another shape is left out. The message
-    itself comes as its turn, with its trust data.
+    instruction. The sender is shown only in aweb's address form, as the
+    channel shows a sender that it cannot verify: an alias, `<domain>/<alias>`,
+    a `did:aw` or a `did:key`; any other is "a sender whose name cannot be
+    shown". An ID that is not a UUID is left out. The message itself comes as
+    its turn, with its trust data.
   - Each record is told one time: the hook keeps the names that it handled in
     `.aweb-stream/told` (0600), and one run at a time holds
-    `.aweb-stream/told.lock`. Only a tool call of the agent's own turn tells:
-    a subagent's call (Claude's hook input has `agent_id`) tells nothing, as
-    the subagent cannot end the turn, and the record waits for the agent's
-    next own call. Besides that input, the hook reads only the records' names
-    and their JSON (at most 1 MiB each, 200 for each call), only in a folder of
-    mode 0700 of the agent's own, and gives up after 1.5 s. It never fails the
-    tool call: any error ends it with no output.
+    `.aweb-stream/told.lock`; a lock older than 5 s was left by a run that
+    Claude ended, and is taken over. Only a tool call of the agent's own turn
+    tells: a subagent's call (Claude's hook input has `agent_id`) tells
+    nothing, as the subagent cannot end the turn, and the record waits for the
+    agent's next own call. Besides that input (at most 16 MiB), the hook reads
+    only the records' names and their JSON (at most 1 MiB each, 200 for each
+    call), only in a folder of mode 0700 of the agent's own. It never fails
+    the tool call: any error ends it with no output.
+  - Each run has 1 s from its start: Claude's input must be in by then (the
+    hook does not wait for it longer), and no record is read after it. What
+    the run read is told and kept in `told`; the rest waits for the next tool
+    call. A backstop ends the process at 1.5 s, inside the 2 s that Claude
+    gives the hook.
+  - Its cost: each tool call of the agent starts one `node` process, also when
+    nothing waits (about 15 to 60 ms).
   - The bridge gives Claude the hook in its `--settings` (the plugin's own
     hooks are not loaded behind the bridge: it starts Claude with no
     `--plugin-dir`). A launch with a `--settings` of its own gets no hook,

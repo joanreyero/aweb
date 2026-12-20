@@ -11,7 +11,9 @@
   when this turn ends. End the turn when you wait for it." Each message is
   told one time (`.aweb-stream/told`), at most 5 lines and then how many more,
   and only in the agent's own tool calls, never a subagent's.
-  The hook never fails a tool call. The bridge gives Claude the hook in its
+  The hook never fails a tool call, and a run reads for at most 1 s; what it
+  did not read is told at the next call. It starts one `node` process for each
+  tool call. The bridge gives Claude the hook in its
   `--settings`; a launch with a `--settings` of its own gets no hook, and the
   terminal says so. The bridge's rules gain one line: "Mail comes only
   between turns: when you wait for an answer, end your turn"
