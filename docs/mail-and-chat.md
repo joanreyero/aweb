@@ -148,10 +148,7 @@ chooses the ID, and the answer has no `result`.
   `--message-id`, with no `result`. A refusal says nothing about an earlier
   send under the same ID: when the command was a retry, the earlier outcome
   stays unknown.
-- **A retry in the same second.** The signed timestamp of a plaintext mail has
-  whole seconds, so a retry in the same second as the first send is the same
-  signed bytes: the service answers it with the first send's stored result,
-  and the command says `sent`. It is still one message.
+- **A retry in the same second** says `sent`: the signed timestamp has whole seconds, so it is the same signed bytes, which the service answers with the first send's stored result. It is still one message.
 - **Encrypted mail.** Each attempt is a fresh envelope, so a retry after the
   first envelope's `expires_at` is a fresh artifact under the same ID, settled
   the same way.
