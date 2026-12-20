@@ -520,10 +520,37 @@ Its limits:
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
-- Turns run one at a time. A turn ends at Claude's `result`. A mail does not
-  interrupt a turn: it waits until the turns before it ended, and a turn can
-  last a long time (hours, for a developer that waits in its turn for a long
-  test).
+- **A mail does not interrupt a turn.** Turns run one at a time. A turn ends
+  at Claude's `result`. A mail waits until the turns before it ended, and a
+  turn can last a long time (hours, for a developer that waits in its turn for
+  a long test). So the agent is told in its turn that a message waits:
+  - After each tool call, a `PostToolUse` hook of the capability
+    (`bin/mail-waits.mjs`) adds one line to Claude's context for each record
+    in `.aweb-stream/waiting/` that waits (not one that Claude took) and was
+    not told yet: `Mail waits behind this turn: from <sender>, message <id>,
+    sent <time>.` (`A chat message waits …` for a chat message), then `It
+    comes when this turn ends. End the turn when you wait for it.` At most 5
+    lines, and then `And N more.`
+  - The line holds only the sender's address, the message ID and the send
+    time, from the record's metadata. Never the subject and never the text:
+    both are the sender's words, and a hook's context reads to Claude as an
+    instruction. A sender or an ID of another shape is left out. The message
+    itself comes as its turn, with its trust data.
+  - Each record is told one time: the hook keeps the names that it handled in
+    `.aweb-stream/told` (0600), and one run at a time holds
+    `.aweb-stream/told.lock`. Only a tool call of the agent's own turn tells:
+    a subagent's call (Claude's hook input has `agent_id`) tells nothing, as
+    the subagent cannot end the turn, and the record waits for the agent's
+    next own call. Besides that input, the hook reads only the records' names
+    and their JSON (at most 1 MiB each, 200 for each call), only in a folder of
+    mode 0700 of the agent's own, and gives up after 1.5 s. It never fails the
+    tool call: any error ends it with no output.
+  - The bridge gives Claude the hook in its `--settings` (the plugin's own
+    hooks are not loaded behind the bridge: it starts Claude with no
+    `--plugin-dir`). A launch with a `--settings` of its own gets no hook,
+    and the terminal says so at the start.
+  - The bridge's rules also say: `Mail comes only between turns: when you
+    wait for an answer, end your turn.`
 - **In the order they were sent, the person's mail first.** Of the messages
   that wait, the start's own prompt goes first, then the messages of the
   seat's own person, then the others, each in the order they were sent. A
@@ -613,8 +640,9 @@ launch-configs:
 **The model's thinking text.** By default Claude's stream says that the model
 thinks, and gives no text of the thinking. With
 `AWEB_STREAM_MODEL_THINKING: on` in the launch configuration's `env`, the
-bridge starts Claude with `--settings '{"showThinkingSummaries":true}'`, and
-the stream then carries a summary of the thinking, which the bridge shows as
+bridge adds `"showThinkingSummaries": true` to the `--settings` that it gives
+Claude (beside the hook that tells a waiting message), and the stream then
+carries a summary of the thinking, which the bridge shows as
 `model_thinking` drafts. It has a cost: the model's service holds an answer's
 first words until that summary is written, about one second in our
 measurements, and the summary arrives close to the words. It gives the reader
