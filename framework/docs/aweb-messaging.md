@@ -602,8 +602,8 @@ Its limits:
 `AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
 hands its drafts to the event streams that the same user runs on the same
 machine with `aweb events stream --json --local-drafts`, and sends none to the
-service. The reply and the person's thinking lines are mails of the service as before.
-It is a stopgap for one machine and one user, with no server check
+service. The reply and the person's thinking lines are mails of the service as
+before. It is a stopgap for one machine and one user, with no server check
 ([The local path, a stopgap](../../docs/mail-and-chat.md)).
 
 ```yaml

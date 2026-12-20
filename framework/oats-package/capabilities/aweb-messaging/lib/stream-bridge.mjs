@@ -787,7 +787,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // wakes the receiver for a turn: in a turn on any other mail the line stays a draft.
     const mailThinking = (turn, lines) => {
       for (const line of lines.slice(turn.mailed)) {
-        if (!turn.thread) { say(`thinking, not mailed (not the person's mail): ${oneLine(line, 120)}`); continue; }
+        if (!turn.thread) { say(`thinking, not mailed (not a thread of the person): ${oneLine(line, 120)}`); continue; }
         say(`thinking: ${oneLine(line, 120)}`);
         runClient(["mail", "reply", turn.target.messageId, "--body-file", bodyFile(`${randomUUID()}.md`, `${THINKING}${line}\n`)], "sending a thinking line");
       }

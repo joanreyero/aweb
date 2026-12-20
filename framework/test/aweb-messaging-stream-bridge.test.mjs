@@ -619,8 +619,8 @@ test("in a turn on an agent's mail the thinking lines are no mail: the one mail 
   assert.doesNotMatch(JSON.stringify(r.client), /thinking: /);
   // The lines are still drafts, and the terminal says that they were not mailed.
   assert.ok(r.drafts.some((d) => d.kind === "thinking"), JSON.stringify(r.drafts));
-  assert.match(r.shown, /thinking, not mailed \(not the person's mail\): I look at the branch/);
-  assert.match(r.shown, /thinking, not mailed \(not the person's mail\): and at its CI/);
+  assert.match(r.shown, /thinking, not mailed \(not a thread of the person\): I look at the branch/);
+  assert.match(r.shown, /thinking, not mailed \(not a thread of the person\): and at its CI/);
 });
 
 test("in a turn on the person's mail each thinking line is a mail of its own, before the reply, as before", async (t) => {
@@ -640,6 +640,18 @@ test("a turn on an agent's mail with only thinking lines and `[no reply]` sends 
   const person = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok. Keep going.")], turns: [[...TWO_LINES, text(0, "[no reply]")]] });
   assert.equal(person.status, 0, person.shown);
   assert.deepEqual(replies(person), [[MAIL, "thinking: I look at the branch\n"], [MAIL, "thinking: and at its CI\n"], [MAIL, "state: read\n"]], person.shown);
+});
+
+test("a mail of the person with no thread (an act of the person, a system message of an app) mails no thinking line, as it sends no working line", async (t) => {
+  // An act: no answer, the read line as for any mail of the person.
+  const act = await bridge(t, { awakenings: [mail(FROM_PERSON, "Resolved.")], turns: [[...TWO_LINES, text(0, "[no reply]")]] });
+  assert.equal(act.status, 0, act.shown);
+  assert.deepEqual(replies(act), [[MAIL, "state: read\n"]], act.shown);
+  assert.match(act.shown, /thinking, not mailed \(not a thread of the person\): I look at the branch/);
+  // A system message of an app: its reply goes, and no thinking line before it.
+  const desk = await bridge(t, { awakenings: [mail(FROM_PERSON, "[desk] Your last reply was cut at 4 words: send it again.")], turns: [[...TWO_LINES, text(0, "The whole reply, again.")]] });
+  assert.equal(desk.status, 0, desk.shown);
+  assert.deepEqual(replies(desk), [[MAIL, "The whole reply, again.\n"]], desk.shown);
 });
 
 test("an encrypted mail is answered with no drafts and no chosen ID", async (t) => {
