@@ -406,7 +406,8 @@ func firstMailTime(rows []awid.InboxMessage) time.Time {
 
 // checkResolveMatter refuses a resolve of a thread with the person while its
 // matter is open (matterRefusal). It asks nothing in a thread that the person
-// is not in, and nothing of the person's own resolve.
+// is not in, and nothing of the person's own resolve: the app checks the
+// person's resolve, and the client does not.
 func checkResolveMatter(ctx context.Context, c messaging, conversationID string, rows []awid.InboxMessage, state threadState, personID string) error {
 	person := resolveThreadPersonID(rows, personID)
 	self := c.identity()

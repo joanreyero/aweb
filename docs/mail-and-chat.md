@@ -1019,9 +1019,9 @@ person after it makes the line stale: the matter is open again.
 `aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
-line's send fails, no resolve is sent. The person's own resolve (`--human`) is not checked,
-and takes no `--dropped`: a person's mail that starts with `dropped: ` is a message. A thread
-between two agents is not checked.
+line's send fails, no resolve is sent. The app checks the person's resolve, and the client
+does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
+mail that starts with `dropped: ` is a message). A thread between two agents is not checked.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at

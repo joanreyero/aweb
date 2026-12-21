@@ -513,7 +513,7 @@ func TestThreadStateDropped(t *testing.T) {
 // is refused and sends nothing; --dropped sends its line and then resolves; a
 // message of the person makes that line stale, and a moved line lets the
 // resolve pass; a thread with a Task is checked for children only; the
-// person's own resolve is not checked.
+// person's own resolve is not checked by the client (the app checks it).
 func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
