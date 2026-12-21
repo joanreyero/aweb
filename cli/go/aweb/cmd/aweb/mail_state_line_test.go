@@ -468,6 +468,7 @@ func TestMailStateOnTheService(t *testing.T) {
 	before := len(h.agent("show", "--conversation-id", thread).thread(t).Messages)
 	h.agent("state", "working", "--conversation-id", thread).refused(t, "error")
 	h.agent("state", "waiting", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
+	h.agent("state", "waiting", "--on", "task:none", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
 	h.agent("state", "waiting", "--on", "agent:"+h.w.person.Person.StableID, "--conversation-id", thread).refused(t, codeWaitingOnPerson)
 	h.agent("state", "waiting", "--on", "thread:"+thread, "--conversation-id", thread).refused(t, codeWaitingOnItself)
 	if after := len(h.agent("show", "--conversation-id", thread).thread(t).Messages); after != before {
