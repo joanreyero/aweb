@@ -260,14 +260,17 @@ if (args[0] === "channel") {
   // A reply under a chosen message ID, as the service and the client settle it (stored.jsonl: the
   // mails that the service keeps): the same body again is sent before (exit 0), another body under
   // the ID is a conflict (exit 2). With unknown-after-store-once the first try is stored and its
-  // answer is lost (exit 75); with unknown-always no try is stored, and each is unknown; with
-  // conflict-reply another message holds every ID.
+  // answer is lost (exit 75); with unknown-once the first try is not stored, and is unknown; with
+  // hang-after-store-once the first try is stored and the client never answers; with
+  // unknown-always no try is stored, and each is unknown; with conflict-reply another message
+  // holds every ID.
   const id = args.includes("--message-id") ? args[args.indexOf("--message-id") + 1] : "";
   if (args[1] === "reply" && id) {
     const conflict = () => { console.error("aweb: message ID " + id + " is taken by another message (another body); nothing was sent; send this message under a new message ID"); process.exit(2); };
     const unknown = () => { console.error("aweb: the outcome of message " + id + " cannot be told now: aweb: http 503: database_unavailable; send it again under the same message ID"); process.exit(75); };
     if (existsSync(dir + "/conflict-reply")) conflict();
     if (existsSync(dir + "/unknown-always")) unknown();
+    if (existsSync(dir + "/unknown-once")) { require("node:fs").rmSync(dir + "/unknown-once"); unknown(); }
     const body = readFileSync(args[file + 1], "utf8");
     const stored = existsSync(dir + "/stored.jsonl") ? readFileSync(dir + "/stored.jsonl", "utf8").trim().split("\\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
     const before = stored.find((m) => m.id === id);
@@ -275,6 +278,7 @@ if (args[0] === "channel") {
     if (before) { console.log("Sent before: message " + id + " is in conversation c already; nothing was sent again."); process.exit(0); }
     appendFileSync(dir + "/stored.jsonl", JSON.stringify({ id, to: args[2], body }) + "\\n");
     if (existsSync(dir + "/unknown-after-store-once")) { require("node:fs").rmSync(dir + "/unknown-after-store-once"); unknown(); }
+    if (existsSync(dir + "/hang-after-store-once")) { require("node:fs").rmSync(dir + "/hang-after-store-once"); setInterval(() => {}, 1000); return; }
   }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
@@ -323,7 +327,8 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
 // over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, launchArgs = ["--model", "opus"] }) {
+// `clientTimeoutMs`: how long a run of the client may take.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -346,7 +351,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const signals = new EventEmitter();
   const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs });
+  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -689,6 +694,9 @@ test("an encrypted mail is answered with no drafts, under a chosen message ID of
   assert.equal(r.client[1].body, "Yes.\n");
 });
 
+const replyRuns = (r) => r.client.filter((c) => c.args[1] === "reply");
+const chosenOf = (c) => c.args[c.args.indexOf("--message-id") + 1];
+
 test("where the client refuses the chosen ID before it sends, the reply goes without it", async (t) => {
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["refuse-chosen-id"] });
   const replies = r.client.filter((c) => c.args[1] === "reply");
@@ -710,20 +718,26 @@ test("where the reply command refuses the drafts' ID for a reply that would be e
 test("a reply that is not sent is kept in the home, and Claude is told where it is", async (t) => {
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, text(0, "I send it myself.")]], files: ["fail-reply"] });
   assert.equal(r.client.filter((c) => c.args[1] === "reply").length, 1, "an uncertain send is not sent again");
-  const kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.md`);
+  const id = r.client.find((c) => c.args[1] === "reply").args.at(-1);
+  // The file's name holds the message ID to send it under.
+  const kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.${id}.md`);
   assert.equal(readFileSync(kept, "utf8"), "Yes.\n");
   assert.equal(r.given.length, 2);
   assert.match(r.given[1], /^<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail 11111111-1111-4111-8111-111111111111 was not sent: aweb: the service answered 503\./);
-  const id = r.client.find((c) => c.args[1] === "reply").args.at(-1);
   assert.ok(r.given[1].includes(`mail reply ${MAIL} --body-file ${kept} --message-id ${id}`), "the agent sends it under the same message ID");
+});
+
+test("a reply of a seat that cannot choose a message ID is kept under the mail's ID alone, and sent with none", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, text(0, "I send it myself.")]], files: ["refuse-chosen-id", "fail-reply"] });
+  assert.deepEqual(replyRuns(r).map((c) => c.args.includes("--message-id")), [true, false]);
+  assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "unsent")), [`${MAIL}.md`]);
+  assert.ok(r.given[1].endsWith(`mail reply ${MAIL} --body-file ${join(r.home, ".aweb-stream", "unsent", `${MAIL}.md`)}\n</channel>`), r.given[1]);
 });
 
 // The expert's read of the hosted service's next release (21 December 2026): a lost database answers
 // 503, which the client reads as an outcome it cannot tell (exit 75). The reply was then kept, and the
 // agent sent it again with no message ID: a second mail when the first had arrived. Now the reply goes
 // under one message ID in every try, and the agent's own send too.
-const replyRuns = (r) => r.client.filter((c) => c.args[1] === "reply");
-const chosenOf = (c) => c.args[c.args.indexOf("--message-id") + 1];
 
 test("a reply whose outcome cannot be told is sent again under the same message ID, and the service keeps one mail", async (t) => {
   // A second scripted turn that no message starts keeps Claude running after the first: the bridge stops by time.
@@ -752,6 +766,7 @@ test("a reply whose message ID another message holds is reported and never sent 
   const again = /--message-id (\S+)\n<\/channel>$/.exec(r.given[1])?.[1];
   assert.match(again ?? "", UUID_RE);
   assert.notEqual(again, id, "a new message ID");
+  assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "unsent")), [`${MAIL}.${again}.md`]);
 });
 
 test("a reply whose outcome stays unknown is tried at each retry step, then kept, and the agent is told its message ID", async (t) => {
@@ -759,7 +774,7 @@ test("a reply whose outcome stays unknown is tried at each retry step, then kept
   assert.equal(r.status, 0, r.shown);
   const id = r.drafts[0].message_id;
   assert.deepEqual(replyRuns(r).map(chosenOf), [id, id, id], "the first try and one at each of the two steps");
-  const kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.md`);
+  const kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.${id}.md`);
   assert.equal(readFileSync(kept, "utf8"), "Yes.\n");
   assert.ok(r.given[1].includes("Send it under the same message ID: if an earlier try arrived, nothing is sent again."), r.given[1]);
   assert.ok(r.given[1].endsWith(`mail reply ${MAIL} --body-file ${kept} --message-id ${id}\n</channel>`), r.given[1]);
@@ -770,9 +785,46 @@ test("a bridge that stops while a reply waits for its next try keeps the reply i
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-always"], ackRetryMs: [60_000], stopAfterMs: 1000 });
   // The bridge ended: its run returned, long before the next try was due.
   assert.equal(replyRuns(r).length, 1, r.shown);
-  const kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.md`);
-  assert.equal(readFileSync(kept, "utf8"), "Yes.\n");
-  assert.match(r.shown, new RegExp(`the reply to ${MAIL} is kept in .*--message-id ${r.drafts[0].message_id}`));
+  // The agent is not told: whoever finds the reply later reads its message ID from the home.
+  const id = r.drafts[0].message_id;
+  assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "unsent")), [`${MAIL}.${id}.md`]);
+  assert.equal(readFileSync(join(r.home, ".aweb-stream", "unsent", `${MAIL}.${id}.md`), "utf8"), "Yes.\n");
+  assert.equal(r.given.length, 1, "Claude is told nothing");
+  assert.match(r.shown, new RegExp(`the reply to ${MAIL} is kept in .*--message-id ${id}`));
+});
+
+// The review of the change: a later turn's reply went out while an earlier reply in its conversation
+// waited for its next try, and the service kept the second answer first.
+const OTHER_THREAD = "55555555-5555-4555-8555-555555555555";
+const THIRD = "66666666-6666-4666-8666-666666666666";
+
+test("a later reply in a conversation waits for a reply there that waits for its next try; another conversation does not wait", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?"), mail({ message_id: THIRD, conversation_id: OTHER_THREAD }, "Third?")],
+    turns: [[START, text(0, "First answer.")], [START, text(0, "Second answer.")], [START, text(0, "Third answer.")], []],
+    files: ["unknown-once"], ackRetryMs: [1500], stopAfterMs: 4000 });
+  assert.deepEqual(r.stored.map((m) => [m.to, m.body]), [[THIRD, "Third answer.\n"], [FIRST, "First answer.\n"], [SECOND, "Second answer.\n"]], r.shown);
+  assert.match(r.shown, new RegExp(`the reply to ${SECOND} waits for the reply before it in its conversation`));
+  assert.deepEqual(replyRuns(r).map((c) => c.args[2]), [FIRST, THIRD, FIRST, SECOND], "the waiting reply gave its place up with no run");
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept");
+});
+
+test("a read line waits for a reply in its conversation that waits for its next try", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ message_id: FIRST, ...FROM_PERSON }, "First?"), mail({ message_id: SECOND, ...FROM_PERSON }, "Ok.")],
+    turns: [[START, text(0, "First answer.")], [START, text(0, "[no reply]")], []],
+    files: ["unknown-once"], ackRetryMs: [800], stopAfterMs: 3000 });
+  assert.deepEqual(r.stored.map((m) => [m.to, m.body]), [[FIRST, "First answer.\n"], [SECOND, "state: read\n"]], r.shown);
+});
+
+test("a reply whose client run gives no answer in time is sent again under the same message ID", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["hang-after-store-once"], ackRetryMs: [50], clientTimeoutMs: 2000, stopAfterMs: 5000 });
+  const id = r.drafts[0].message_id;
+  assert.deepEqual(replyRuns(r).map(chosenOf), [id, id], r.shown);
+  assert.deepEqual(r.stored.map((m) => [m.to, m.body]), [[MAIL, "Yes.\n"]], "one mail");
+  assert.match(r.shown, /the client gave no answer in 2 s/);
+  assert.match(r.shown, new RegExp(`sent the reply to ${MAIL}`));
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept");
 });
 
 test("the first task, a chat and a typed line are turns whose text reaches nobody; turns keep their order", async (t) => {
