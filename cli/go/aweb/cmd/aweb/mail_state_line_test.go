@@ -153,6 +153,47 @@ func TestStateLineBody(t *testing.T) {
 	if line, err := stateLineBody([]string{"waiting"}, "agent:did:aw:person", true, stateTestThread); err != nil || line.personCheck != "did:aw:person" || line.body != "" {
 		t.Errorf("an agent's stable ID: %+v, %v", line, err)
 	}
+	// The thread itself, whatever the case of the conversation ID as given.
+	if _, err := stateLineBody([]string{"waiting"}, "thread:"+stateTestThread, true, strings.ToUpper(stateTestThread)); !errors.As(err, new(*refusal)) || err.(*refusal).code != codeWaitingOnItself {
+		t.Errorf("the thread itself, given in capitals: %v; want %s", err, codeWaitingOnItself)
+	}
+}
+
+// The person whom a waiting line must not name comes from `aweb who`: its
+// human_id, or no person when it answers no_human. A read that fails, and an
+// answer that cannot tell, refuse with person_check_unavailable (exit 75), so
+// that --on is never sent unchecked.
+func TestStatePerson(t *testing.T) {
+	human := "did:aw:person"
+	who := func(outcome string, humanID *string) whoAnswer {
+		answer := whoAnswer{ID: "did:aw:agent"}
+		answer.Outcome, answer.HumanID, answer.Reason = outcome, humanID, "a reason"
+		return answer
+	}
+	if got, err := statePerson(who("nearest_human", &human), nil); err != nil || got != human {
+		t.Fatalf("a person: %q, %v; want %q", got, err, human)
+	}
+	if got, err := statePerson(who("no_human", nil), nil); err != nil || got != "" {
+		t.Fatalf("no person: %q, %v; want none", got, err)
+	}
+	empty := " "
+	for name, tc := range map[string]struct {
+		who whoAnswer
+		err error
+	}{
+		"the read failed":           {whoAnswer{}, errors.New("the registry could not be read")},
+		"evidence unavailable":      {who("unavailable", nil), nil},
+		"unknown":                   {who("unknown", nil), nil},
+		"a person with no ID":       {who("nearest_human", nil), nil},
+		"a person with an empty ID": {who("nearest_human", &empty), nil},
+		"an outcome nobody knows":   {who("", nil), nil},
+	} {
+		got, err := statePerson(tc.who, tc.err)
+		var r *refusal
+		if !errors.As(err, &r) || r.code != codePersonCheckUnavailable || r.exit != exitParentCheckUnavailable || got != "" {
+			t.Errorf("%s: %q, %v; want %s with exit %d", name, got, err, codePersonCheckUnavailable, exitParentCheckUnavailable)
+		}
+	}
 }
 
 // A thread never waits for the person: an agent that is the person's ID, or

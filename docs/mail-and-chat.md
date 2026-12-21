@@ -778,10 +778,12 @@ Each refusal is exit 2, before any send:
 | `waiting_on_itself` | `thread:` names the thread's own conversation. |
 | `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
 | `idle_names_nothing` | `idle` with `--on`. |
+| `person_check_unavailable` | `agent:`, when `aweb who` cannot tell the person now: its read fails, or it answers neither a person nor `no_human`. Exit 75: run the command again. |
 
 Only `agent:` reads before the send: the person's ID (`aweb who`), and the
 team's member of that name. A read that fails refuses with its error, and
-nothing is sent. Any other word is refused (exit 2, `error`), and nothing is
+nothing is sent; only a `who` that answers `no_human` refuses no name as the
+person's. Any other word is refused (exit 2, `error`), and nothing is
 sent: `working` and `read` are signs of a turn, which the
 [stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends.
 `--json` answers `message_id` and `conversation_id`. The command has no

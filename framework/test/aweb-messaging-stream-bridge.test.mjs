@@ -1272,7 +1272,7 @@ const ASKED = threadAnswer({ questions: [{ message_id: "55555555-0000-4000-8000-
 const WAITING = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000003" } });
 const IDLE = threadAnswer({ state: { word: "idle", message_id: "55555555-0000-4000-8000-000000000004" } });
 const WAITING_ON = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000005", on: { kind: "agent", id: "moody-review" } } });
-const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting "<note>" --on <thread:<conversation_id>, agent:<name> or task:<slug>> --conversation-id ${THREAD}; never the person), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
+const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id ${THREAD}; never the person), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
 // The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
 // as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
 const runs = (r) => r.client.map((c) => {
@@ -1419,6 +1419,7 @@ test("the agent is told to end with the answer after its last tool call and not 
 
 test("the agent is told the gate in one short rule", () => {
   assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
+  assert.ok(BRIDGE_RULES.includes('mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id <id> (it never waits for the person: ask instead)'));
 });
 
 // A system message of an app comes from the person's address, and its first line is one

@@ -4,6 +4,7 @@
   before any send, a waiting line with no `--on` or with `--on task:none`
   (`waiting_names_nothing`), another form (`waiting_on_invalid`), the thread
   itself (`waiting_on_itself`), the person (`waiting_on_person`: ask a
-  question instead), and `idle` with `--on` (`idle_names_nothing`). The
+  question instead; `person_check_unavailable`, exit 75, when `aweb who`
+  cannot tell the person now), and `idle` with `--on` (`idle_names_nothing`). The
   thread state (`mail show --json`, `mail threads --state --json`) gives
   `state.on`, or `null` (also for `on: task:none`).

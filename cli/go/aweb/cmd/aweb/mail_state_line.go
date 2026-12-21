@@ -255,7 +255,7 @@ func stateLineBody(args []string, onValue string, onSet bool, conversationID str
 			}
 			return stateLine{}, refuse(codeWaitingOnInvalid, "--on %q is not %s: a lowercase conversation ID, or a name or slug of lowercase letters, digits and dashes, at most 64", value, waitOnForm)
 		}
-		if on.Kind == "thread" && on.ID == conversationID {
+		if on.Kind == "thread" && strings.EqualFold(on.ID, conversationID) {
 			return stateLine{}, refuse(codeWaitingOnItself, "--on %s is this thread: name the other thread, the agent or the Task that it waits for", on)
 		}
 		return stateLine{body: first + "\n" + onLinePrefix + on.String(), on: &on}, nil
@@ -301,6 +301,35 @@ func waitsOnPerson(ctx context.Context, line stateLine, conversationID, personID
 		return refused(line.on.ID)
 	}
 	return nil
+}
+
+// codePersonCheckUnavailable refuses a waiting line on an agent when the
+// person whom the agent answers to cannot be told now: the check that --on
+// never names them cannot be made, so nothing is sent. It can be run again.
+const codePersonCheckUnavailable = "person_check_unavailable"
+
+// statePerson is the person whom a waiting line must not name: the human_id
+// of who, the answer of `aweb who` for this agent (err: its read failed). Only
+// an answer of no person (no_human) refuses nothing, with "". A read that
+// fails, and an answer that cannot tell, refuse with
+// person_check_unavailable, and nothing is sent.
+func statePerson(who whoAnswer, err error) (string, error) {
+	unavailable := func(why string) error {
+		return &refusal{code: codePersonCheckUnavailable, exit: exitParentCheckUnavailable,
+			message: "the person you answer to could not be found now (" + why + "), so --on cannot be checked against them; nothing was sent; run the command again"}
+	}
+	if err != nil {
+		return "", unavailable(err.Error())
+	}
+	switch who.Outcome {
+	case string(awid.IDChainOutcomeNearestHuman):
+		if who.HumanID != nil && strings.TrimSpace(*who.HumanID) != "" {
+			return strings.TrimSpace(*who.HumanID), nil
+		}
+	case string(awid.IDChainOutcomeNoHuman):
+		return "", nil
+	}
+	return "", unavailable(strings.TrimSpace(who.Outcome + " " + who.Reason))
 }
 
 // teamMemberStableID is the stable ID of the team's member called name, or ""
@@ -385,7 +414,11 @@ func newMailStateCmd() *cobra.Command {
 			}
 			defer c.Close()
 			if line.personCheck != "" || (line.on != nil && line.on.Kind == "agent") {
-				if err := waitsOnPerson(ctx, line, id, c.threadPersonID(ctx), teamMemberStableID(c)); err != nil {
+				person, err := statePerson(executeWho(ctx, c.Home, "", teamServiceResolver))
+				if err != nil {
+					return err
+				}
+				if err := waitsOnPerson(ctx, line, id, person, teamMemberStableID(c)); err != nil {
 					return err
 				}
 			}
