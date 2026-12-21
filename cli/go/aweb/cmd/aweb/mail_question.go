@@ -577,6 +577,13 @@ func newMailAskCmd() *cobra.Command {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
 			c.setPersonID(*who.HumanID)
+			// A question always goes to the person: a new thread for it
+			// has its parent when the agent's record says so.
+			if conversationID == "" {
+				if err := checkNewThreadParent(c, parentID, func() (bool, error) { return true, nil }); err != nil {
+					return err
+				}
+			}
 			var messages []awid.InboxMessage
 			if conversationID != "" {
 				var state threadState
