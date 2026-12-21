@@ -759,7 +759,7 @@ A waiting line names what it waits for, and its wait ends when that ends.
 | --- | --- | --- |
 | `thread:<conversation_id>` | another thread | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` |
 | `agent:<name>` | an agent that has the work | `^[a-z0-9][a-z0-9-]{0,63}$` |
-| `task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$` (the `task: ` line's form) |
+| `task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$` (the `task: ` line's form), never `none` |
 
 The command sends `state: waiting <note>` (with no note, `state: waiting`),
 then LF, then `on: <kind>:<id>`, or `state: idle`, into the conversation, as
@@ -773,7 +773,7 @@ Each refusal is exit 2, before any send:
 
 | Code | When |
 | --- | --- |
-| `waiting_names_nothing` | `waiting` with no `--on`. To wait for the person, ask a question instead (`aweb mail ask`). |
+| `waiting_names_nothing` | `waiting` with no `--on`, or with `--on task:none`: `none` is the word for "no Task" in a `task: ` line, so a wait on it names nothing. To wait for the person, ask a question instead (`aweb mail ask`). |
 | `waiting_on_invalid` | `--on` of any other form. |
 | `waiting_on_itself` | `thread:` names the thread's own conversation. |
 | `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
@@ -794,7 +794,7 @@ the line has none, and the field is absent when no line counts. `on` is what a
 waiting line names: its second line, with the white space at both ends taken
 off, is `on: ` and a thing of the forms above; every later line is dropped.
 `on` is `null` for `idle`, for a waiting line from before the second line, and
-for a second line that is missing or of another form. A line counts when both
+for a second line that is missing, of another form, or `on: task:none`. A line counts when both
 hold:
 
 - It is verified (`verified` or `verified_custodial`), and its signature

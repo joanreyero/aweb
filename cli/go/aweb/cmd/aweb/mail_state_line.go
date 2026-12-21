@@ -54,12 +54,16 @@ type waitOn struct {
 
 func (on waitOn) String() string { return on.Kind + ":" + on.ID }
 
+// noTask is the `on:` value that names no Task: `none` is the word for "no
+// Task" in a `task: ` line, so a wait on it names nothing.
+const noTask = "task:none"
+
 // parseWaitOn is the thing that value names, `<kind>:<id>`, when it has one of
-// the forms of waitOnForms.
+// the forms of waitOnForms and is not noTask.
 func parseWaitOn(value string) (waitOn, bool) {
 	kind, id, found := strings.Cut(value, ":")
 	form := waitOnForms[kind]
-	if !found || form == nil || !form.MatchString(id) {
+	if !found || form == nil || !form.MatchString(id) || value == noTask {
 		return waitOn{}, false
 	}
 	return waitOn{Kind: kind, ID: id}, true
@@ -234,6 +238,9 @@ func stateLineBody(args []string, onValue string, onSet bool, conversationID str
 		value := strings.TrimSpace(onValue)
 		if value == "" {
 			return stateLine{}, refuse(codeWaitingNamesNothing, "mail state waiting needs --on: what the thread waits for, as %s. To wait for the person, ask a question instead: aweb mail ask --conversation-id %s", waitOnForm, conversationID)
+		}
+		if value == noTask {
+			return stateLine{}, refuse(codeWaitingNamesNothing, "--on %s names no Task: name the thread, the agent or the Task that the thread waits for, as %s", noTask, waitOnForm)
 		}
 		first := stateLinePrefix + "waiting"
 		if note != "" {

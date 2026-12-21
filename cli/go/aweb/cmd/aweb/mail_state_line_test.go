@@ -54,6 +54,7 @@ func TestStateLineOf(t *testing.T) {
 		{"state: waiting\non: agent:-moody", "waiting", "", "", true},
 		{"state: waiting\non: agent:" + strings.Repeat("a", 65), "waiting", "", "", true},
 		{"state: waiting\non: person:joan", "waiting", "", "", true},
+		{"state: waiting\non: task:none", "waiting", "", "", true},
 		{"state: waiting\non: agent:", "waiting", "", "", true},
 		{"state: waiting\non:agent:moody", "waiting", "", "", true},
 		{"state: waiting\non: agent: moody", "waiting", "", "", true},
@@ -119,6 +120,8 @@ func TestStateLineBody(t *testing.T) {
 		{[]string{"waiting"}, "", false, codeWaitingNamesNothing},
 		{[]string{"waiting", "for the review"}, "", false, codeWaitingNamesNothing},
 		{[]string{"waiting", "for the review"}, "   ", true, codeWaitingNamesNothing},
+		{[]string{"waiting", "for the review"}, "task:none", true, codeWaitingNamesNothing},
+		{[]string{"waiting"}, " task:none ", true, codeWaitingNamesNothing},
 		// A thing of another form.
 		{[]string{"waiting"}, "person:joan", true, codeWaitingOnInvalid},
 		{[]string{"waiting"}, "joan", true, codeWaitingOnInvalid},
@@ -327,6 +330,7 @@ func TestThreadStateLineOn(t *testing.T) {
 		{"an older line", "state: waiting for the review", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
 		{"a bad form", "state: waiting for the review\non: agent:Moody", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
 		{"another kind", "state: waiting for the review\non: person:joan", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
+		{"no Task", "state: waiting for the review\non: task:none", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
 		{"another second line", "state: waiting for the review\nmore words", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
 		{"idle", "state: idle\non: agent:moody", `{"word":"idle","message_id":"m1","on":null}`},
 	} {
