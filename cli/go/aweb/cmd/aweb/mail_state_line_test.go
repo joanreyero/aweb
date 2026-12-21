@@ -259,6 +259,36 @@ func TestWaitsOnPerson(t *testing.T) {
 	}
 }
 
+// A waiting line on its own sender's name is refused before who is read: a
+// wait on yourself never ends. Another name, and no name of the sender, go on
+// to the person's check.
+func TestCheckWaitingOnItself(t *testing.T) {
+	ctx := context.Background()
+	person := "did:aw:person"
+	whoCalls := 0
+	who := func() (whoAnswer, error) {
+		whoCalls++
+		return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, nil
+	}
+	owner := func(context.Context, string) (string, error) { return "", nil }
+	line, err := stateLineBody([]string{"waiting", "a test"}, "agent:weasley", true, stateTestThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r *refusal
+	if err := checkWaitingOn(ctx, line, stateTestThread, "weasley", who, owner); !errors.As(err, &r) || r.code != codeWaitingOnItself || r.exit != 2 || whoCalls != 0 {
+		t.Errorf("a wait on its sender: %v, who read %d times", err, whoCalls)
+	}
+	for _, alias := range []string{"moody", ""} {
+		if err := checkWaitingOn(ctx, line, stateTestThread, alias, who, owner); err != nil {
+			t.Errorf("sent by %q: %v", alias, err)
+		}
+	}
+	if whoCalls != 2 {
+		t.Errorf("who was read %d times for two other senders", whoCalls)
+	}
+}
+
 // The command refuses before it reads a home or the network.
 func TestMailStateRefusesBeforeAnyRead(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
@@ -512,6 +542,7 @@ func TestMailStateOnTheService(t *testing.T) {
 	h.agent("state", "waiting", "--on", "task:none", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
 	h.agent("state", "waiting", "--on", "agent:"+h.w.person.Person.StableID, "--conversation-id", thread).refused(t, codeWaitingOnPerson)
 	h.agent("state", "waiting", "--on", "thread:"+thread, "--conversation-id", thread).refused(t, codeWaitingOnItself)
+	h.agent("state", "waiting", "a test", "--on", "agent:helper", "--conversation-id", thread).refused(t, codeWaitingOnItself)
 	if after := len(h.agent("show", "--conversation-id", thread).thread(t).Messages); after != before {
 		t.Fatalf("a refused state line sent mail: %d mails, had %d", after, before)
 	}
@@ -527,11 +558,13 @@ func TestMailStateOnTheService(t *testing.T) {
 		{"state: waiting\non: person:joan", codeWaitingOnInvalid},
 		{"state: waiting\non: thread:" + thread, codeWaitingOnItself},
 		{"state: waiting\non: agent:" + h.w.person.Person.StableID, codeWaitingOnPerson},
+		{"state: waiting a test\non: agent:helper", codeWaitingOnItself},
 	} {
 		h.agent("send", "--conversation-id", thread, "--body", tc.body).refused(t, tc.code)
 		h.agent("reply", words, "--body", tc.body).refused(t, tc.code)
 	}
 	h.agent("send", "--to-did", h.w.person.Person.StableID, "--subject", "Waits", "--body", "state: waiting").refused(t, codeWaitingNamesNothing)
+	h.agent("send", "--to-did", h.w.person.Person.StableID, "--subject", "Waits", "--body", "state: waiting\non: agent:helper").refused(t, codeWaitingOnItself)
 	if after := len(h.agent("show", "--conversation-id", thread).thread(t).Messages); after != before {
 		t.Fatalf("a refused waiting line sent mail: %d mails, had %d", after, before)
 	}
@@ -664,8 +697,9 @@ func TestMailStateLineRefusal(t *testing.T) {
 		whoCalls++
 		return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, nil
 	}
+	const alias = "weasley"
 	check := func(body, into, self string, who func() (whoAnswer, error)) error {
-		return mailStateLineRefusal(ctx, body, into, self, who, owner)
+		return mailStateLineRefusal(ctx, body, into, self, alias, who, owner)
 	}
 	refused := []struct{ body, code string }{
 		{"state: waiting", codeWaitingNamesNothing},
@@ -681,6 +715,7 @@ func TestMailStateLineRefusal(t *testing.T) {
 		{"state: waiting\non: thread:" + strings.ToUpper(stateTestThread), codeWaitingOnInvalid},
 		{"state: waiting\non: agent:joan", codeWaitingOnPerson},
 		{"state: waiting\non: agent:did:aw:person", codeWaitingOnPerson},
+		{"state: waiting\non: agent:" + alias, codeWaitingOnItself},
 		{"\n  state: waiting\r\n", codeWaitingNamesNothing},
 	}
 	for _, tc := range refused {
@@ -706,6 +741,20 @@ func TestMailStateLineRefusal(t *testing.T) {
 	}
 	if err := check("state: waiting", unknownConversation, "did:aw:agent", agentWho); err == nil || !strings.Contains(err.Error(), "--conversation-id <conversation_id>; nothing was sent") {
 		t.Errorf("a new thread's bare wait: %v", err)
+	}
+	// A wait on its own sender never ends, in a new thread too. The name is
+	// compared exactly; with no name known, nothing is the sender's.
+	var self *refusal
+	if err := check("state: waiting\non: agent:"+alias, unknownConversation, "did:aw:agent", agentWho); !errors.As(err, &self) || self.code != codeWaitingOnItself || !strings.Contains(self.message, "--on agent:"+alias+" is you") {
+		t.Errorf("a new thread's wait on its sender: %v", err)
+	}
+	for _, name := range []string{alias + "-2", "weasle"} {
+		if err := check("state: waiting\non: agent:"+name, stateTestThread, "did:aw:agent", agentWho); err != nil {
+			t.Errorf("a wait on agent:%s: %v", name, err)
+		}
+	}
+	if err := mailStateLineRefusal(ctx, "state: waiting\non: agent:"+alias, stateTestThread, "did:aw:agent", "", agentWho, owner); err != nil {
+		t.Errorf("a wait on agent:%s with no name of the sender: %v", alias, err)
 	}
 
 	whoCalls = 0
@@ -746,5 +795,8 @@ func TestMailStateLineRefusal(t *testing.T) {
 	}
 	if err := check("state: waiting\non: agent:moody", stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codePersonCheckUnavailable || r.exit != exitParentCheckUnavailable {
 		t.Errorf("a wait on an agent with who unreadable: %v", err)
+	}
+	if err := check("state: waiting\non: agent:"+alias, stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codeWaitingOnItself || r.exit != 2 {
+		t.Errorf("a wait on its sender with who unreadable: %v", err)
 	}
 }

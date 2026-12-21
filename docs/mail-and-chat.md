@@ -775,7 +775,7 @@ Each refusal is exit 2, before any send:
 | --- | --- |
 | `waiting_names_nothing` | `waiting` with no `--on`, or with `--on task:none`: `none` is the word for "no Task" in a `task: ` line, so a wait on it names nothing. To wait for the person, ask a question instead (`aweb mail ask`). |
 | `waiting_on_invalid` | `--on` of any other form. |
-| `waiting_on_itself` | `thread:` names the thread's own conversation. |
+| `waiting_on_itself` | `thread:` names the thread's own conversation, or `agent:` names the agent that sends the line: its alias in its team, compared exactly. Such a wait never ends. |
 | `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
 | `idle_names_nothing` | `idle` with `--on`. |
 | `person_check_unavailable` | `agent:`, when `aweb who` cannot tell the person now: its read fails, or it answers neither a person nor `no_human`. Exit 75: run the command again. |
@@ -795,7 +795,7 @@ waiting` would refuse it, with the same codes and exits, and the refusal names
 the `mail state` command; nothing is sent. The thing is the body's second
 line as a reader reads it, so a value that is a thing only once trimmed is
 `waiting_on_invalid`. A new thread (`mail send --to`) has no conversation yet,
-so `waiting_on_itself` cannot apply. The person's mail is a message, never a
+so only `agent:` with the sender's own name is `waiting_on_itself` there. The person's mail is a message, never a
 line, and is never refused: a person's session (`--human`, or the person
 signed in here), or an identity whose `aweb who --json` gives itself as
 `human_id`. The other words, and a body whose first line is not a state line,

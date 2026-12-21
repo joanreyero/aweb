@@ -324,11 +324,17 @@ func waitsOnPerson(ctx context.Context, line stateLine, conversationID, personID
 }
 
 // checkWaitingOn refuses line, a waiting line into conversationID, when the
-// agent it waits for is the person (waitsOnPerson). Only an agent needs the
-// check, and only then is who, the answer of `aweb who` for this agent, read.
-func checkWaitingOn(ctx context.Context, line stateLine, conversationID string, who func() (whoAnswer, error), owner func(context.Context, string) (string, error)) error {
+// agent it waits for is its sender, alias (the name of the sending identity
+// in its team, "" when it has none): a wait on yourself never ends. It is
+// compared exactly, as an `on: agent:` value is parsed. It also refuses an
+// agent that is the person (waitsOnPerson). Only an agent needs the checks,
+// and only then is who, the answer of `aweb who` for this agent, read.
+func checkWaitingOn(ctx context.Context, line stateLine, conversationID, alias string, who func() (whoAnswer, error), owner func(context.Context, string) (string, error)) error {
 	if line.personCheck == "" && (line.on == nil || line.on.Kind != "agent") {
 		return nil
+	}
+	if line.on != nil && alias != "" && line.on.ID == alias {
+		return refuse(codeWaitingOnItself, "--on %s is you, the agent that sends it: a wait on yourself never ends. Name the agent, the thread or the Task that the thread waits for", line.on)
 	}
 	person, err := statePerson(who())
 	if err != nil {
@@ -352,7 +358,7 @@ func checkMailStateLine(ctx context.Context, c messaging, body, conversationID s
 	if c.person != nil {
 		return nil
 	}
-	return mailStateLineRefusal(ctx, body, conversationID, c.identity().id(), func() (whoAnswer, error) {
+	return mailStateLineRefusal(ctx, body, conversationID, c.identity().id(), strings.TrimSpace(c.Service.Alias), func() (whoAnswer, error) {
 		if c.Home.Root == "" {
 			return whoAnswer{}, errors.New("this identity has no home")
 		}
@@ -370,8 +376,9 @@ func checkMailStateLine(ctx context.Context, c messaging, body, conversationID s
 // word, and a body whose first line is not a state line, is not checked. who
 // is `aweb who` for self, read only when the line is refused or waits on an
 // agent: when self is its own person (human_id), its mail is a message, never
-// refused. owner is the team's member of a name (waitsOnPerson).
-func mailStateLineRefusal(ctx context.Context, body, conversationID, self string, who func() (whoAnswer, error), owner func(context.Context, string) (string, error)) error {
+// refused. alias is self's name in its team (checkWaitingOn), and owner is
+// the team's member of a name (waitsOnPerson).
+func mailStateLineRefusal(ctx context.Context, body, conversationID, self, alias string, who func() (whoAnswer, error), owner func(context.Context, string) (string, error)) error {
 	word, note, readOn, ok := stateLineOf(body)
 	if !ok || word != "waiting" {
 		return nil
@@ -395,7 +402,7 @@ func mailStateLineRefusal(ctx context.Context, body, conversationID, self string
 		err = refuse(codeWaitingOnInvalid, "the second line %q is not %q and %s", onLinePrefix+value, onLinePrefix, waitOnForm)
 	}
 	if err == nil {
-		err = checkWaitingOn(ctx, line, conversationID, func() (whoAnswer, error) { return answer, whoErr }, owner)
+		err = checkWaitingOn(ctx, line, conversationID, alias, func() (whoAnswer, error) { return answer, whoErr }, owner)
 	}
 	var refused *refusal
 	if !errors.As(err, &refused) {
@@ -497,7 +504,7 @@ func newMailStateCmd() *cobra.Command {
 			"nothing follows from you.\n\n" +
 			"--on is thread:<conversation_id> (another thread), agent:<name> (an agent that has the\n" +
 			"work) or task:<slug> (a Task). It is never the person: to wait for the person, ask a\n" +
-			"question (aweb mail ask). The note is optional: one line of at most 120 characters.\n" +
+			"question (aweb mail ask). It is never you, nor this thread: such a wait never ends. The note is optional: one line of at most 120 characters.\n" +
 			"The line is `state: waiting <note>`, then a second line `on: <kind>:<id>`.\n\n" +
 			"working and read are signs of a turn, which the stream bridge sends. The thread's state\n" +
 			"(mail show --json) gives the newest waiting or idle line as `state`, with `on`.",
@@ -520,7 +527,7 @@ func newMailStateCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			if err := checkWaitingOn(ctx, line, id, func() (whoAnswer, error) {
+			if err := checkWaitingOn(ctx, line, id, strings.TrimSpace(c.Service.Alias), func() (whoAnswer, error) {
 				return executeWho(ctx, c.Home, "", teamServiceResolver)
 			}, teamMemberStableID(c)); err != nil {
 				return err
