@@ -454,11 +454,12 @@ func TestMailStateOnTheService(t *testing.T) {
 	}
 	// An agent that the team does not know is asked about, and is no person.
 	agentWait := h.agent("state", "waiting", "--on", "agent:nobody-here", "--conversation-id", thread)
-	read(threadStateLine{Word: "waiting", MessageID: agentWait.answer(t, "message_id", "conversation_id")["message_id"].(string), On: &waitOn{Kind: "agent", ID: "nobody-here"}})
+	onAgent := threadStateLine{Word: "waiting", MessageID: agentWait.answer(t, "message_id", "conversation_id")["message_id"].(string), On: &waitOn{Kind: "agent", ID: "nobody-here"}}
+	read(onAgent)
 
 	// The person's words are a message, never the thread's state.
 	h.person("send", "--conversation-id", thread, "--body", "state: idle").thread(t)
-	read(waiting)
+	read(onAgent)
 
 	idle := h.agent("state", "idle", "--conversation-id", thread)
 	read(threadStateLine{Word: "idle", MessageID: idle.answer(t, "message_id", "conversation_id")["message_id"].(string)})
