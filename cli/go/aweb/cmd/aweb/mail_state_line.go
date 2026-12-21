@@ -389,7 +389,9 @@ func mailStateLineRefusal(ctx context.Context, body, conversationID, self, alias
 		value = ""
 	}
 	line, err := stateLineBody([]string{"waiting"}, value, true, conversationID)
-	read := err != nil || line.personCheck != "" || (readOn != nil && *readOn == *line.on)
+	// A value that a reader reads as a thing is the thing that the line names:
+	// it has no white space to trim.
+	read := err != nil || line.personCheck != "" || readOn != nil
 	if err == nil && read && line.personCheck == "" && line.on.Kind != "agent" {
 		return nil
 	}

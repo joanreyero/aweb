@@ -790,16 +790,9 @@ sent: `working` and `read` are signs of a turn, which the
 `--human`: only an agent's mail is a state line.
 
 `mail send` and `mail reply` refuse a body that is a waiting line by the
-wire (after any white space at its start, `state: waiting`) when `mail state
-waiting` would refuse it, with the same codes and exits, and the refusal names
-the `mail state` command; nothing is sent. The thing is the body's second
-line as a reader reads it, so a value that is a thing only once trimmed is
-`waiting_on_invalid`. A new thread (`mail send --to`) has no conversation yet,
-so only `agent:` with the sender's own name is `waiting_on_itself` there. The person's mail is a message, never a
-line, and is never refused: a person's session (`--human`, or the person
-signed in here), or an identity whose `aweb who --json` gives itself as
-`human_id`. The other words, and a body whose first line is not a state line,
-are not checked.
+wire (`state: waiting`, its second line read as a reader reads it) when `mail
+state waiting` would refuse it, with the same codes, in any thread; nothing is
+sent. The person's mail is a message and is never refused.
 
 On read, `thread.state` is
 `{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
