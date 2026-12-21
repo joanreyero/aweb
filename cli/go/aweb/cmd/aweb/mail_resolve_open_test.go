@@ -84,61 +84,18 @@ func TestMailResolveDroppedRefusesBeforeAnyRead(t *testing.T) {
 	}
 }
 
-// A list with boxes: every item, done by `done` of any value but `false`,
-// named by its text.
-func TestPointsOf(t *testing.T) {
-	var many strings.Builder
-	var manyWant []threadPoint
-	many.WriteString("<items boxes>")
-	for i := 1; i <= 45; i++ {
-		done := i%3 == 0
-		if done {
-			fmt.Fprintf(&many, `<item done tone="ok">Point %d</item>`, i)
-		} else {
-			fmt.Fprintf(&many, `<item>Point %d</item>`, i)
-		}
-		manyWant = append(manyWant, threadPoint{Name: fmt.Sprintf("Point %d", i), Done: done})
-	}
-	many.WriteString("</items>")
-	for _, tc := range []struct {
-		name, body string
-		want       []threadPoint
-		ok         bool
-	}{
-		{"the done forms", `<p>Round 2.</p><items boxes>
-			<item>None</item>
-			<item done>Bare</item>
-			<item done="">Empty</item>
-			<item done="false">False</item>
-			<item done="no">No</item>
-			<item DONE>Capital</item>
-		</items>`, []threadPoint{{"None", false}, {"Bare", true}, {"Empty", true}, {"False", false}, {"No", true}, {"Capital", true}}, true},
-		{"boxes of any value", `<items boxes="no"><item>One</item></items>`, []threadPoint{{"One", false}}, true},
-		{"more than 40 items", many.String(), manyWant, true},
-		{"markup and white space in a name", "<items boxes><item meta=\"in review\">  The <b>sidebar</b>\n   counts a\tclosed thread </item></items>", []threadPoint{{"The sidebar counts a closed thread", false}}, true},
-		{"a self-closing item", `<items boxes><item done/><item>Two</item></items>`, []threadPoint{{"", true}, {"Two", false}}, true},
-		{"an item that is not closed", `<items boxes><item>One<item done>Two</items>`, []threadPoint{{"One", false}, {"Two", true}}, true},
-		{"the first list with boxes only", `<items><item>Plain</item></items><items boxes><item>First</item></items><items boxes><item>Second</item></items>`, []threadPoint{{"First", false}}, true},
-		{"an empty list", `<items boxes></items>`, nil, true},
-		{"a list without boxes", `<items><item done>One</item></items>`, nil, false},
-		{"no list", `Plain words, and <item>no list</item>.`, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := pointsOf(tc.body)
-			if ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("pointsOf = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-}
-
 // resolveRows is a thread between the person and the agent, with an open list
 // of the agent, as the agent reads it.
+// Each mail is a second newer than the one before it.
 func resolveRows(person, agent threadIdentity, rows ...awid.InboxMessage) []awid.InboxMessage {
-	return append([]awid.InboxMessage{
+	all := append([]awid.InboxMessage{
 		plainMailOf("m0", person, agent, "Can you fix the count?"),
 		plainMailOf("m1", agent, person, "points: Two to go\n<items boxes>\n<item>One</item>\n<item done>Two</item>\n<item>Three</item>\n</items>"),
 	}, rows...)
+	for i := range all {
+		all[i].CreatedAt = fmt.Sprintf("2026-12-19T10:00:%02d.000Z", i)
+	}
+	return all
 }
 
 func matterOfRows(rows []awid.InboxMessage) threadMatter {

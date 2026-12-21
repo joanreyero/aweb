@@ -11,7 +11,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
-	"golang.org/x/net/html"
 )
 
 // Done is really done: in a thread with the person, `mail resolve` is
@@ -49,9 +48,7 @@ func droppedLineOf(body string) (string, bool) {
 	if threadLineKey(body) != "dropped" {
 		return "", false
 	}
-	rest := strings.TrimLeftFunc(body, unicode.IsSpace)[len(droppedLinePrefix):]
-	first, _, _ := strings.Cut(strings.ReplaceAll(rest, "\r\n", "\n"), "\n")
-	reason := strings.TrimSpace(first)
+	reason := lineValue(body, "dropped")
 	if runes := []rune(reason); len(runes) > droppedReasonMax {
 		reason = strings.TrimRightFunc(string(runes[:droppedReasonMax]), unicode.IsSpace)
 	}
@@ -77,6 +74,15 @@ func droppedReason(raw string) (string, error) {
 	return reason, nil
 }
 
+// lineValue is the value of a line of key: the rest of body's first line
+// after the key, with the white space at both ends taken off. The caller has
+// checked that body is a line of key (threadLineKey).
+func lineValue(body, key string) string {
+	rest := strings.TrimLeftFunc(body, unicode.IsSpace)[len(key)+len(": "):]
+	first, _, _ := strings.Cut(strings.ReplaceAll(rest, "\r\n", "\n"), "\n")
+	return strings.TrimSpace(first)
+}
+
 // movedLineOf is the target of body when body is a moved line by the wire
 // (reyero.app-threads, "A thread that moved, v1"): after the key, the rest of
 // the first line, with the white space at both ends taken off, a conversation
@@ -85,8 +91,7 @@ func movedLineOf(body string) (string, bool) {
 	if threadLineKey(body) != "moved" {
 		return "", false
 	}
-	first, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimLeftFunc(body, unicode.IsSpace)[len("moved: "):], "\r\n", "\n"), "\n")
-	target := strings.TrimSpace(first)
+	target := lineValue(body, "moved")
 	return target, conversationUUID.MatchString(target)
 }
 
@@ -97,8 +102,7 @@ func taskLineOf(body string) (string, bool) {
 	if threadLineKey(body) != "task" {
 		return "", false
 	}
-	first, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimLeftFunc(body, unicode.IsSpace)[len("task: "):], "\r\n", "\n"), "\n")
-	value := strings.TrimSpace(first)
+	value := lineValue(body, "task")
 	return value, value == "none" || taskSlug.MatchString(value)
 }
 
@@ -132,83 +136,6 @@ func foldThreadDropped(conversationID string, rows []awid.InboxMessage, personID
 	}
 }
 
-// threadPoint is one point of a list with boxes (reyero.app-threads, "The
-// points of a thread"): its name, and whether it is done.
-type threadPoint struct {
-	Name string
-	Done bool
-}
-
-// pointsOf is the first list with boxes in body: an `<items>` with a
-// `boxes` attribute of any value, and each of its `<item>`s, every one of
-// them. An item is done when it has `done` with any value but `false`. Its
-// name is its text, with each run of white space made one space. ok is false
-// when body holds no such list.
-func pointsOf(body string) (points []threadPoint, ok bool) {
-	z := html.NewTokenizer(strings.NewReader(body))
-	inList := false
-	var item *threadPoint
-	var name strings.Builder
-	finish := func() {
-		if item != nil {
-			item.Name = strings.Join(strings.Fields(name.String()), " ")
-			points = append(points, *item)
-			item = nil
-		}
-	}
-	for {
-		tt := z.Next()
-		switch tt {
-		case html.ErrorToken:
-			finish()
-			return points, inList
-		case html.StartTagToken, html.SelfClosingTagToken:
-			tag := z.Token()
-			switch {
-			case tag.Data == "items" && !inList:
-				if hasAttr(tag, "boxes") {
-					inList = true
-				}
-			case tag.Data == "item" && inList:
-				finish()
-				done := false
-				for _, attr := range tag.Attr {
-					if attr.Key == "done" && attr.Val != "false" {
-						done = true
-					}
-				}
-				item = &threadPoint{Done: done}
-				name.Reset()
-				if tt == html.SelfClosingTagToken {
-					finish()
-				}
-			}
-		case html.EndTagToken:
-			tag := z.Token()
-			switch {
-			case tag.Data == "item" && inList:
-				finish()
-			case tag.Data == "items" && inList:
-				finish()
-				return points, true
-			}
-		case html.TextToken:
-			if item != nil {
-				name.Write(z.Text())
-			}
-		}
-	}
-}
-
-func hasAttr(tag html.Token, key string) bool {
-	for _, attr := range tag.Attr {
-		if attr.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 // threadMatter is what a resolve of a thread with the person checks in the
 // thread's own mail: its newest list of points, whether it has a Task, and
 // whether a dropped or moved line of its agent is newer than the person's
@@ -220,33 +147,36 @@ type threadMatter struct {
 }
 
 // matterOf reads rows, the whole mail of conversationID in the server's order,
-// as reader. The newest list is the newest of a `points:` update with a list
-// and a message whose body holds a list with boxes, each of the thread's agent
-// (agentLineCounts). The Task is the newest task line of the agent. The escape
-// is the agent's newest dropped line, or moved line to another thread, when
-// no message of the person came after it.
+// as reader. The list is the one the app's pin shows (pinList): of the
+// thread's agent (agentLineCounts), the newest message with a list
+// (messageListOf) or the newest `points:` update with a list (updateListOf).
+// The Task is the newest task line of the agent. The escape is the agent's
+// newest dropped line, or moved line to another thread, when no message of
+// the person came after it.
 func matterOf(conversationID string, rows []awid.InboxMessage, personID string, pair [2]string, reader threadIdentity) threadMatter {
 	person := resolveThreadPersonID(rows, personID)
 	var matter threadMatter
+	var message, update *listAt
 	escape, personSaid := -1, -1
 	for i, row := range rows {
-		if row.ConversationID != conversationID || row.MessageID == "" || row.DecryptError != "" {
+		if row.ConversationID != conversationID || row.MessageID == "" {
 			continue
 		}
 		if isPersonSender(row, person) {
-			if row.ThreadAct() == nil && !isPersonRename(row.Body) {
+			// A message of the person that this reader cannot decrypt still
+			// came after the agent's escape line: it counts.
+			if row.DecryptError != "" || (row.ThreadAct() == nil && !isPersonRename(row.Body)) {
 				personSaid = i
 			}
 			continue
 		}
-		if !agentLineCounts(row, person, pair, reader) {
+		if row.DecryptError != "" || !agentLineCounts(row, person, pair, reader) {
 			continue
 		}
 		switch threadLineKey(row.Body) {
 		case "points":
-			_, list, _ := strings.Cut(strings.ReplaceAll(row.Body, "\r\n", "\n"), "\n")
-			if points, ok := pointsOf(list); ok {
-				matter.points = points
+			if points, ok := updateListOf(row.Body); ok {
+				update = &listAt{points: points, at: row.CreatedAt}
 			}
 		case "task":
 			if value, ok := taskLineOf(row.Body); ok {
@@ -261,11 +191,12 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 				escape = i
 			}
 		case "":
-			if points, ok := pointsOf(row.Body); ok {
-				matter.points = points
+			if points, ok := messageListOf(row.Body); ok {
+				message = &listAt{points: points, at: row.CreatedAt}
 			}
 		}
 	}
+	matter.points, _ = pinList(message, update)
 	matter.escaped = escape >= 0 && escape > personSaid
 	return matter
 }

@@ -847,10 +847,11 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"which then reads as dropped, not as answered.\n\n" +
 		"In a thread with the person, an agent's resolve is refused while its matter is\n" +
 		"open: a thread under it that is not resolved (open_children), or, when the thread\n" +
-		"names no Task, a point of its newest list that is not done (open_points). When the\n" +
-		"matter was dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and\n" +
-		"then resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
-		"than the person's newest message lets the resolve pass too."
+		"names no Task, a point of the list that the app's pin shows that is not done\n" +
+		"(open_points). When the matter was dropped, --dropped \"<why>\" first sends the\n" +
+		"line `dropped: <why>`, and then resolves. A `dropped: ` or `moved: ` line of the\n" +
+		"thread's agent that is newer than the person's newest message lets the resolve\n" +
+		"pass too."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
