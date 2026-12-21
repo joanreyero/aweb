@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
@@ -344,6 +345,20 @@ func TestTiedAgentsOf(t *testing.T) {
 	var r *refusal
 	if !errors.As(err, &r) || r.code != codeAgentsCheckUnavailable || r.exit != exitParentCheckUnavailable || !strings.Contains(r.message, "(the framework failed)") {
 		t.Fatalf("a failed read: %+v; want %s with exit %d", err, codeAgentsCheckUnavailable, exitParentCheckUnavailable)
+	}
+	// A read that does not answer is cut at the deadline: the resolve does
+	// not wait on it.
+	previousTimeout := agentsCheckTimeout
+	t.Cleanup(func() { agentsCheckTimeout = previousTimeout })
+	agentsCheckTimeout = 20 * time.Millisecond
+	readStatusRows = func(ctx context.Context, _ string) ([]statusRow, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	_, err = tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
+	if !errors.As(err, &r) || r.code != codeAgentsCheckUnavailable || r.exit != exitParentCheckUnavailable ||
+		!strings.Contains(r.message, "(the framework's status did not answer within 20ms)") {
+		t.Fatalf("a read that does not answer: %+v; want %s with exit %d", err, codeAgentsCheckUnavailable, exitParentCheckUnavailable)
 	}
 }
 

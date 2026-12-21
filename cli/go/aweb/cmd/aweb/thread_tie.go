@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -256,6 +257,11 @@ func tiedAgentsIn(rows []statusRow, conversationID, self string) []tiedAgent {
 // read; tests may set it. When nil, the framework's own status is run.
 var readStatusRows func(ctx context.Context, deployment string) ([]statusRow, error)
 
+// agentsCheckTimeout bounds that read: a framework status that does not
+// answer must not hold a resolve. A read takes about a second; tests may set
+// it.
+var agentsCheckTimeout = 30 * time.Second
+
 // statusAgents is the agents of the framework's status answer, each with its
 // instance rows.
 type statusAgents struct {
@@ -280,6 +286,9 @@ func frameworkStatusRows(ctx context.Context, deployment string) ([]statusRow, e
 	cmd := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--dir", deployment)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// When the deadline kills it, a process that it started and that still
+	// holds its output does not hold the read.
+	cmd.WaitDelay = time.Second
 	runErr := cmd.Run()
 	return statusRowsOf(bytes.TrimSpace(stdout.Bytes()), runErr, strings.TrimSpace(stderr.String()))
 }
@@ -331,10 +340,16 @@ func tiedAgentsOf(ctx context.Context, home standinghome.Home, conversationID st
 	if read == nil {
 		read = frameworkStatusRows
 	}
-	rows, err := read(ctx, record.Workspace.Deployment)
+	readCtx, cancel := context.WithTimeout(ctx, agentsCheckTimeout)
+	defer cancel()
+	rows, err := read(readCtx, record.Workspace.Deployment)
 	if err != nil {
+		why := oneLineError(err)
+		if errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			why = fmt.Sprintf("the framework's status did not answer within %s", agentsCheckTimeout)
+		}
 		return nil, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
-			message: "the agents that work for this thread could not be read now (" + oneLineError(err) + "), so nothing was resolved; run the command again"}
+			message: "the agents that work for this thread could not be read now (" + why + "), so nothing was resolved; run the command again"}
 	}
 	return tiedAgentsIn(rows, conversationID, record.Instance), nil
 }

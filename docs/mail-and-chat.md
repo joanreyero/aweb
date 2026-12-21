@@ -1045,8 +1045,8 @@ The framework records the tie in the agent's own record, the `instance.json` of 
 as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
 and it is kept for the agent's whole life, across stop, start and refresh; an agent spawned
 with no `--for-thread` has none. `aweb status --json` gives each instance `forThread` (or
-`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`
-(`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
+`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`, or `null` when
+it cannot be told (`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
 has no place for them. Code: `cli/go/aweb/cmd/aweb/spawn_for_thread.go`.
 
 ### A new thread with the person
@@ -1099,8 +1099,8 @@ while the thread's matter is open, before the resolve is sent (exit 2, nothing s
   beside the error as `agents`, each with `name` and `liveState`. The client reads them with
   the framework's `status --json --dir <folder>`, for the organisation folder that its own
   record names (`workspace.deployment`); an identity with no record reads none. When that
-  read fails, nothing is resolved: `agents_check_unavailable`, exit 75, and the command can
-  be run again.
+  read fails, or does not answer within 30 seconds, nothing is resolved:
+  `agents_check_unavailable`, exit 75, and the command can be run again.
 - **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
   `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
   the Task, which the client does not read, so only its children and its agents are checked. The thread's
