@@ -943,8 +943,8 @@ A thread that only points into a loop keeps its parent.
 
 **Lines are not messages.** The threads rules define mails whose body, after any white space
 at its start, begins with a key, a colon and one space: `parent: `, `thinking: `, `points: `,
-`state: `, `starting: `, `title: `, `moved: `, `agent: ` and `task: ` (the one list is
-`threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). An agent's such mail is a line,
+`state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and `dropped: ` (the one
+list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). An agent's such mail is a line,
 and so is the person's rename: a mail of the person whose whole body, trimmed, is one
 `title: ` line. Any other mail of the person is a message, also one that starts with a key.
 A line is a line only in a thread that the person is in: the person sent or got that mail,
@@ -985,6 +985,52 @@ A caller that needs no adjusted count passes `--rows-only`: the command then lis
 service's rows as they are, reads no thread, and its JSON says `"rows_only": true`. Its
 unread counts and last lines then count and show an agent's lines. `--rows-only` and
 `--state` cannot be used together.
+
+### A resolve while its matter is open
+
+In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
+while the thread's matter is open, before the resolve is sent (exit 2, nothing sent;
+`cli/go/aweb/cmd/aweb/mail_resolve_open.go`). It checks, in this order:
+
+- **`open_children`:** a thread that this client sees, that is not resolved, and whose
+  `parent_conversation_id` is this thread ("Parent threads"). The message names each, `N open
+  threads under this one: <title> (<conversation_id>), ...`, and `--json` lists them beside
+  the error as `children`, each with `conversation_id` and `title`. The client walks its
+  threads newest activity first (`mail threads --state`), in pages of 100, and stops at the
+  first thread whose last mail is older than this thread's first mail (a child starts after
+  its parent), and after 20 pages.
+- **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
+  `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
+  the Task, which the client does not read, so only its children are checked. The thread's
+  points are its newest list with boxes: the newest of a `points: ` update with a list and a
+  message whose body holds `<items boxes>` (`boxes` is a bare attribute: any value counts).
+  Each list counts only from the thread's agent, in verified mail whose signature binds its
+  body. Every `<item>` of the list is read, also beyond the 40 that an app shows. An item is
+  done when it has `done` with any value but `false`; its name is its text, with each run of
+  white space made one space. The message names the points that are not done, `N open
+  points: <name>, ...`, and `--json` lists their names beside the error as `points`.
+
+A thread whose matter was dropped or moved says so, and then resolves. The resolve passes
+when the newest `dropped: ` or `moved: ` line of the thread's agent is newer than the
+person's newest message (an act of the person, as a resolve, a reopen or a rename, is no
+message). A `moved: ` line counts only when it names another conversation. A message of the
+person after it makes the line stale: the matter is open again.
+
+`aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
+<why>`, and then the resolve. The reason is trimmed, one line with no control character, and
+at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
+line's send fails, no resolve is sent. The person's own resolve (`--human`) is not checked,
+and takes no `--dropped`: a person's mail that starts with `dropped: ` is a message. A thread
+between two agents is not checked.
+
+**The dropped line.** A mail of an agent whose body, after any white space at its start,
+begins with `dropped: `. The reason is the rest of the first line, with the white space at
+both ends taken off, cut at 120 characters; later lines are dropped, and CRLF counts as LF.
+A line with no reason is no line. Only an agent's mail is a dropped line, and like each line
+it is never a message of the thread ("Lines are not messages"). The thread state (`mail show
+--json`, `mail threads --state --json`, and the answers of `ask`, `answer`, `withdraw`,
+`resolve` and `reopen`) gives the newest counted one as `dropped`, `{"reason": ...,
+"message_id": ...}`, or `null`. The text says it in one line.
 
 ### Inbox and read state
 
