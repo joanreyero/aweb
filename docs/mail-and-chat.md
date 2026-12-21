@@ -590,8 +590,9 @@ sends plaintext only, as a person does.
 
 1. `{"type":"ready","v":1,"team":"T"}`.
 2. A catch-up. For each thread that it reads, the newest activity first:
-   `{"type":"thread","thread":{…}}`, the row of `aweb mail threads --json`, and
-   then `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
+   `{"type":"thread","thread":{…}}`, the row of `aweb mail threads --json`
+   without what nobody checked (below), and then
+   `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
    the row of `aweb mail show --json` without `signed_payload`, `signature`
    and `encrypted_envelope`. `conversation_id` is always set; a mail of before
    conversations is not printed. Without `--since` it reads every thread
@@ -605,10 +606,12 @@ sends plaintext only, as a person does.
    2 minutes before it, so a mail line can come two times.
 4. Then it goes on: every line of `aweb events stream --json` as that command
    prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
-   …), and after a mail's event the mail's own `mail` line (or its
+   …), except what nobody checked of an `actionable_mail` line (below), and
+   after a mail's event the mail's own `mail` line (or its
    `withheld` line), read with one request. The `thread` line comes first
-   when the mail starts a thread that was not printed yet. A catch-up comes again after the service was not
-   reached, and each one ends with a new `synced` line.
+   when the mail starts a thread that was not printed yet. A catch-up comes
+   again after the service was not reached, and each one ends with a new
+   `synced` line.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
@@ -646,14 +649,32 @@ it, up to 1 minute (upstream's waits for the same mails); at most 20 of them,
 the oldest first, in one retry. Until its line is printed, the cursor of a
 `synced` line does not pass its time, so a start with that cursor reads it
 again; when its line is printed, a `synced` line with the cursor that moved
-follows. A
-mail that the service no longer gives is held no more, and stderr says so.
+follows. A mail that the service no longer gives is held no more, and stderr
+says so. At most 10 000 mails are held: a mail past that is not read again in
+this process, stderr says so, and the cursor of every later `synced` line
+stays at its time, so the next start reads it again.
 
-A `withheld` line covers the mail only. The `thread` line of its thread is the
-service's row, as for any thread: its `last_message_preview`,
-`last_message_from` and `subject` are the service's words, and can be those of
-a withheld mail. The `actionable_mail` event line of `aweb events stream` has
-the service's `subject` and `from_alias` too.
+**What nobody checked stays out of the other lines too**, so that a mail's
+content reaches the program only on its `mail` line:
+
+- A `thread` line has no `last_message_preview`, `last_message_from` and
+  `subject`: the service's words for the thread's newest mail, which the
+  client does not check. The program takes them from its `mail` lines.
+- A `thread` line has a `title` only when the client checked it: the subject
+  of the thread's first mail (`first_message_id`), when the client verified
+  that mail. The check uses the mails that were just read, or else one read of
+  that mail. The process remembers each title that it checked. A thread whose
+  first mail is withheld has no title. For an end-to-end encrypted first mail,
+  the title is the subject that the client decrypted. **A `thread` line
+  without `title` means that the title is not known: the program keeps the
+  one that it has.**
+- An `actionable_mail` line has no `subject` and no `from_address`. Its `raw`
+  keeps only `type`, `message_id`, `conversation_id`, `from_alias`,
+  `from_did`, `from_stable_id`, `priority`, `content_mode`,
+  `message_version`, `encrypted`, `unread_count`, `wake_mode`, `channel` and
+  `created_at`. Its `from_alias` is the service's word, not checked: it is a
+  hint of who wakes, and a program never shows it. The mail's own line, which
+  the client checked, follows.
 
 **The lines in:**
 
@@ -696,6 +717,7 @@ threads, and by hand with 50):
 | A mail comes in | 1, and 1 more when its thread is new |
 | A send into a printed thread | 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
+| The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
 | A mail whose evidence cannot be read for now | 1 for each retry of it, at most 20 in one retry |
 | An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes) |
 
