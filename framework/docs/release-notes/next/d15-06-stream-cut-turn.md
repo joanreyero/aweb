@@ -8,7 +8,8 @@
   message ID, with a record in `.aweb-stream/cut/`. The next start gives the
   agent one notice for it (`reply_cut`), right after the start's own prompt.
   The notice tells the agent to read the mail again, finish the reply, and
-  send it under that ID. A turn cut before any text gets the same notice,
-  which says that nothing was sent
+  send it under that ID. A stop during the notice's own turn leaves the
+  record, so the next start gives the notice again. A turn cut before any
+  text gets the same notice, which says that nothing was sent
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent that
   runs gets it with a refresh.

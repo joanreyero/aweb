@@ -668,10 +668,13 @@ Its limits:
   mail, its conversation and the file. It tells the agent to read the mail
   again (`mail show --message-id`), finish the reply, and send it under that
   message ID. A turn cut before any text gets the same notice with no file:
-  it says that nothing was sent, and the agent answers the mail. The record
-  goes when Claude takes the notice, so the notice comes once. A turn whose
-  text so far is `[no reply]` keeps nothing. A record that names a file
-  other than its own is named on the terminal and left in place.
+  it says that nothing was sent, and the agent answers the mail. A seat that
+  cannot choose a message ID is told to send it without one. The record goes
+  when the notice's own turn has its result: a stop during that turn, or a
+  result in an error, leaves it, and the next start gives the notice again.
+  Sent again under the same message ID, a reply is never sent twice. A turn
+  whose text so far is `[no reply]` keeps nothing. A record that names a
+  file other than its own is named on the terminal and left in place.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7

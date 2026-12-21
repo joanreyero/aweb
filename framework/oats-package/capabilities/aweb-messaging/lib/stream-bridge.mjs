@@ -83,7 +83,6 @@ export const IDLE_LINE = "state: idle";
 export const WORKING_EVERY_MS = 120_000;
 /** The longest answer of the gate's read of a thread that the bridge takes. */
 const SHOW_MAX_BYTES = 4 * 1024 * 1024;
-/** The extra turn of the gate (thread C): what the agent is asked, one time, and nothing else. */
 /** The notice of a turn that a stop or a crash cut (`cut`, a record of `.aweb-stream/cut/`): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file
  *  that holds the text written so far, or "" when the turn wrote none. */
@@ -91,10 +90,13 @@ export const cutNotice = ({ mail, conversation, messageId, file }) => {
   const client = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
   const where = `the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
   const read = `Read the mail again (${client} mail show --message-id ${mail})`;
+  // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
+  const unchosen = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
   return file
-    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}. ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}\n</channel>`
-    : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${client} mail reply ${mail} --body-file <a new file> --message-id ${messageId}\n</channel>`;
+    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}. ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
+    : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${client} mail reply ${mail} --body-file <a new file> --message-id ${messageId}${unchosen}\n</channel>`;
 };
+/** The extra turn of the gate (thread C): what the agent is asked, one time, and nothing else. */
 export const gateNotice = (conversationId) => `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${conversationId}), say what it waits for (aweb mail state waiting "<for what>" --conversation-id ${conversationId}), or resolve it (aweb mail resolve ${conversationId}).\n</channel>`;
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
@@ -680,7 +682,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       turn.taken = true;
       messages = 0;
       if (turn.record) store.give(turn.record);
-      if (turn.cut) { try { rmSync(turn.cut, { force: true }); } catch (error) { say(`the record ${turn.cut} could not be removed: ${oneLine(error.message)}`); } }
       if (turn.read) markRead(turn.read, turn.record, turn.key);
       startWorking(turn);
     };
@@ -931,6 +932,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       stopWorking(turn);
       io.stdout.write("\n");
       if (result.is_error) say(`the turn ended in an error: ${oneLine(result.result ?? result.subtype ?? "unknown")}`);
+      // A cut turn's notice is done when its own turn has a result. A stop before then, or a result
+      // in an error, leaves the record: the next start gives the notice again.
+      if (turn.cut && result.is_error) say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again`);
+      else if (turn.cut) { try { rmSync(turn.cut, { force: true }); } catch (error) { say(`the record ${turn.cut} could not be removed: ${oneLine(error.message)}`); } }
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve();
       if (turn.target) {
@@ -1209,8 +1214,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // marked read, so no start gives it again: the text so far is kept as a reply that was not sent
     // (`.aweb-stream/unsent/<mail id>.<message id>.md`, the drafts' ID), with a record in
     // `.aweb-stream/cut/`, and the next start gives Claude one notice for it (cutNotice), next after
-    // the start's own prompt. The record goes when Claude takes the notice. A turn whose text so far
-    // is the no-reply mark answers nothing, and keeps nothing. ----
+    // the start's own prompt. The record goes when the notice's own turn has a result that is not an
+    // error (finishTurn): a stop during that turn leaves it for the next start. A turn whose text so
+    // far is the no-reply mark answers nothing, and keeps nothing. ----
     const keepCut = (turn) => {
       const mail = turn.target.messageId, id = turn.draftId;
       const read = turn.text.read(true);
@@ -1300,7 +1306,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     claude.stdin.on("error", () => {});
     claude.once("error", (error) => { io.stderr.write(`aweb stream bridge: could not start ${claudePath}: ${error.message}\n`); finish(1); });
     claude.once("close", (code, signal) => {
-      const left = !current?.target ? "" : current.taken ? `; its turn on the mail ${current.target.messageId} was cut` : `; Claude did not take the mail ${current.target.messageId}: the next start gives it again`;
+      const left = current?.cut ? "; its turn on the notice of a cut turn was cut: the next start gives it again" : !current?.target ? "" : current.taken ? `; its turn on the mail ${current.target.messageId} was cut` : `; Claude did not take the mail ${current.target.messageId}: the next start gives it again`;
       say(`Claude ended (${signal ? `signal ${signal}` : `exit code ${code}`})${left}`);
       if (current?.target && current.taken) keepCut(current);
       finish(code ?? 1);
