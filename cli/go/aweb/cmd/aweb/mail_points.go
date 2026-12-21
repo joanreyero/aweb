@@ -19,11 +19,8 @@ import (
 //
 // The port works on bytes where the app works on UTF-16 code units. Every
 // delimiter it looks for is ASCII, so the two agree; the two lengths that
-// count characters (a tag's or an attribute's name) count UTF-16 units.
-//
-// Not ported: the app cuts a message's text at 20,000 characters, at a
-// grapheme boundary, before it reads a list; this client reads the whole
-// body.
+// count characters (a tag's or an attribute's name) count UTF-16 units. Both
+// read the whole body: the app's 20,000-character cut is for drawing only.
 
 // threadPoint is one point of a list with boxes (reyero.app-threads, "The
 // points of a thread"): its name, and whether it is done.

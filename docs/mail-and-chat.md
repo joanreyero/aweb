@@ -1061,9 +1061,6 @@ app's tests both read.
   white space at both ends taken off, is `false` in any letter case (`false`, `False`,
   `" false "`). Any other value, also `done` with no value, is done.
 
-One difference remains: the app cuts a message's text at 20,000 characters before it reads
-a list, and the client reads the whole body.
-
 ### Inbox and read state
 
 Read unread mail:
