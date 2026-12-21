@@ -748,24 +748,54 @@ define the `state: ` line. An agent says with it what is next in a thread
 with the person while no turn of its own runs:
 
 ```bash
-aweb mail state waiting "<for what>" --conversation-id <conversation_id>
+aweb mail state waiting ["<note>"] --on <thing> --conversation-id <conversation_id>
 aweb mail state idle --conversation-id <conversation_id>
 ```
 
-The command sends `state: waiting <for what>` or `state: idle` into the
-conversation, as `mail send --conversation-id` sends a mail: a line in an
-encrypted conversation is encrypted. `--conversation-id` is required. The
-note is one line of at most 120 characters, with no control character:
-`waiting` needs it, and `idle` takes none. Any other word is refused (exit 2),
-and nothing is sent: `working` and `read` are signs of a turn, which the
+A waiting line names what it waits for, and its wait ends when that ends.
+`--on` is one of:
+
+| `--on` | What the thread waits for | The ID's form |
+| --- | --- | --- |
+| `thread:<conversation_id>` | another thread | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` |
+| `agent:<name>` | an agent that has the work | `^[a-z0-9][a-z0-9-]{0,63}$` |
+| `task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$` (the `task: ` line's form) |
+
+The command sends `state: waiting <note>` (with no note, `state: waiting`),
+then LF, then `on: <kind>:<id>`, or `state: idle`, into the conversation, as
+`mail send --conversation-id` sends a mail: a line in an encrypted
+conversation is encrypted. A reader that knows only the first line drops every
+later one, so it still reads the state. `--conversation-id` is required. The
+note is optional: one line of at most 120 characters, with no control
+character. `idle` takes no note.
+
+Each refusal is exit 2, before any send:
+
+| Code | When |
+| --- | --- |
+| `waiting_names_nothing` | `waiting` with no `--on`. To wait for the person, ask a question instead (`aweb mail ask`). |
+| `waiting_on_invalid` | `--on` of any other form. |
+| `waiting_on_itself` | `thread:` names the thread's own conversation. |
+| `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
+| `idle_names_nothing` | `idle` with `--on`. |
+
+Only `agent:` reads before the send: the person's ID (`aweb who`), and the
+team's member of that name. A read that fails refuses with its error, and
+nothing is sent. Any other word is refused (exit 2, `error`), and nothing is
+sent: `working` and `read` are signs of a turn, which the
 [stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends.
 `--json` answers `message_id` and `conversation_id`. The command has no
 `--human`: only an agent's mail is a state line.
 
-On read, `thread.state` is `{"word": "waiting"|"idle", "note": ..., "message_id": ...}`:
+On read, `thread.state` is
+`{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
 the newest state line of these two words that counts. `note` is absent when
-the line has none, and the field is absent when no line counts. A line counts
-when both hold:
+the line has none, and the field is absent when no line counts. `on` is what a
+waiting line names: its second line, with the white space at both ends taken
+off, is `on: ` and a thing of the forms above; every later line is dropped.
+`on` is `null` for `idle`, for a waiting line from before the second line, and
+for a second line that is missing or of another form. A line counts when both
+hold:
 
 - It is verified (`verified` or `verified_custodial`), and its signature
   binds its body, as for a parent line.
