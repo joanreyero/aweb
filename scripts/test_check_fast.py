@@ -117,6 +117,7 @@ class TheMap(unittest.TestCase):
     def test_a_vector_is_looked_for_in_the_client_s_tests(self):
         vector = "docs/vectors/id-certificates-v1.json"
         self.assertEqual(plan(vector).named, {vector})
+        self.assertIn("channel-core", plan(vector).packages)
         self.assertIn(
             "cli/go/aweb/internal/personlocal/person_test.go",
             check_fast.tests_that_name({vector}),

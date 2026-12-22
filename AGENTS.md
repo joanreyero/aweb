@@ -27,6 +27,6 @@ not replace the full run.
   request's checks on GitHub.
 - **Load.** It runs 4 things at once, 2 above a load of 8, and does not start
   above 24 (`FAST_CHECK_ANY_LOAD=1` starts it).
-- **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`: 0 green, 1 red,
-  2 no merge base, 5 not started for the load, 6 green but the change needs the
-  full gate. `make` gives 2 for each of them but 0.
+- **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`:
+  0 green, 1 red, 2 no merge base, 5 not started for the load, 6 green but the
+  change needs the full gate. `make` gives 2 for each of them but 0.

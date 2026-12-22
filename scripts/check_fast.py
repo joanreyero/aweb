@@ -113,9 +113,8 @@ class Plan:
     python: dict[str, list[str]] = field(default_factory=dict)
     scripts: set[str] = field(default_factory=set)
     documents: bool = False
-    named: set[str] = field(
-        default_factory=set
-    )  # files that a test of the client can read by name
+    # Files that a test of the client can read by name.
+    named: set[str] = field(default_factory=set)
     left: set[str] = field(default_factory=set)
     unfollowed: list[str] = field(default_factory=list)
     with_slow: bool = False
@@ -138,7 +137,7 @@ def exit_of(green: bool, unfollowed: list[str]) -> int:
 def framework_tests_of(path: str, exists) -> set[str]:
     """The framework test files that carry the name of a changed file, of its capability, or of both.
 
-    `lib/hook-env.mjs` has `hook-env.test.mjs`; `capabilities/aweb-messaging/lib/stream-bridge.mjs` has
+    `lib/organisation.mjs` has `organisation.test.mjs`; `capabilities/aweb-messaging/lib/stream-bridge.mjs` has
     `aweb-messaging-stream-bridge.test.mjs`; `capabilities/aweb-memory/lib/memory.mjs` has `aweb-memory.test.mjs`.
     """
     if path.startswith("framework/test/") and path.endswith(".test.mjs"):
@@ -172,6 +171,7 @@ def plan_of(changed: list[str], exists) -> Plan:
         elif under(path, "docs", "test-vectors"):
             plan.documents = True
             plan.named.add(path)
+            plan.packages.add(CORE)  # its tests read the vectors too
             plan.left.add(READ_THE_DOCUMENTS)
         elif part == "framework" and not under(path, *FRAMEWORK_NOT_FOLLOWED):
             plan.framework = True
@@ -298,15 +298,12 @@ class Result:
     more: list = field(default_factory=list)  # jobs that this one made ready
 
 
-def call(command: list, cwd: Path = ROOT, env=None, **more):
-    """Runs a command, and gives back its exit code and what it printed, the two streams in one."""
+def call(command: list, cwd: Path = ROOT, env=None, as_one=False, **more):
+    """Runs a command and keeps what it printed. `as_one`: its errors stand between its output, for a reader.
+    Else they are apart: git and go print warnings and downloads there, beside a list that this program reads."""
+    errors = subprocess.STDOUT if as_one else subprocess.PIPE
     return subprocess.run(
-        command,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        **more,
+        command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=errors, **more
     )
 
 
@@ -346,7 +343,7 @@ def environment() -> dict[str, str]:
 def run(commands: list[list[str]], cwd: str, env: dict[str, str]) -> Result:
     """Runs the commands one after the other, and stops at the first that fails."""
     for command in commands:
-        done = call(command, ROOT / cwd, env, text=True)
+        done = call(command, ROOT / cwd, env, as_one=True, text=True)
         if done.returncode != 0:
             return Result(False, f"$ {' '.join(command)}\n{done.stdout}")
     return Result(True)
@@ -378,7 +375,7 @@ def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):
         guard = [sys.executable, ROOT / "scripts/test-egress/native.py", "--"]
         flags = ["-test.v=test2json", "-test.timeout=5m", "-test.paniconexit0"]
         only = ["-test.run", f"^({'|'.join(asked)})$"]
-        ran = call([*guard, binary, *flags, *only], ROOT / folder, env)
+        ran = call([*guard, binary, *flags, *only], ROOT / folder, env, as_one=True)
         # After the run, not around it: a test that test2json starts itself ignores an interrupt.
         read = call(
             ["go", "tool", "test2json"],
@@ -412,7 +409,7 @@ def go_list(env: dict[str, str]) -> list[dict]:
         ["go", "list", "-f", row, "./aweb/..."], ROOT / "cli/go", env, text=True
     )
     if listed.returncode != 0:
-        raise Unreadable(listed.stdout)
+        raise Unreadable(listed.stderr)
     packages = []
     for line in listed.stdout.splitlines():
         name, folder, deps, imports, tests = line.split("\t")
@@ -456,7 +453,8 @@ def go_checks(
         format = call(["gofmt", "-l", *go], env=env, text=True)
         if format.returncode or format.stdout:
             return Result(
-                False, f"gofmt -l names what is not formatted:\n{format.stdout}"
+                False,
+                f"gofmt -l names what is not formatted:\n{format.stdout}{format.stderr}",
             )
     parallel = ["-p", str(workers)]
     checks = [["go", "vet", *parallel, "./aweb/..."]]
@@ -489,7 +487,7 @@ def go_job(plan: Plan, workers: int, env: dict[str, str], scratch: Path):
                     [binary, "-test.list", "."], ROOT / package["Dir"], env, text=True
                 )
                 if names.returncode != 0:
-                    raise Unreadable(names.stdout)
+                    raise Unreadable(names.stdout + names.stderr)
                 tests = re.findall(r"^(?:Test|Example|Fuzz)\w*$", names.stdout, re.M)
                 slow = set() if plan.with_slow else left_as_slow(tests, plan.go)
                 slow_left += len(slow)
