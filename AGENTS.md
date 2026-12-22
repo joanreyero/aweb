@@ -12,18 +12,21 @@ to that branch. How the repository works is in
 line, committed or not, in one to two minutes. Run it before each push; it does
 not replace the full run.
 
-- **It runs** the client's vet and the tests of each changed Go package and of
-  the packages that import it; the framework's validate and check, and its tests
-  with the changed file's name; the changed package in `packages/`, with all that
+- **It runs** the format, the vet and the builds of the client, for Windows and
+  macOS too, and the tests of each changed Go package and of the packages that
+  import it; the framework's validate and check, and its tests with the changed
+  file's or capability's name; the changed package in `packages/`, with all that
   build `channel-core` in; a syntax and import check of changed Python; the
   documents' paths and links. The map is `plan_of` in `scripts/check_fast.py`.
 - **Green does not cover** what the last line names as left to the full run: the
-  client's tests that need PostgreSQL, the framework's other tests, the tests of
-  the server, awid and the key holder.
+  client's tests that need PostgreSQL, its slowest tests when the change is not
+  about them (`SLOW`; `python3 scripts/check_fast.py --slow` runs them), the
+  framework's other tests, the tests of the server, awid and the key holder.
 - **"This change needs the full gate"** says that the map cannot follow a changed
-  file, and the lines above it name the file.
+  file, and the lines above it name the file. The full gate is the pull
+  request's checks on GitHub.
 - **Load.** It runs 4 things at once, 2 above a load of 8, and does not start
   above 24 (`FAST_CHECK_ANY_LOAD=1` starts it).
-- **Exit codes** of `python3 scripts/check_fast.py [<base ref>]`: 0 green, 1 red,
+- **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`: 0 green, 1 red,
   2 no merge base, 5 not started for the load, 6 green but the change needs the
   full gate. `make` gives 2 for each of them but 0.

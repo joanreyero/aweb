@@ -16,6 +16,7 @@ change needs the full gate.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,8 +32,18 @@ GREEN, RED, NO_BASE, TOO_BUSY, NEEDS_THE_FULL_GATE = 0, 1, 2, 5, 6
 
 # The native client's Go code. What lies beside it in cli/go is the frozen aw, which this line does not change.
 CLIENT = "cli/go/aweb"
+MODULE = "github.com/awebai/aw/"
 # These two hold most of the client's test time, so their tests run in several processes at once.
 SPLIT = ("aweb/cmd/aweb", "aweb/internal/wake")
+# Packages whose tests read or build more than the package imports: two scan the whole client, and wake's build the
+# program and run its `wake` commands.
+READS = {
+    "aweb/internal/registrysel": CLIENT,
+    "aweb/internal/testhome": CLIENT,
+    "aweb/internal/wake": f"{CLIENT}/cmd/aweb/wake",
+}
+# The client's program is built for these too, and no workflow builds it for them.
+OTHER_SYSTEMS = ("windows", "darwin")
 # Tests that take from 24 s to 137 s each, most of it waiting (TestChannelStdio: 66 s together). Each runs only when the
 # change touches one of the paths that it names, or with --slow; else it is left to the full run, by number.
 SLOW = {
@@ -69,8 +80,16 @@ FRAMEWORK_NOT_FOLLOWED = (
     "framework/test/golden",
 )
 PYTHON_PARTS = ("server", "awid", "key-holder", "mailbox-verifier")
+IN_A_PACKAGE = re.compile(
+    rf"packages/({'|'.join((CORE, *BUILD_CORE_IN))})/(?:src|test|scripts)/.+"
+)
 # Its tests need no database and no service, and take 2 s. The other parts have no mark for such a test.
 RUNS_WITH_NO_SERVICE = "mailbox-verifier"
+
+# Where a changed .md is a document: the other trees hold copies and skills that their own checks compare.
+DOCUMENTS = ("docs", "changelog", "knowledge", "framework")
+READ_THE_DOCUMENTS = "the server's tests that read the documents"
+OF_THE_FRAMEWORK = "the framework's other tests"
 
 # A change to these changes what every test of their part runs on.
 MANIFESTS = {
@@ -100,6 +119,7 @@ class Plan:
     left: set[str] = field(default_factory=set)
     unfollowed: list[str] = field(default_factory=list)
     with_slow: bool = False
+    tested: list[str] = field(default_factory=list)  # the client's packages that ran
 
 
 def under(path: str, *trees: str) -> bool:
@@ -138,33 +158,33 @@ def plan_of(changed: list[str], exists) -> Plan:
         part = path.split("/")[0]
         if under(path, CLIENT):
             plan.go.append(path)
-        elif under(path, "changelog", "knowledge") or (
-            path.endswith(".md") and part not in PYTHON_PARTS
-        ):
+        elif path.endswith(".md") and (part in DOCUMENTS or path == name):
             plan.documents = True
-            if part == "framework":
+            if part == "docs":
+                plan.left.add(READ_THE_DOCUMENTS)
+            elif part == "framework":
                 plan.framework = True
-                plan.left.add("the framework's other tests")
-            if part in ("docs", "awid"):
-                plan.left.add("the server's tests that read the documents")
+                plan.left.add(OF_THE_FRAMEWORK)
+                if not under(path, "framework/docs"):
+                    plan.framework_tests |= framework_tests_of(path, exists)
         elif name in MANIFESTS or not exists(path):
             plan.unfollowed.append(path)
         elif under(path, "docs", "test-vectors"):
             plan.documents = True
             plan.named.add(path)
-            plan.left.add("the server's tests that read the documents")
+            plan.left.add(READ_THE_DOCUMENTS)
         elif part == "framework" and not under(path, *FRAMEWORK_NOT_FOLLOWED):
             plan.framework = True
             plan.framework_tests |= framework_tests_of(path, exists)
             plan.named.add(path)
-            plan.left.add("the framework's other tests")
-        elif part == "packages" and path.split("/")[1] in (CORE, *BUILD_CORE_IN):
-            package = path.split("/")[1]
+            plan.left.add(OF_THE_FRAMEWORK)
+        elif in_package := IN_A_PACKAGE.fullmatch(path):
+            package = in_package[1]
             plan.packages |= {CORE, *BUILD_CORE_IN} if package == CORE else {package}
         elif part in PYTHON_PARTS and path.endswith(".py"):
             plan.python.setdefault(part, []).append(path)
             if part != RUNS_WITH_NO_SERVICE:
-                plan.left.add(f"{part}'s tests")
+                plan.left.add(f"the tests of {part}")
         elif re.fullmatch(r"scripts/\w+\.py", path) and exists(
             test := f"scripts/test_{name.removeprefix('test_')}"
         ):
@@ -197,15 +217,19 @@ def go_packages_of(
 ) -> list[str]:
     """The Go packages whose tests bear on the change: each changed package, and each package that imports one.
 
-    `listed` is `go list -json` of the client, with each `Dir` relative to the repository. Nothing imports a test, so a
-    package of which only tests changed brings no other package with it.
+    `listed` is `go_list`'s answer. Nothing imports a test, so a package of which only tests changed brings no other
+    package with it.
     """
     by_folder = {p["Dir"]: p["ImportPath"] for p in listed}
     chosen = {
-        by_folder[package]
-        for f in reads_a_named_file
-        if (package := package_of(f, set(by_folder)))
+        p["ImportPath"]
+        for p in listed
+        if (tree := READS.get(p["ImportPath"].removeprefix(MODULE)))
+        and any(path.startswith(tree) for path in changed)
     }
+    for path in reads_a_named_file:
+        if package := package_of(path, set(by_folder)):
+            chosen.add(by_folder[package])
     code = set()
     for path in changed:
         if package := package_of(path, set(by_folder)):
@@ -215,7 +239,7 @@ def go_packages_of(
     deps = {p["ImportPath"]: {p["ImportPath"], *p.get("Deps", [])} for p in listed}
     for p in listed:
         used = set(deps[p["ImportPath"]])
-        for imported in (*p.get("TestImports", []), *p.get("XTestImports", [])):
+        for imported in p.get("TestImports", []):
             used |= deps.get(imported, set())
         if used & code:
             chosen.add(p["ImportPath"])
@@ -274,45 +298,46 @@ class Result:
     more: list = field(default_factory=list)  # jobs that this one made ready
 
 
-def git(*args: str, cwd: Path = ROOT) -> str:
+def call(command: list, cwd: Path = ROOT, env=None, **more):
+    """Runs a command, and gives back its exit code and what it printed, the two streams in one."""
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
-    ).stdout
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **more,
+    )
 
 
 def changed_since(base: str, cwd: Path = ROOT) -> list[str] | None:
     """Every path that differs from the merge base with `base`: committed, not committed, new and deleted."""
-    found = subprocess.run(
-        ["git", "merge-base", "HEAD", base], cwd=cwd, capture_output=True, text=True
-    )
+    found = call(["git", "merge-base", "HEAD", base], cwd, text=True)
     if found.returncode != 0:
         return None
-    differs = git(
-        "diff", "--name-only", "--no-renames", "-z", found.stdout.strip(), cwd=cwd
-    )
-    new = git("ls-files", "--others", "--exclude-standard", "-z", cwd=cwd)
-    return sorted({p for p in (differs + new).split("\0") if p})
+    changed = set()
+    for listing in (
+        ["diff", "--name-only", "--no-renames", "-z", found.stdout.strip()],
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+    ):
+        changed |= set(
+            call(["git", *listing], cwd, text=True, check=True).stdout.split("\0")
+        )
+    return sorted(changed - {""})
 
 
 def environment() -> dict[str, str]:
-    """This environment with no PostgreSQL in it, and with the Go that go.mod names."""
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("PGHOST", "DATABASE_URL", "REDIS_URL")
-    }
+    """This environment with no database in it, and with the Go that go.mod names."""
+    services = ("PGHOST", "DATABASE_URL", "REDIS_URL")
+    env = {k: v for k, v in os.environ.items() if k not in services}
     module = ROOT / "cli/go"
     if (
-        subprocess.run(
-            ["go", "version"], cwd=module, env=env, capture_output=True
-        ).returncode
-        != 0
+        shutil.which("mise")
+        and call(["sh", "-c", "go version"], module, env).returncode
     ):
         # Where mise holds several versions and names none for this folder, its `go` only fails.
         version = re.search(r"^go (\S+)", (module / "go.mod").read_text(), re.M)[1]
-        where = subprocess.run(
-            ["mise", "where", f"go@{version}"], capture_output=True, text=True
-        )
+        where = call(["mise", "where", f"go@{version}"], text=True)
         if where.returncode == 0:
             env["PATH"] = f"{where.stdout.strip()}/bin:{env['PATH']}"
     return env
@@ -321,14 +346,7 @@ def environment() -> dict[str, str]:
 def run(commands: list[list[str]], cwd: str, env: dict[str, str]) -> Result:
     """Runs the commands one after the other, and stops at the first that fails."""
     for command in commands:
-        done = subprocess.run(
-            command,
-            cwd=ROOT / cwd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        done = call(command, ROOT / cwd, env, text=True)
         if done.returncode != 0:
             return Result(False, f"$ {' '.join(command)}\n{done.stdout}")
     return Result(True)
@@ -343,164 +361,161 @@ def tests_that_name(paths: set[str]) -> set[str]:
     if not paths:
         return set()
     names = "|".join(re.escape(PurePosixPath(p).name) for p in paths)
-    found = subprocess.run(
-        ["git", "grep", "-lE", f'["`/]({names})["`]', "--", f"{CLIENT}/**_test.go"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
+    pattern = f'["`/]({names})["`]'
+    where = f"{CLIENT}/**_test.go"
+    return set(
+        call(["git", "grep", "-lE", pattern, "--", where], text=True).stdout.split()
     )
-    return set(found.stdout.split())
 
 
 def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):
+    """One process that runs these tests of a package. No test in it can call a public host."""
+
     def job() -> Result:
         asked = [t for t in tests if not t.startswith(REAL_STACK)]
         if not asked:
             return Result(True, left=len(tests))
-        guard = [sys.executable, str(ROOT / "scripts/test-egress/native.py"), "--"]
-        flags = [
-            "-test.v=test2json",
-            "-test.timeout=5m",
-            "-test.paniconexit0",
-            "-test.run",
-            f"^({'|'.join(asked)})$",
-        ]
-        ran = subprocess.run(
-            [*guard, str(binary), *flags],
-            cwd=ROOT / folder,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
+        guard = [sys.executable, ROOT / "scripts/test-egress/native.py", "--"]
+        flags = ["-test.v=test2json", "-test.timeout=5m", "-test.paniconexit0"]
+        only = ["-test.run", f"^({'|'.join(asked)})$"]
+        ran = call([*guard, binary, *flags, *only], ROOT / folder, env)
         # After the run, not around it: a test that test2json starts itself ignores an interrupt.
-        read = subprocess.run(
+        read = call(
             ["go", "tool", "test2json"],
-            cwd=ROOT / "cli/go",
-            env=env,
+            ROOT / "cli/go",
+            env,
             input=ran.stdout,
-            capture_output=True,
             check=True,
         )
-        events, noise = [], []
-        for event in map(json.loads, read.stdout.decode(errors="replace").splitlines()):
-            events.append(event)
-            if event["Action"] == "output" and not event.get("Test"):
-                noise.append(event["Output"].rstrip())
+        events = [json.loads(line) for line in read.stdout.splitlines()]
         result = read_go_events(asked, events)
-        said = "\n".join(
-            [*(f"{test}\n{text}" for test, text in result.red.items()), *noise]
+        rest = "".join(
+            e["Output"] for e in events if e["Action"] == "output" and "Test" not in e
         )
-        # The process fails for a test that needs PostgreSQL too. The guard's own words say that a test called a public host.
+        said = "".join(f"{test}\n{text}\n" for test, text in result.red.items()) + rest
+        # The process fails for a test that needs PostgreSQL too, so its exit code alone says nothing then.
         failed = (
             ran.returncode != 0
             and not result.left
-            or any(line.startswith(GUARD_REFUSED) for line in noise)
+            or any(w in rest for w in GUARD_REFUSED)
         )
-        return Result(
-            not result.red and not failed,
-            said,
-            result.left + len(tests) - len(asked),
-            result.passed,
-        )
+        left = result.left + len(tests) - len(asked)
+        return Result(not result.red and not failed, said, left, result.passed)
 
     return job
 
 
+def go_list(env: dict[str, str]) -> list[dict]:
+    """The packages of the client, each `Dir` relative to the repository."""
+    row = '{{.ImportPath}}\t{{.Dir}}\t{{join .Deps " "}}\t{{join .TestImports " "}} {{join .XTestImports " "}}\t{{len .TestGoFiles}}{{len .XTestGoFiles}}'
+    listed = call(
+        ["go", "list", "-f", row, "./aweb/..."], ROOT / "cli/go", env, text=True
+    )
+    if listed.returncode != 0:
+        raise Unreadable(listed.stdout)
+    packages = []
+    for line in listed.stdout.splitlines():
+        name, folder, deps, imports, tests = line.split("\t")
+        packages.append(
+            {
+                "ImportPath": name,
+                "Dir": str(Path(folder).relative_to(ROOT)),
+                "Deps": deps.split(),
+                "TestImports": imports.split(),
+                "Tested": tests != "00",
+            }
+        )
+    return packages
+
+
+class Unreadable(Exception):
+    """What `go list` or a test program said in place of its list."""
+
+
+def test_programs(packages: list[str], scratch: Path) -> dict[str, Path]:
+    """Where each package's test program is built. Go names it by the last part of the package's path, and refuses two
+    of one name in one folder."""
+    programs: dict[str, Path] = {}
+    for package in packages:
+        name = f"{PurePosixPath(package).name}.test"
+        same = sum(1 for program in programs.values() if program.name == name)
+        programs[package] = scratch / str(same) / name
+    return programs
+
+
+def go_checks(
+    plan: Plan, workers: int, env: dict[str, str], programs: dict[str, Path]
+) -> Result:
+    """The format of what changed, the vet and the other systems' builds of the whole client, and the test programs."""
+    go = [
+        f"{ROOT}/{path}"
+        for path in plan.go
+        if path.endswith(".go") and (ROOT / path).exists()
+    ]
+    if go:
+        format = call(["gofmt", "-l", *go], env=env, text=True)
+        if format.returncode or format.stdout:
+            return Result(
+                False, f"gofmt -l names what is not formatted:\n{format.stdout}"
+            )
+    parallel = ["-p", str(workers)]
+    checks = [["go", "vet", *parallel, "./aweb/..."]]
+    for system in OTHER_SYSTEMS:
+        checks.append(["env", f"GOOS={system}", "go", "build", *parallel, "./aweb/..."])
+    for folder in sorted({program.parent for program in programs.values()}):
+        packages = [
+            package for package, program in programs.items() if program.parent == folder
+        ]
+        checks.append(["go", "test", "-c", *parallel, "-o", f"{folder}/", *packages])
+    return run(checks, "cli/go", env)
+
+
 def go_job(plan: Plan, workers: int, env: dict[str, str], scratch: Path):
-    """Builds and vets the whole client, builds the chosen tests, and gives back their runs."""
+    """Checks and builds the client, and gives back the runs of the chosen packages' tests."""
 
     def job() -> Result:
-        module = ROOT / "cli/go"
-        fields = "-json=ImportPath,Dir,Deps,TestImports,XTestImports,TestGoFiles,XTestGoFiles"
-        out = subprocess.run(
-            ["go", "list", fields, "./aweb/..."],
-            cwd=module,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if out.returncode != 0:
-            return Result(False, out.stderr)
-        listed, at, text = [], 0, out.stdout
-        while at < len(text.rstrip()):
-            package, at = json.JSONDecoder().raw_decode(text, at)
-            at += len(text[at:]) - len(text[at:].lstrip())
-            listed.append(
-                package | {"Dir": str(Path(package["Dir"]).relative_to(ROOT))}
-            )
-        chosen = set(go_packages_of(plan.go, tests_that_name(plan.named), listed))
-        tested = [
-            p
-            for p in listed
-            if p["ImportPath"] in chosen
-            and (p.get("TestGoFiles") or p.get("XTestGoFiles"))
-        ]
-        changed = [
-            str(ROOT / p) for p in plan.go if p.endswith(".go") and (ROOT / p).exists()
-        ]
-        if changed:
-            unformatted = subprocess.run(
-                ["gofmt", "-l", *changed],
-                cwd=module,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            if unformatted.stdout or unformatted.returncode:
-                return Result(
-                    False, f"gofmt -w {unformatted.stdout}{unformatted.stderr}"
+        try:
+            listed = go_list(env)
+            chosen = go_packages_of(plan.go, tests_that_name(plan.named), listed)
+            tested = [p for p in listed if p["ImportPath"] in chosen and p["Tested"]]
+            programs = test_programs([p["ImportPath"] for p in tested], scratch)
+            result = go_checks(plan, workers, env, programs)
+            slow_left = 0
+            for package in tested if result.ok else []:
+                name = package["ImportPath"].removeprefix(MODULE)
+                plan.tested.append(name)
+                binary = programs[package["ImportPath"]]
+                names = call(
+                    [binary, "-test.list", "."], ROOT / package["Dir"], env, text=True
                 )
-        built = run([["go", "vet", "-p", str(workers), "./aweb/..."]], "cli/go", env)
-        if built.ok and tested:
-            names = [p["ImportPath"] for p in tested]
-            built = run(
-                [["go", "test", "-c", "-p", str(workers), "-o", f"{scratch}/", *names]],
-                "cli/go",
-                env,
-            )
-        if not built.ok:
-            return built
-        slow_left = 0
-        for p in tested:
-            name = p["ImportPath"].removeprefix("github.com/awebai/aw/")
-            binary = scratch / f"{PurePosixPath(name).name}.test"
-            lists = subprocess.run(
-                [binary, "-test.list", "."],
-                cwd=ROOT / p["Dir"],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            tests = [
-                t
-                for t in lists.stdout.split()
-                if t.startswith(("Test", "Example", "Fuzz"))
-            ]
-            slow = set() if plan.with_slow else left_as_slow(tests, plan.go)
-            slow_left += len(slow)
-            tests = [t for t in tests if t not in slow]
-            # More parts than workers, so that one long test does not hold a worker while the others stand idle.
-            shards = 2 * workers if name in SPLIT else 1
-            for i in range(shards):
-                label = name + (f" ({i + 1} of {shards})" if shards > 1 else "")
-                built.more.append(
-                    (label, go_test(binary, p["Dir"], tests[i::shards], env))
-                )
+                if names.returncode != 0:
+                    raise Unreadable(names.stdout)
+                tests = re.findall(r"^(?:Test|Example|Fuzz)\w*$", names.stdout, re.M)
+                slow = set() if plan.with_slow else left_as_slow(tests, plan.go)
+                slow_left += len(slow)
+                tests = [t for t in tests if t not in slow]
+                # More parts than workers, so that one long test does not hold a worker while the others stand idle.
+                parts = 2 * workers if name in SPLIT else 1
+                for i in range(parts):
+                    label = f"{name} ({i + 1} of {parts})" if parts > 1 else name
+                    result.more.append(
+                        (label, go_test(binary, package["Dir"], tests[i::parts], env))
+                    )
+        except Unreadable as error:
+            return Result(False, str(error))
         if slow_left:
             plan.left.add(f"{slow_left} slow tests of the client (--slow runs them)")
-        built.more.sort(key=lambda job: not job[0].startswith(SPLIT))
-        return built
+        result.more.sort(key=lambda job: not job[0].startswith(SPLIT))
+        return result
 
     return job
 
 
 def packages_job(packages: set[str], workers: int, env: dict[str, str]):
-    order = [p for p in (CORE, *BUILD_CORE_IN) if p in packages]
+    """Each package's build, which checks its types, and its tests; for channel-core also the client's copies of it."""
     commands = []
-    for package in order:
-        vitest = (
-            ["--", f"--maxWorkers={workers}"] if not package.startswith("pi-") else []
-        )
+    for package in (p for p in (CORE, *BUILD_CORE_IN) if p in packages):
+        vitest = [] if package.startswith("pi-") else ["--", f"--maxWorkers={workers}"]
         commands.append(["npm", "--prefix", f"packages/{package}", "test", *vitest])
     if CORE in packages:
         check = "scripts/check-aweb-channel-stdio-bundle.sh"
@@ -524,88 +539,64 @@ def installs_of(plan: Plan) -> list[list[str]]:
     if plan.packages and not (ROOT / "packages/pi-standing/node_modules").is_dir():
         installs.append(["make", "test-node-deps"])
     # The client's tests run the framework from this tree.
-    if (plan.framework or plan.go or plan.named) and not (
-        ROOT / "framework/node_modules"
-    ).is_dir():
-        installs.append(
-            [
-                "npm",
-                "--prefix",
-                "framework",
-                "ci",
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-            ]
-        )
+    runs_the_framework = plan.framework or plan.go or plan.named
+    if runs_the_framework and not (ROOT / "framework/node_modules").is_dir():
+        quiet = ["--ignore-scripts", "--no-audit", "--no-fund"]
+        installs.append(["npm", "--prefix", "framework", "ci", *quiet])
     return installs
 
 
 def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> list:
+    """Each thing to run, with its name. They do not touch each other's files, so they can run at once."""
     jobs = []
     if plan.go or tests_that_name(plan.named):
-        jobs.append(("the client's build and vet", go_job(plan, workers, env, scratch)))
-    if plan.framework:
-        for test in sorted(plan.framework_tests):
-            jobs.append(
-                (
-                    test,
-                    command(
-                        "framework",
-                        env,
-                        ["node", "--test", test.removeprefix("framework/")],
-                    ),
-                )
-            )
         jobs.append(
-            (
-                "the framework's validate and check",
-                command(
-                    "framework",
-                    env,
-                    ["npm", "run", "validate"],
-                    ["npm", "run", "check"],
-                ),
-            )
+            ("the client's format, vet and builds", go_job(plan, workers, env, scratch))
+        )
+    for test in sorted(plan.framework_tests):
+        node = ["node", "--test", test.removeprefix("framework/")]
+        jobs.append((test, command("framework", env, node)))
+    if plan.framework:
+        checks = [["npm", "run", "validate"], ["npm", "run", "check"]]
+        jobs.append(
+            ("the framework's validate and check", command("framework", env, *checks))
         )
     if plan.packages:
-        jobs.append(
-            (
-                f"packages: {', '.join(sorted(plan.packages))}",
-                packages_job(plan.packages, workers, env),
-            )
-        )
+        label = f"packages: {', '.join(sorted(plan.packages))}"
+        jobs.append((label, packages_job(plan.packages, workers, env)))
     for part, files in plan.python.items():
+        python = ["uv", "run", "--frozen", "python"]
         inside = [f.removeprefix(part + "/") for f in files]
-        tests = (
-            [["uv", "run", "--frozen", "pytest", "-q"]]
-            if part == RUNS_WITH_NO_SERVICE
-            else []
+        commands, label = (
+            [[*python, "-c", IMPORTS, *inside]],
+            f"{part}: syntax and import",
         )
-        imports = ["uv", "run", "--frozen", "python", "-c", IMPORTS, *inside]
-        jobs.append(
-            (
-                f"{part}: syntax and import{', tests' if tests else ''}",
-                command(part, env, imports, *tests),
+        if part == RUNS_WITH_NO_SERVICE:
+            commands, label = (
+                [*commands, [*python, "-m", "pytest", "-q"]],
+                f"{label}, tests",
             )
-        )
+        jobs.append((label, command(part, env, *commands)))
     for test in sorted(plan.scripts):
-        jobs.append(
-            (
-                test,
-                command(
-                    "scripts",
-                    env,
-                    [sys.executable, "-m", "unittest", PurePosixPath(test).stem],
-                ),
-            )
-        )
+        # As `make test-scripts` runs them.
+        unittest = [
+            "uv",
+            "run",
+            "--frozen",
+            "--project",
+            "server",
+            "python",
+            "-m",
+            "unittest",
+        ]
+        only = ["discover", "-s", "scripts", "-p", PurePosixPath(test).name]
+        jobs.append((test, command(".", env, [*unittest, *only])))
     if plan.documents:
         checks = [
             ["bash", "scripts/check-doc-paths.sh"],
             [sys.executable, "scripts/check-doc-links.py"],
-            ["make", "test-changelog-entries"],
         ]
+        checks.append(["make", "test-changelog-entries"])
         jobs.append(
             (
                 "the documents' paths and links, the changelog",
@@ -685,6 +676,8 @@ def main(argv: list[str]) -> int:
             )
     if left:
         plan.left.add(f"{left} tests of the client that need PostgreSQL")
+    if plan.framework and "aweb/cmd/aweb" not in plan.tested:
+        plan.left.add("the client's tests that run the framework")
     for path in plan.unfollowed:
         print(f"  not followed: {path}")
     load_now = os.getloadavg()[0]

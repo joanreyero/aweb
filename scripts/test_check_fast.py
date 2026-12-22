@@ -95,7 +95,7 @@ class TheMap(unittest.TestCase):
     def test_the_server_s_tests_are_named_as_left(self):
         got = plan("server/src/aweb/__init__.py")
         self.assertEqual(got.python, {"server": ["server/src/aweb/__init__.py"]})
-        self.assertIn("server's tests", got.left)
+        self.assertIn("the tests of server", got.left)
         self.assertEqual(
             plan("mailbox-verifier/tests/x.py", exists=lambda _: True).left, set()
         )
@@ -104,6 +104,15 @@ class TheMap(unittest.TestCase):
         got = plan("docs/mail-and-chat.md", "changelog/an-entry.md", "AGENTS.md")
         self.assertTrue(got.documents)
         self.assertEqual(got.unfollowed, [])
+
+    def test_a_guide_of_the_framework_does_not_select_the_test_with_its_name(self):
+        self.assertEqual(plan("framework/docs/capabilities.md").framework_tests, set())
+        inject = (
+            "framework/oats-package/capabilities/aweb-memory/injects/aweb-memory.md"
+        )
+        self.assertEqual(
+            plan(inject).framework_tests, {"framework/test/aweb-memory.test.mjs"}
+        )
 
     def test_a_vector_is_looked_for_in_the_client_s_tests(self):
         vector = "docs/vectors/id-certificates-v1.json"
@@ -135,6 +144,8 @@ class TheMap(unittest.TestCase):
             "packages/channel-core/package-lock.json",
             "packages/channel-core/src/gone.ts",
             "packages/claude-skills/x.json",
+            "packages/channel/skills/a/SKILL.md",
+            "server/README.md",
             "server/uv.lock",
             "server/src/aweb/migrations/x.sql",
             "scripts/thread-scenarios.sh",
@@ -179,11 +190,41 @@ class TheGoPackages(unittest.TestCase):
     def test_a_changed_test_brings_its_own_package_alone(self):
         self.assertEqual(self.of("cli/go/aweb/awid/did_test.go"), ["awid"])
 
+    def test_a_package_that_scans_or_builds_more_than_it_imports_comes_with_it(self):
+        scans = {
+            "ImportPath": f"{AW}/internal/registrysel",
+            "Dir": "cli/go/aweb/internal/registrysel",
+        }
+        wake = {"ImportPath": f"{AW}/internal/wake", "Dir": "cli/go/aweb/internal/wake"}
+        listed = [*self.LISTED, scans, wake]
+        for path, more in {
+            "alone/x.go": [scans],
+            "cmd/aweb/wake_run.go": [scans, wake],
+        }.items():
+            with self.subTest(path=path):
+                got = check_fast.go_packages_of([f"cli/go/aweb/{path}"], set(), listed)
+                self.assertEqual(
+                    [p for p in got if "/internal/" in p],
+                    [p["ImportPath"] for p in more],
+                )
+
+    def test_the_packages_of_that_list_are_in_the_client(self):
+        for package in (*check_fast.READS, *check_fast.SPLIT):
+            self.assertTrue(in_this_tree(f"cli/go/{package}"), package)
+
     def test_a_file_under_a_package_belongs_to_it(self):
         self.assertEqual(self.of("cli/go/aweb/alone/testdata/deep/x.json"), ["alone"])
 
     def test_a_test_that_reads_a_changed_file_brings_its_package(self):
         self.assertEqual(self.of(named=["cli/go/aweb/alone/x_test.go"]), ["alone"])
+
+    def test_two_packages_of_one_name_do_not_share_a_folder(self):
+        two = [AW, f"{AW}/chat", f"{AW}/cmd/aweb"]
+        programs = check_fast.test_programs(two, Path("/s"))
+        self.assertEqual(
+            [str(p) for p in programs.values()],
+            ["/s/0/aweb.test", "/s/0/chat.test", "/s/1/aweb.test"],
+        )
 
 
 class TheSlowTests(unittest.TestCase):
