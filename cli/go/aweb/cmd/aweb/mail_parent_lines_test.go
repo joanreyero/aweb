@@ -198,7 +198,7 @@ func TestThreadStateParentLinesAndQuestions(t *testing.T) {
 		if state.ParentConversationID != "" {
 			t.Fatalf("unknown person should fail visible and set nothing, got %q", state.ParentConversationID)
 		}
-		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, threadLines([]awid.InboxMessage{m1, p1}, "", binding, agent)); len(visible) != 2 {
+		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, threadLines("", binding, agent)); len(visible) != 2 {
 			t.Fatalf("unknown person should fail visible and keep both messages, got %d", len(visible))
 		}
 	})
@@ -231,7 +231,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	pair := [2]string{agent.id(), person.id()}
 
 	all := []awid.InboxMessage{agentMsg, agentParent, agentBadParent, personParentText}
-	visible := filterVisibleMessages(all, threadLines(all, personID, pair, person))
+	visible := filterVisibleMessages(all, threadLines(personID, pair, person))
 	if len(visible) != 2 || visible[0].MessageID != "m1" || visible[1].MessageID != "m4" {
 		t.Fatalf("filterVisibleMessages kept %+v, want [m1, m4]", visible)
 	}
@@ -257,7 +257,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        3,
 	}
 	read := []awid.InboxMessage{agentMsg, agentParent, agentBadParent}
-	applyVisibleThreadSummary(&item, read, threadLines(read, personID, pair, person), person)
+	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person)
 	if item.UnreadCount != 1 {
 		t.Fatalf("UnreadCount for person = %d, want 1", item.UnreadCount)
 	}
@@ -276,7 +276,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        1,
 	}
 	read = []awid.InboxMessage{agentParent, personUnread}
-	applyVisibleThreadSummary(&agentItem, read, threadLines(read, personID, pair, agent), agent)
+	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent)
 	if agentItem.UnreadCount != 1 {
 		t.Fatalf("agent's own outgoing parent line lowered UnreadCount to %d, want 1", agentItem.UnreadCount)
 	}

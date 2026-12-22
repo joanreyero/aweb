@@ -93,13 +93,15 @@ func lineCounts(msg awid.InboxMessage, person string, pair func() [2]string, rea
 	return agentLineCounts(msg, person, thread, reader)
 }
 
-// threadLines is lineCounts for the mail of one thread, whose pair is known:
-// messages are the thread's mail that the reader has, in which a question can
-// name the person when personID is empty (resolveThreadPersonID).
-func threadLines(messages []awid.InboxMessage, personID string, pair [2]string, reader threadIdentity) func(awid.InboxMessage) bool {
-	person := resolveThreadPersonID(messages, personID)
+// threadLines is lineCounts for the mail of one thread, whose pair is known.
+// personID is the person that the client established, and only that: a
+// question in the thread never names the person for hiding, as a mail of an
+// agent can ask another agent, and a line of the asker would then be hidden
+// from that agent (resolveThreadPersonID is for the folds of the thread's
+// state).
+func threadLines(personID string, pair [2]string, reader threadIdentity) func(awid.InboxMessage) bool {
 	return func(msg awid.InboxMessage) bool {
-		return lineCounts(msg, person, func() [2]string { return pair }, reader)
+		return lineCounts(msg, personID, func() [2]string { return pair }, reader)
 	}
 }
 

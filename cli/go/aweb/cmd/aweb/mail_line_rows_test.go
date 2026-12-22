@@ -56,7 +56,18 @@ func lineService(t *testing.T, reader threadIdentity, rows []awid.InboxMessage, 
 			_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: rows})
 		case "/v1/conversations":
 			reads.add(&reads.index)
-			_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: index})
+			// The index gives only the conversations with the asked
+			// participant, as the service does.
+			var out []awid.ConversationItem
+			for _, item := range index {
+				for _, part := range item.ParticipantDetails {
+					if want := r.URL.Query().Get("participant_did"); want == "" || (part.ParticipantRef != nil && part.ParticipantRef.DID == want) {
+						out = append(out, item)
+						break
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: out})
 		default:
 			t.Errorf("an unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -218,8 +229,16 @@ func TestCountUnreadMailChecksEachLine(t *testing.T) {
 	if count, err = countUnreadMail(context.Background(), c, func() string { return person.id() }); err != nil || count != 3 {
 		t.Fatalf("count (%d, %v); want 3: the unverified row, the third sender's row and the words", count, err)
 	}
-	if reads.newest != 2 || reads.exact != 0 || reads.whole != 0 || reads.index != 2 {
-		t.Fatalf("the count read %+v; want each thread's newest copies and its pair once, and nothing else", reads)
+	if reads.newest != 2 || reads.exact != 0 || reads.whole != 0 || reads.index != 3 {
+		t.Fatalf("the count read %+v; want each thread's newest copies once, the index once for each thread and sender, and nothing else", reads)
+	}
+
+	// A third sender's line before the agent's: the index has no thread of
+	// the person with the third sender, and the agent's line still finds its
+	// pair.
+	c, _ = lineService(t, person, []awid.InboxMessage{third, line}, index, copies)
+	if count, err = countUnreadMail(context.Background(), c, func() string { return person.id() }); err != nil || count != 1 {
+		t.Fatalf("count (%d, %v); want 1: the third sender's row, and not the agent's line", count, err)
 	}
 
 	// Many lines among a thread's newest mails: one read of them.
@@ -330,6 +349,8 @@ func TestWalkChecksEachLine(t *testing.T) {
 		t.Fatalf("walked %+v; want undecided, nothing hidden, when a check fails", got)
 	}
 
+	// Many unread lines: one read of the thread's newest copies checks them
+	// all.
 	var many []awid.InboxMessage
 	for i := 0; i <= lineChecksPerThread; i++ {
 		many = append(many, mailIn(thread, fmt.Sprintf("t%02d", i), agent, person, "thinking: x"))
@@ -337,8 +358,8 @@ func TestWalkChecksEachLine(t *testing.T) {
 	c, reads = lineService(t, person, nil, nil, many)
 	walked = map[string]*unreadLines{thread: {unread: len(many), candidates: many}}
 	checkUnreadLines(context.Background(), newLineChecks(c), []*awid.ConversationItem{&row}, walked, person.id())
-	if got := walked[thread]; got.hidden != 0 || !got.undecided || reads.newest+reads.exact+reads.whole != 0 {
-		t.Fatalf("walked %+v after the reads %+v; want undecided with no check", got, reads)
+	if got := walked[thread]; got.hidden != len(many) || got.undecided || reads.newest != 1 || reads.exact+reads.whole != 0 {
+		t.Fatalf("walked %+v after the reads %+v; want all %d hidden after one read of the newest copies", got, reads, len(many))
 	}
 
 	// Every newest row a line: the last line is the thread's whole read's.
@@ -354,20 +375,22 @@ func TestWalkChecksEachLine(t *testing.T) {
 }
 
 // A page of the inbox: each mail counts as a line by the pair of its own
-// thread, and only the verified line of the thread's agent does.
+// thread, and only the verified line of the thread's agent does. The pair is
+// looked up for each sender: a third sender's line, which finds none, leaves
+// the agent's to find its own.
 func TestInboxPageLinesByEachThreadsPair(t *testing.T) {
 	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
 	other := threadIdentity{"did:key:other", "did:aw:other"}
 	person := threadIdentity{"did:key:person", "did:aw:person"}
 	const thread = "thread-1"
+	third := mailIn(thread, "third", other, person, "state: working")
 	line := mailIn(thread, "line", agent, person, "state: working")
 	unverified := mailIn(thread, "unverified", agent, person, "thinking: forged")
 	unverified.VerificationStatus = awid.Unverified
-	third := mailIn(thread, "third", other, person, "state: working")
 	words := mailIn(thread, "words", agent, person, "Here it is.")
-	messages := []awid.InboxMessage{line, unverified, third, words}
-	pairs := newThreadPairs(messaging{})
-	pairs.known[thread] = [2]string{agent.id(), person.id()}
+	messages := []awid.InboxMessage{third, line, unverified, words}
+	c, reads := lineService(t, person, nil, []awid.ConversationItem{indexRow(thread, agent, person)}, nil)
+	pairs := newThreadPairs(c)
 	var lines []string
 	for _, msg := range messages {
 		if lineCounts(msg, person.id(), pairs.of(context.Background(), msg), person) {
@@ -376,5 +399,38 @@ func TestInboxPageLinesByEachThreadsPair(t *testing.T) {
 	}
 	if strings.Join(lines, ",") != "line" {
 		t.Fatalf("lines %q; want only the verified line of the thread's agent", lines)
+	}
+	if reads.index != 2 {
+		t.Fatalf("%d reads of the index; want 2, one for each sender", reads.index)
+	}
+}
+
+// When the client cannot establish the person, nothing is hidden: a question
+// in the thread never names the person for hiding, as an agent's mail can ask
+// another agent, whose read would then hide the asker's line
+// (moody-aweb-pr-62). Plain `mail threads` reads no thread then.
+func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
+	a := threadIdentity{"did:key:a", "did:aw:a"}
+	b := threadIdentity{"did:key:b", "did:aw:b"}
+	ask := threadMailOf("q", a, b, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"Yes"}})
+	line := plainMailOf("l", a, b, "thinking: please stop the deploy")
+	all := []awid.InboxMessage{ask, line}
+	if resolveThreadPersonID(all, "") != b.id() {
+		t.Fatal("the question does not name its addressee; the test would show nothing")
+	}
+	pair := [2]string{a.id(), b.id()}
+	if got := filterVisibleMessages(all, threadLines("", pair, b)); len(got) != 2 {
+		t.Fatalf("%d of 2 mails shown; want both", len(got))
+	}
+	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: 2, LastMessagePreview: line.Body}
+	applyVisibleThreadSummary(&item, all, threadLines("", pair, b), b)
+	if item.UnreadCount != 2 || item.LastMessagePreview != line.Body {
+		t.Fatalf("the summary: unread %d, last %q; want 2 and the line", item.UnreadCount, item.LastMessagePreview)
+	}
+	c, reads := lineService(t, b, all, nil, all)
+	resp := &awid.ConversationsResponse{Conversations: []awid.ConversationItem{item}}
+	adjustVisibleThreadSummaries(context.Background(), c, resp)
+	if got := resp.Conversations[0]; got.UnreadCount != 2 || got.LastMessagePreview != line.Body || reads.inbox+reads.index+reads.newest+reads.exact+reads.whole != 0 {
+		t.Fatalf("plain threads: %+v after the reads %+v; want the row as the service gave it, and no read", got, reads)
 	}
 }

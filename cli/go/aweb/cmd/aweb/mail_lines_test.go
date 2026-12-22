@@ -269,16 +269,16 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 	all = append(all, personWords)
 
 	pair := [2]string{agent.id(), person.id()}
-	visible := filterVisibleMessages(all, threadLines(all, person.id(), pair, person))
+	visible := filterVisibleMessages(all, threadLines(person.id(), pair, person))
 	if len(visible) != 2 || visible[0].MessageID != "m1" || visible[1].MessageID != "m2" {
 		t.Fatalf("visible %+v; want m1 and m2", visible)
 	}
-	if got := filterVisibleMessages(all, threadLines(all, person.id(), [2]string{}, agent)); len(got) != 2 {
+	if got := filterVisibleMessages(all, threadLines(person.id(), [2]string{}, agent)); len(got) != 2 {
 		// The agent reads with no pair: only its own lines count, and every
 		// line here is its own.
 		t.Fatalf("the agent's read keeps %d; want m1 and m2", len(got))
 	}
-	if got := filterVisibleMessages(all, threadLines(all, person.id(), [2]string{}, person)); len(got) != len(all) {
+	if got := filterVisibleMessages(all, threadLines(person.id(), [2]string{}, person)); len(got) != len(all) {
 		// The person reads with no pair: no line is the person's own.
 		t.Fatalf("the person's read with no pair keeps %d of %d; want all", len(got), len(all))
 	}
@@ -299,7 +299,7 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 	lines := all[1 : len(all)-1]
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: 1 + len(lines),
 		LastMessageAt: lines[len(lines)-1].CreatedAt, LastMessagePreview: lines[len(lines)-1].Body}
-	applyVisibleThreadSummary(&item, all[:len(all)-1], threadLines(all, person.id(), pair, person), person)
+	applyVisibleThreadSummary(&item, all[:len(all)-1], threadLines(person.id(), pair, person), person)
 	if item.UnreadCount != 1 || item.LastMessagePreview != "The one message." {
 		t.Fatalf("the thread's summary: unread %d, last %q; want 1, %q", item.UnreadCount, item.LastMessagePreview, "The one message.")
 	}
@@ -325,14 +325,14 @@ func TestLinesBetweenAgentsAreMessages(t *testing.T) {
 	}
 	for _, pair := range [][2]string{{agent.id(), other.id()}, {}, {agent.id(), person.id()}} {
 		for _, reader := range []threadIdentity{agent, other} {
-			if visible := filterVisibleMessages(all, threadLines(all, person.id(), pair, reader)); len(visible) != len(all) {
+			if visible := filterVisibleMessages(all, threadLines(person.id(), pair, reader)); len(visible) != len(all) {
 				t.Fatalf("pair %v, reader %v: %d of %d mails shown; want all", pair, reader, len(visible), len(all))
 			}
 		}
 	}
 	last := all[len(all)-1]
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: len(all), LastMessageAt: last.CreatedAt, LastMessagePreview: last.Body}
-	applyVisibleThreadSummary(&item, all, threadLines(all, person.id(), [2]string{agent.id(), other.id()}, other), other)
+	applyVisibleThreadSummary(&item, all, threadLines(person.id(), [2]string{agent.id(), other.id()}, other), other)
 	if item.UnreadCount != len(all) || item.LastMessagePreview != last.Body {
 		t.Fatalf("the thread's summary: unread %d, last %q; want %d, %q", item.UnreadCount, item.LastMessagePreview, len(all), last.Body)
 	}

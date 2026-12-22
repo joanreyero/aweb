@@ -39,14 +39,14 @@ const threadNewestReads = 8
 //     when the reader's checked copy of its mail counts as a line
 //     (lineCounts, by the row's pair): one checked read of the thread's
 //     newest mails (lineChecks), after the walk and after the side-by-side
-//     reads, one thread at a time, for at most lineChecksPerThread rows of one
-//     thread;
+//     reads, one thread at a time;
 //   - a thread is read whole, as before, when the person cannot be known
 //     without it, the walk did not see all its unread mail, a mail of it is
 //     encrypted (a row cannot be read), its last line is empty, a row read
 //     is a line that names neither the person as sender nor as recipient
-//     (lineClass: undecided), it has more rows to check than
-//     lineChecksPerThread, or a check cannot be read.
+//     (lineClass: undecided), more than lineChecksPerThread of its newest rows
+//     may be lines before its last message, or a check cannot be read. With
+//     no person, nothing is a line, and no thread is read.
 //
 // The rows are read with no identity check, as `inbox --count-only` reads
 // them: a row alone decides only that a mail is a message. The counts and
@@ -59,8 +59,8 @@ func adjustVisibleThreadSummaries(ctx context.Context, c messaging, resp *awid.C
 	}
 	personID := c.threadPersonID(ctx)
 	if personID == "" {
-		// The person may be named only by a question in the thread.
-		adjustByWholeReads(ctx, c, rows)
+		// With no person, nothing is a line (threadLines): the rows stay as
+		// the service gives them.
 		return
 	}
 	checks := newLineChecks(c)
@@ -181,7 +181,7 @@ func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.Conversat
 			continue
 		}
 		pair := nativeThreadPair(row, row.ConversationID, reader.id())
-		applyVisibleThreadSummary(row, messages, threadLines(messages, c.threadPersonID(ctx), pair, reader), reader)
+		applyVisibleThreadSummary(row, messages, threadLines(c.threadPersonID(ctx), pair, reader), reader)
 	}
 }
 
@@ -275,18 +275,13 @@ func walkUnreadLines(ctx context.Context, c messaging, checks *lineChecks, rows 
 
 // checkUnreadLines counts, for each thread that the walk saw, the candidates
 // whose checked copy counts as a line (countedLines, by the row's pair), one
-// thread after another. A thread with more candidates than
-// lineChecksPerThread, or whose checks cannot be read, is undecided: its whole
-// read settles it.
+// thread after another. A thread whose checks cannot be read is undecided: its
+// whole read settles it.
 func checkUnreadLines(ctx context.Context, checks *lineChecks, rows []*awid.ConversationItem, walked map[string]*unreadLines, personID string) {
 	self := checks.c.identity().id()
 	for _, row := range rows {
 		counted := walked[row.ConversationID]
 		if counted == nil || len(counted.candidates) == 0 || counted.undecided || counted.unreadable {
-			continue
-		}
-		if len(counted.candidates) > lineChecksPerThread {
-			counted.undecided = true
 			continue
 		}
 		pair := nativeThreadPair(row, row.ConversationID, self)

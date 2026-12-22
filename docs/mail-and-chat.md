@@ -1188,8 +1188,7 @@ each thread's unread lines from it, until each row's `unread_count` is accounted
 of a count only after the reader's own copy of the mail, read with its identity checked, counts
 as a line (`lineChecks`, `cli/go/aweb/cmd/aweb/mail_line_rows.go`). The copies come from one
 checked read of the thread's newest 100 mails, made once for the command, for its unread rows
-and its newest rows together; the walk checks at most 4 rows of one thread
-(`lineChecksPerThread`), and a thread with more, or whose check cannot be read, is read whole.
+and its newest rows together; a thread whose check cannot be read is read whole.
 `mail inbox --count-only` checks such rows the same way, after its walk of the inbox: one
 checked read of the newest 100 mails of each thread that has such a row, and one read of the
 conversation index for the thread's pair (the person's inbox only); a row that the newest 100
@@ -1204,9 +1203,11 @@ each mail's sender, and stays one thread at a time. A row names the sender and t
 knows, so it decides a line only when it names the person. A thread is still read whole,
 as before, when the walk did not see all its unread mail, a mail of it is encrypted, its
 last line is empty, a line in it names neither the person as sender nor as recipient (a
-line between two agents, or a row whose recipient the service did not name), it has more
-rows to check than `lineChecksPerThread`, a check cannot be read, or the person can be known
-only from the thread. The counts and last lines are those of whole
+line between two agents, or a row whose recipient the service did not name), more than 4 of
+its newest rows may be lines before its last message (`lineChecksPerThread`), or a check
+cannot be read. When the person cannot be established, nothing is a line, and the walk reads
+no thread: a question in a thread never names the person for hiding, as an agent's mail can
+ask another agent. The counts and last lines are those of whole
 reads (`TestThreadSummariesWalkMatchesWholeReads`, and on the service
 `TestThreadListWalkMatchesWholeReadsOnTheService`, against `mail threads --state`).
 

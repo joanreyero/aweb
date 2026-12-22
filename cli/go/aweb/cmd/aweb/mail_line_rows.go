@@ -14,12 +14,12 @@ import (
 // identity checked, and that copy counts (Task task-hermione-100). A row whose
 // copy cannot be read is counted: an unchecked row is never taken out.
 
-// lineChecksPerThread bounds the rows of one thread that the walk of `mail
-// threads` checks (a thread with more is left to its whole read,
-// adjustByWholeReads), and the rows of one thread that a check reads one by
+// lineChecksPerThread bounds the rows of one thread that a check reads one by
 // one (Client.Message) when the thread's newest checked page does not hold
 // them: with more, it reads the thread whole, once, in pages of 500
-// (readConversation).
+// (readConversation). The walk of `mail threads` also reads at most this many
+// newest rows that may be lines before a thread's last message
+// (readLastMessageRows); a thread with more is left to its whole read.
 const lineChecksPerThread = 4
 
 // checkedNewestPage is how many of a thread's newest mails one checked read
@@ -184,36 +184,45 @@ func addCopies(copies map[string]awid.InboxMessage, conversationID string, messa
 }
 
 // threadPairs gives each conversation's pair from the conversation index
-// (findConversationWithPeer, nativeThreadPair), read once for each
-// conversation of a command and only when a line's count needs it
-// (lineCounts). A conversation that the index does not give has no pair: then
-// only the reader's own lines count (stateLineFromParty).
+// (findConversationWithPeer, nativeThreadPair), read only when a line's count
+// needs it (lineCounts), and once for each conversation and peer of a
+// command: the index is asked for the conversation with the mail's other
+// party. A conversation that the index does not give with that peer has no
+// pair for that mail: then only the reader's own lines count
+// (stateLineFromParty). A third sender's line finds no pair, and leaves the
+// pair of the thread's agent to be found by its own lines.
 type threadPairs struct {
 	c     messaging
-	known map[string][2]string
+	known map[threadPeer][2]string
 }
 
+// threadPeer is a conversation and the other party of a mail of it.
+type threadPeer struct{ conversation, peer string }
+
+// newThreadPairs is c's lookup of pairs, empty. With known, the test gives
+// the pairs itself.
 func newThreadPairs(c messaging) *threadPairs {
-	return &threadPairs{c: c, known: map[string][2]string{}}
+	return &threadPairs{c: c, known: map[threadPeer][2]string{}}
 }
 
 // of is the pair of msg's thread, as lineCounts asks it.
 func (p *threadPairs) of(ctx context.Context, msg awid.InboxMessage) func() [2]string {
 	return func() [2]string {
-		if pair, ok := p.known[msg.ConversationID]; ok {
-			return pair
-		}
 		self := p.c.identity().id()
 		sender, recipient := signedParentParties(msg)
 		peer := sender
 		if sender == self {
 			peer = recipient
 		}
-		var pair [2]string
-		if peer != "" && peer != self {
-			pair = nativeThreadPair(findConversationWithPeer(ctx, p.c, msg.ConversationID, peer), msg.ConversationID, self)
+		if peer == "" || peer == self {
+			return [2]string{}
 		}
-		p.known[msg.ConversationID] = pair
+		key := threadPeer{msg.ConversationID, peer}
+		if pair, ok := p.known[key]; ok {
+			return pair
+		}
+		pair := nativeThreadPair(findConversationWithPeer(ctx, p.c, msg.ConversationID, peer), msg.ConversationID, self)
+		p.known[key] = pair
 		return pair
 	}
 }
