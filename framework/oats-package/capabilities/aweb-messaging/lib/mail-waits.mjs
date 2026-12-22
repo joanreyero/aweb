@@ -1,10 +1,16 @@
-// Claude's `PostToolUse` hook behind the stream bridge: it tells the agent, in its running turn,
-// that a message waits for that turn's end (docs/aweb-messaging.md, "The stream form", the limit
-// "A mail does not interrupt a turn"). The bridge gives a message to Claude only between turns,
+// Claude's `PostToolUse` hook behind the stream bridge: it tells the agent two things in its running
+// turn. First, that a text before the tool call was lost (tellLost, below). Second, that a message
+// waits for that turn's end (docs/aweb-messaging.md, "The stream form", the limit "A mail does not
+// interrupt a turn"), which is the rest of this text. The bridge gives a message to Claude only between turns,
 // and a turn can last hours; without this an agent that asked a question and worked on did not
 // know that the answer was in (weasley-record-store, 20 December 2026: 54 minutes).
 //
 //   node bin/mail-waits.mjs <home>/.aweb-stream/waiting
+//
+// A text that was lost: the bridge writes one empty file for each into `.aweb-stream/lost/`, beside
+// the waiting store (lib/stream-bridge.mjs, LostTexts). The hook removes the files that it finds and
+// adds one fixed text for them (LOST_TEXT). The remove is the claim, so of several runs at once only
+// one tells. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
 //
 // The bridge starts Claude with this hook (`--settings`), and names its own waiting store
 // (lib/stream-bridge.mjs, WaitingStore). For each record in state `waiting` that it has not told
@@ -34,7 +40,7 @@
 // backstop; it can fire only while the input is read, before the lock is taken. Claude ends the
 // hook at the 2 s that the bridge gives it: then `told` is not written, and the lock is taken over
 // after LOCK_STALE_MS.
-import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -98,6 +104,28 @@ export function waitingContext(lines) {
   return shown.join("\n");
 }
 
+/** What the agent is told when a text before the tool call was lost: fixed words, never the summary's. */
+export const LOST_TEXT = "If you wrote words for the reader right before this tool call, they did not reach the reader: a longer text there can be lost. Write only those words again, one time, in your final answer after your last tool call. What you wrote at another place of this turn reached the reader, unless a note like this one came after it: do not write it again. If the mail needs no reply, your whole answer is still exactly [no reply].";
+
+/** LOST_TEXT when the bridge says that a text was lost, beside the waiting store `dir`, and "" else.
+ *  Each file of the bridge tells one time: this removes it. */
+export function tellLost(dir) {
+  if (!isStore(dir)) return "";
+  const lost = join(dirname(dir), "lost");
+  let claimed = 0;
+  try {
+    if (!privateFolder(dirname(dir)) || !privateFolder(lost)) return "";
+    for (const name of readdirSync(lost)) {
+      if (!UUID.test(name)) continue;
+      try { unlinkSync(join(lost, name)); claimed += 1; } catch { /* another run took it */ }
+    }
+  } catch { /* none */ }
+  return claimed ? LOST_TEXT : "";
+}
+
+/** Whether `dir` is the path of a bridge's waiting store. */
+const isStore = (dir) => typeof dir === "string" && isAbsolute(dir) && basename(dir) === "waiting" && basename(dirname(dir)) === ".aweb-stream";
+
 /** Whether `path` is a folder of this user that nobody else may write or read (mode 0700). */
 function privateFolder(path) {
   const stat = lstatSync(path);
@@ -126,7 +154,7 @@ function takeLock(file, now = Date.now()) {
  * `deadline` (a time of `now`): the records that it did not read wait for the next call.
  */
 export function tellWaiting(dir, { deadline = Infinity, now = Date.now } = {}) {
-  if (typeof dir !== "string" || !isAbsolute(dir) || basename(dir) !== "waiting" || basename(dirname(dir)) !== ".aweb-stream") return "";
+  if (!isStore(dir)) return "";
   const stream = dirname(dir);
   if (!privateFolder(stream) || !privateFolder(dir)) return "";
   const lock = join(stream, "told.lock");
@@ -211,7 +239,10 @@ export async function main(argv = process.argv.slice(2), out = process.stdout, i
   try {
     const deadline = now() + WORK_LIMIT_MS;
     if (!ownTurn(await input(deadline))) return;
-    const context = tellWaiting(argv[0], { deadline, now });
+    const lost = tellLost(argv[0]);
+    let waiting = "";
+    try { waiting = tellWaiting(argv[0], { deadline, now }); } catch { /* the lost text is told alone */ }
+    const context = [lost, waiting].filter(Boolean).join("\n");
     if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } })}\n`);
   } catch { /* the hook never fails a tool call */ }
 }
