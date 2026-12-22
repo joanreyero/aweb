@@ -61,8 +61,10 @@ function teamsOf(discovery, warm) {
 const known = (holds, unread) => (holds ? { topLevelThreads: true }
   : unread.size ? { topLevelThreads: null, unread: [...unread].sort() } : { topLevelThreads: false });
 
-/** What `offers` (a team's) say of `soul`, the name its `souls:` lists: a plain name may come from any place. */
+/** What `offers` (a team's) say of `soul`, the name its `souls:` lists: a plain name may come from any place. The
+ *  one that was read answers alone: a start refuses a plain name that two places have. */
 function soulOf(offers, soul) {
   const from = [...offers].filter(([key]) => key === soul || (!soul.includes("/") && key.endsWith(`/${soul}`))).map(([, offer]) => offer);
-  return known(from.some((offer) => offer.holds), new Set(from.flatMap((offer) => (offer.unread ? [offer.unread] : []))));
+  const read = from.filter((offer) => "holds" in offer);
+  return known(read.some((offer) => offer.holds), new Set(read.length ? [] : from.flatMap((offer) => offer.unread ?? [])));
 }

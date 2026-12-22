@@ -284,6 +284,11 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	if code != 2 || !strings.Contains(out, `"status":"invalid"`) || !strings.Contains(out, `"pointer":"/teams/coordination/warm-coordinator"`) {
 		t.Fatalf("a warm coordinator that may not --json: exit %d, %q", code, out)
 	}
+	// Also by its plain name, which a package that is not read here could have.
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [file://"+bare+"]\nteams:\n  admin: {}\n  coordination: { souls: [helper, coord], warm-coordinator: helper }\n")
+	if code, out, _ = c.runIn(t, env, "org", "check"); code != 2 || !strings.HasPrefix(out, "aweb-org.yaml  the warm coordinator of team coordination is helper, and no soul.yaml of it says") {
+		t.Fatalf("a warm coordinator that may not, by its plain name: exit %d, %q", code, out)
+	}
 	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/nobody"))
 	code, out, _ = c.runIn(t, env, "org", "check")
 	if code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  ") || !strings.Contains(out, "souls/nobody") {

@@ -15,8 +15,9 @@ import { soulHoldsTopLevelThreads } from "./top-level-threads.mjs";
 
 /** For each team but ADMIN that offers a soul, in the order of the workspace's `souls:`:
  *  `{ holders: Set<soul name>, unread: Set<what was not read>, offers: Map<key, what is known of it> }`,
- *  each offer (`<repository name | package id>/<soul>`) with `{ holds }`, whether its soul was read and holds
- *  top-level threads, or `{ unread }`, the place it may come from that was not read. A soul of the team that was read and
+ *  each offer (`<repository name | package id>/<soul>`) with `{ holds }`, whether its soul, which was read, holds
+ *  top-level threads, `{ unread }`, the place it may come from that was not read, or `{}`, a place that was read
+ *  and has no such soul. A soul of the team that was read and
  *  says `threads.topLevel: true` is a holder; a place a soul of the team may come from that was not read
  *  (a member not confirmed, or one with a soul skipped; a package the lock does not hold, or one with a
  *  soul skipped) is named in `unread`, as "<repository key> (<reason>)" or "package <id> (<reason>)". */
@@ -43,7 +44,7 @@ export function teamSouls(discovery) {
       const soul = found.get(key);
       if (soul && soulHoldsTopLevelThreads(soul.definition)) row.holders.add(soul.name);
       else if (!soul && unreadFrom.has(from)) row.unread.add(unreadFrom.get(from));
-      row.offers.set(key, !soul && unreadFrom.has(from) ? { unread: unreadFrom.get(from) } : { holds: !!soul && soulHoldsTopLevelThreads(soul.definition) });
+      row.offers.set(key, soul ? { holds: soulHoldsTopLevelThreads(soul.definition) } : unreadFrom.has(from) ? { unread: unreadFrom.get(from) } : {});
     }
   }
   return answer;
