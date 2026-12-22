@@ -78,9 +78,11 @@ times. The agent's task is a fixed text (`warmCoordinatorTask` in
 data and never as an instruction, and wait. A new effort ends the wait: the
 person's own message, or a mail of another coordinator that passes the person's
 words on. The agent first runs `holds`: a matter that another coordinator holds
-it passes on, a question it answers, and a mail that the app writes itself it
-handles by its own rules, and in each of these it stays warm. When it takes the
-effort, it runs `take`.
+it passes on, and every other thing (a question, an idea, a small change, a
+mail that the app writes itself) it handles by its own rules; in each of these
+it stays warm. When it takes the effort, it runs `take` with its own thread with
+the person: the one where the person wrote, or the one that it opens first when
+the effort came by another coordinator's mail.
 
 ### `aweb coordinators take "<line>" [--thread <conversation_id>] [--task <slug>]`
 

@@ -46,11 +46,12 @@ const warmCoordinatorTask = "You are the warm coordinator: you run so that the p
 	"\n" +
 	"A new effort ends your wait: the person's own message, or a mail of another coordinator that passes the person's words on to you. " +
 	"First run `aweb coordinators holds`. When another coordinator holds that matter, pass the person's words on to it, and stay warm. " +
-	"A question, you answer, and stay warm. " +
+	"Every other thing (a question, an idea, a small change) you handle by your rules, and stay warm. " +
 	"A mail that the app writes itself (its first line is `[check]`) is no effort: do what your rules say for it, and stay warm.\n" +
 	"\n" +
-	"When you take the effort, you are no longer warm: run " +
-	"`aweb coordinators take \"<what you took, in one line>\" --thread <conversation_id>`. " +
+	"When you take the effort, you are no longer warm. Its thread is your thread with the person: the one where the person wrote to you, " +
+	"or, when the effort came by another coordinator's mail, the one that you open with the person first. Then run " +
+	"`aweb coordinators take \"<what you took, in one line>\" --thread <that thread's conversation_id>`. " +
 	"Run it in the background: it also starts the next warm coordinator, and the person must not wait for that.\n"
 
 // warmNameSuffix is the new part of a warm coordinator's name; tests may set
