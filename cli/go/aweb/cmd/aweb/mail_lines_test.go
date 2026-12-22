@@ -541,6 +541,7 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	}
 	// The lines go as bodies, as a client with no check sends them.
 	line := func(conversation, parent string) string {
+		defer asOlderClient()()
 		return h.agent("send", "--conversation-id", conversation, "--body", "parent: "+parent).thread(t).MessageID
 	}
 	self, a, b := open("Self"), open("A"), open("B")
