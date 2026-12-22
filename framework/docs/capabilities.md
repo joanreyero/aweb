@@ -789,7 +789,10 @@ other: the tie as one line of JSON, exactly the `forThread` that the home's
 `instance.json` will hold (`{conversationId, opensThread, title, doing, task}`).
 That record is written after the spawn hooks, so a spawn hook reads the tie
 here, and everything later reads the record. It is reserved, and an inherited
-value is dropped from every hook's environment.
+value is dropped from every hook's environment. An older kernel can list the
+feature `thread-tie`, record a tie and still never set the variable, and no
+feature tells the two apart: a hook reads its absence as "no tie known", never
+as proof that the spawn has none.
 
 Read the absence of `OATS_SPAWNER_HOME` as a person's spawn only when the kernel lists
 `spawn-attribution` (`oats version --json` `features`): an older kernel never

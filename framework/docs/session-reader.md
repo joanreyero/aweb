@@ -118,9 +118,10 @@ for a wrong use or a run outside an agent's home.
 
 **The start card.** At a spawn, the capability calls `card` and puts its answer
 into the agent's `TASK.md`, in a code block under the heading "Memory: what
-agents of your soul did before you". Escape codes and control characters are
-taken out, and a card longer than 15 lines, or a line longer than 300
-characters, is cut. When the reader fails, is not there, says nothing or takes
+agents of your soul did before you". Escape codes, control characters and
+characters that show nothing (bidi overrides, zero widths, tags) are taken out,
+and a card longer than 15 lines, or a line longer than 300 characters, is cut.
+When the reader fails, is not there, says nothing or takes
 more than 5 seconds, the briefing has one line in place of the card ("Memory:
 the session log did not answer; try `memory card` later."), and whoever started
 the agent gets the reason as a warning. The start goes on in every case.

@@ -159,6 +159,8 @@ test("every other end of the reader is the one line too, and never a throw", asy
 
 test("a card is text of at most 15 lines, and stays inside its block of the briefing", () => {
   assert.deepEqual(cardLines("\u001b[31mred\u001b[0m \u001b]8;;http://x\u0007link\u001b]8;;\u0007\r\nnext\u0007\n\n"), ["red link", "next"]);
+  assert.deepEqual(cardLines("a\u202Eb\u200Bc\u{E0041}\u2066d\uFE0F\u3164e\u00ADf\uFEFF"), ["abcdef"], "what a person does not see, the agent does not get");
+  assert.deepEqual(cardLines("\u001b\u200b[31mred \u001b😀"), ["red"], "nor does it hide an escape sequence");
   assert.deepEqual(cardLines(`${"é".repeat(301)}\nend`), [`${"é".repeat(300)}…`, "end"]);
   const long = cardLines(Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n"));
   assert.deepEqual([long.length, long[14], long[15]], [16, "line 14", "(cut here: a card has at most 15 lines)"]);

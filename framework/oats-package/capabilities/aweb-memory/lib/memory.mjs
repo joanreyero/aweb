@@ -87,12 +87,14 @@ export function failureOf(reader, ran, timeoutMs) {
   return null;
 }
 
-// Escape sequences and control characters: a terminal or a model reads them as more than text.
-const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|.)?/g;
+// Characters that show nothing (bidi and tag characters, zero widths, variation selectors), then escape sequences
+// and control characters: a terminal or a model reads them as more than the text that a person sees.
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|.)?/gu;
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g;
-/** The lines of a card as text: no control character, no end space, cut to what a card may be. */
+/** The lines of a card as text: no unseen or control character, no end space, cut to what a card may be. */
 export function cardLines(text) {
-  const lines = text.replace(/\r\n/g, "\n").replace(ESCAPES, "").replace(CONTROLS, " ").trim().split("\n").map((line) => {
+  const lines = text.replace(/\r\n/g, "\n").replace(UNSEEN, "").replace(ESCAPES, "").replace(CONTROLS, " ").trim().split("\n").map((line) => {
     const chars = [...line.trimEnd()];
     return chars.length > CARD_LINE_CHARS ? `${chars.slice(0, CARD_LINE_CHARS).join("")}…` : chars.join("");
   });
