@@ -15,10 +15,10 @@ not replace the full run.
 - **It runs** the format, the vet and the builds of the client, for Windows and
   macOS too, and the tests of each changed Go package and of the packages that
   import it; the framework's validate and check, and the tests with the changed
-  file's or capability's name, or else the few that name the file; the changed
-  package in `packages/`, with all that build `channel-core` in; the imports of
-  a changed Python part and of the parts that import it; the documents' paths
-  and links. The map is `plan_of` in `scripts/check_fast.py`.
+  file's or capability's name, or else the one or two that name the file; the
+  changed package in `packages/`, with all that build `channel-core` in; the
+  imports of a changed Python part and of the parts that import it; the
+  documents' paths and links. The map is `plan_of` in `scripts/check_fast.py`.
 - **Green (exit 0)** says that every changed file was followed. It does not cover
   what the last line names as left to the full run: among them the client's tests
   that need PostgreSQL, its slowest tests when the change is not about them
