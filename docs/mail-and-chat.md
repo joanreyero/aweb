@@ -1127,9 +1127,11 @@ same line is refused ([An agent tied to a thread](#an-agent-tied-to-a-thread)). 
 lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `, a waiting or an idle
 line) are not this check's. The person's mail is a message and is never
 refused, nor is the mail of an agent that `aweb who` names as its own person. When that
-check cannot be made now (the read fails, or its evidence is unavailable), the line is
-refused with its own code and exit, and the message starts with `could not establish whether
-you are your own person: <why>; `. The stream
+check cannot be made now (the read fails, or its evidence is unavailable), `mail send` and
+`mail reply` refuse the line with its own code and exit, and the message starts with `could
+not establish whether you are your own person: <why>; `. `mail ask` looks for the person
+first, so it is refused before this check, as any question is then: with the error of the
+read, or `no_person`. The stream
 bridge's own sends of `state: working` and `state: read` go: it marks them in the
 environment of those two runs of the client alone.
 
