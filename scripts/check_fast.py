@@ -95,6 +95,8 @@ RUNS_WITH_NO_SERVICE = "mailbox-verifier"
 
 # A framework file with no test of its own name is followed when at most this many test files name it: they all run.
 FEW = 6
+# It names many files as examples of a change, and runs none of them.
+ONLY_LISTS_FILES = "framework/test/continuous-integration.test.mjs"
 
 # The tests that no check of a pull request on GitHub runs, by their files, with the target that does.
 NOT_ON_GITHUB = {
@@ -449,16 +451,13 @@ def shortest_name(path: str, files: list[str]) -> str:
 
 
 def framework_tests_naming(path: str) -> set[str]:
-    listing = [
-        "git",
-        "ls-files",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "framework",
-    ]
-    name = shortest_name(path, call(listing, text=True).stdout.splitlines())
-    return files_naming([name], "framework/test/*.test.mjs")
+    """The framework's test files that import, start or read this file, as far as its name in them says so."""
+    listing = ["git", "ls-files", "--cached", "--others", "--exclude-standard"]
+    files = call([*listing, "framework"], text=True).stdout.splitlines()
+    tests = files_naming(
+        [shortest_name(path, files)], ":(glob)framework/test/*.test.mjs"
+    )
+    return tests - {ONLY_LISTS_FILES}
 
 
 def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):

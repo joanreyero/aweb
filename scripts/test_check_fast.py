@@ -77,6 +77,20 @@ class TheMap(unittest.TestCase):
             plan(core, naming=check_fast.framework_tests_naming).unfollowed, [core]
         )
 
+    def test_a_test_that_only_lists_files_is_no_test_of_them(self):
+        module = "framework/lib/hook-env.mjs"
+        self.assertIn(
+            '"lib/hook-env.mjs"',
+            (check_fast.ROOT / check_fast.ONLY_LISTS_FILES).read_text(),
+        )
+        self.assertEqual(
+            plan(module, naming=check_fast.framework_tests_naming).unfollowed, [module]
+        )
+
+    def test_a_text_of_a_capability_that_no_test_reads_is_not_followed(self):
+        text = "framework/oats-package/capabilities/aweb-messaging/injects/x.md"
+        self.assertEqual(plan(text, exists=lambda p: p == text).unfollowed, [text])
+
     def test_two_files_of_one_name_are_told_apart(self):
         files = ["f/lib/command.mjs", "f/memory/lib/command.mjs", "f/lib/one.mjs"]
         self.assertEqual(check_fast.shortest_name("f/lib/one.mjs", files), "one.mjs")
@@ -209,7 +223,6 @@ class TheMap(unittest.TestCase):
             "framework/test/helpers/x.mjs",
             "framework/test/golden/x/AGENTS.md",
             "framework/oats-package/capabilities/aweb-memory/injects/gone.md",
-            "framework/oats-package/capabilities/aweb-messaging/skills/x/SKILL.md",
             "packages/channel-core/package-lock.json",
             "packages/channel-core/src/gone.ts",
             "packages/claude-skills/x.json",
