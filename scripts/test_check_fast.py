@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """The fast check (check_fast.py) runs every test that its map promises, and says so when it cannot follow a change."""
 
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -182,15 +184,10 @@ class TheMap(unittest.TestCase):
         self.assertTrue(got.documents)
         self.assertEqual(got.unfollowed, [])
 
-    def test_a_guide_of_the_framework_is_followed_and_brings_the_few_tests_that_name_it(
-        self,
-    ):
-        guide, test = "framework/docs/capabilities.md", "framework/test/x.test.mjs"
-        got = plan(guide, naming=lambda _: {test})
-        self.assertEqual((got.framework_tests, got.unfollowed), ({test}, []))
-        self.assertEqual(
-            (plan(guide).framework_tests, plan(guide).unfollowed), (set(), [])
-        )
+    def test_a_guide_of_the_framework_is_followed_with_no_test(self):
+        got = plan("framework/docs/capabilities.md", "framework/README.md")
+        self.assertTrue(got.documents and got.framework)
+        self.assertEqual((got.framework_tests, got.unfollowed), (set(), []))
 
     def test_a_vector_is_looked_for_in_the_client_s_tests(self):
         vector = "docs/vectors/id-certificates-v1.json"
@@ -394,6 +391,20 @@ class TheRest(unittest.TestCase):
         self.assertEqual(check_fast.exit_of(True, []), 0)
         self.assertEqual(check_fast.exit_of(False, ["Makefile"]), 1)
         self.assertEqual(check_fast.exit_of(True, ["Makefile"]), 6)
+
+    def test_a_test_gets_nothing_of_the_agent_that_runs_it(self):
+        mine = {
+            "OATS_INSTANCE": "a",
+            "AWEB_STANDING_CLIENT": "b",
+            "TMUX_PANE": "c",
+            "PGHOST": "d",
+            "LANG": "e",
+        }
+        with mock.patch.dict(os.environ, mine):
+            env = check_fast.environment()
+        self.assertEqual(
+            {k: env.get(k) for k in mine}, {**dict.fromkeys(mine), "LANG": "e"}
+        )
 
     def test_every_kind_of_change_counts_from_the_merge_base(self):
         with tempfile.TemporaryDirectory() as folder:

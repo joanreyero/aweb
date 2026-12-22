@@ -94,7 +94,8 @@ IN_A_PACKAGE = re.compile(
 RUNS_WITH_NO_SERVICE = "mailbox-verifier"
 
 # A framework file with no test of its own name is followed when at most this many test files name it: they all run.
-FEW = 6
+# framework/AGENTS.md lets a developer run one or two test files here, and leaves the rest to GitHub.
+FEW = 2
 # It names many files as examples of a change, and runs none of them.
 ONLY_LISTS_FILES = "framework/test/continuous-integration.test.mjs"
 
@@ -193,11 +194,9 @@ def follow_in_the_framework(plan: Plan, path: str, exists, tests_naming) -> None
     """A file of the framework is followed when a test has its name, or when few tests name it."""
     plan.framework = True
     plan.left |= {OF_THE_FRAMEWORK, START_THE_CLIENT}
-    naming = tests_naming(path)
     if path.endswith(".md") and (under(path, "framework/docs") or path.count("/") == 1):
-        # A document: validate reads each one, and a test with its name is about the code.
+        # validate reads each document. A test with a document's name is about the code.
         plan.documents = True
-        plan.framework_tests |= naming if len(naming) <= FEW else set()
         return
     if not exists(path):
         plan.unfollowed.append(path)
@@ -205,7 +204,7 @@ def follow_in_the_framework(plan: Plan, path: str, exists, tests_naming) -> None
     plan.named.add(path)
     if own := framework_tests_of(path, exists):
         plan.framework_tests |= own
-    elif 0 < len(naming) <= FEW:
+    elif 0 < len(naming := tests_naming(path)) <= FEW:
         plan.framework_tests |= naming
     else:
         plan.unfollowed.append(path)
@@ -388,9 +387,15 @@ def changed_since(base: str, cwd: Path = ROOT) -> list[str] | None:
 
 
 def environment() -> dict[str, str]:
-    """This environment with no database in it, and with the Go that go.mod names."""
-    services = ("PGHOST", "DATABASE_URL", "REDIS_URL")
-    env = {k: v for k, v in os.environ.items() if k not in services}
+    """This environment with the Go that go.mod names, no database, and nothing of an agent that runs this: a test must
+    not reach the agent's own identity, home or terminal."""
+    services = {"PGHOST", "DATABASE_URL", "REDIS_URL"}
+    of_an_agent = ("OATS_", "AWEB_", "TMUX")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in services and not k.startswith(of_an_agent)
+    }
     module = ROOT / "cli/go"
     if (
         shutil.which("mise")
@@ -649,8 +654,10 @@ def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> lis
             ("the client's format, vet and builds", go_job(plan, workers, env, scratch))
         )
     for test in sorted(plan.framework_tests):
-        node = ["node", "--test", test.removeprefix("framework/")]
-        jobs.append((test, command("framework", env, node)))
+        # From outside this tree: the framework takes a folder under an agent's home for that agent, and refuses.
+        jobs.append(
+            (test, command(str(scratch), env, ["node", "--test", str(ROOT / test)]))
+        )
     if plan.framework:
         checks = [["npm", "run", "validate"], ["npm", "run", "check"]]
         jobs.append(
