@@ -705,6 +705,22 @@ func TestCoordinatorsTake(t *testing.T) {
 		t.Fatalf("again: %q, lines %q", out, o.lines(t))
 	}
 
+	// The setting is taken away: the one that waited takes work, the record
+	// names nobody, and nothing is started.
+	var last warmAnswer
+	next.answers(t, &last, "warm")
+	record := filepath.Join(o.folder, ".aweb-coordinators", "warm.json")
+	if got := string(mustRead(t, record)); !strings.Contains(got, last.Warm.Agent) {
+		t.Fatalf("the record: %s; want %s in it", got, last.Warm.Agent)
+	}
+	o.answer(t, "definition", map[string]any{"valid": true, "problems": []any{}, "definition": map[string]any{"organization": "acme.com", "teams": []any{map[string]any{"name": "main"}}}})
+	if out := o.agent(t, last.Warm.Agent, true).says(t, "take", "The last page"); !strings.Contains(out, "\noff: ") {
+		t.Fatalf("take with the setting off: %q", out)
+	}
+	if got := string(mustRead(t, record)); got != `{"v":1,"teams":{}}`+"\n" {
+		t.Fatalf("the record after its agent took work: %q", got)
+	}
+
 	// One that may not post takes nothing, and starts nothing.
 	starts := len(o.spawns(t))
 	if code, _, errOut := o.agent(t, "lead-1", false).run("take", "The page"); code != 2 || !strings.Contains(errOut, "may not post") || len(o.spawns(t)) != starts {
