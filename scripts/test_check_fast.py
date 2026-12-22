@@ -186,6 +186,39 @@ class TheGoPackages(unittest.TestCase):
         self.assertEqual(self.of(named=["cli/go/aweb/alone/x_test.go"]), ["alone"])
 
 
+class TheSlowTests(unittest.TestCase):
+    CHANNEL = "TestChannelStdioSignsOnlyAsTheVerifiedTeam"
+    VERBS = "TestTheEverydayVerbsReachTheFramework"
+
+    def test_a_slow_test_is_left_unless_the_change_is_about_it(self):
+        tests = [self.CHANNEL, self.VERBS, "TestQuick"]
+        client = check_fast.CLIENT
+        for changed, left in {
+            "cmd/aweb/mail.go": {self.CHANNEL, self.VERBS},
+            "cmd/aweb/channel_test.go": {self.VERBS},
+            "internal/channelstdio/channel_stdio_bundle.mjs": {self.VERBS},
+            "cmd/aweb/spawn.go": {self.CHANNEL},
+        }.items():
+            with self.subTest(changed=changed):
+                got = check_fast.left_as_slow(tests, [f"{client}/{changed}"])
+                self.assertEqual(got, left)
+
+    def test_each_name_and_path_of_the_list_is_in_the_client(self):
+        files = [
+            str(p.relative_to(check_fast.ROOT / check_fast.CLIENT))
+            for p in (check_fast.ROOT / check_fast.CLIENT).rglob("*.go")
+        ]
+        tests = "".join(
+            (check_fast.ROOT / check_fast.CLIENT / f).read_text()
+            for f in files
+            if f.endswith("_test.go")
+        )
+        for name, paths in check_fast.SLOW.items():
+            self.assertIn(f"func {name}", tests)
+            for path in paths:
+                self.assertTrue(any(f.startswith(path) for f in files), path)
+
+
 class TheAnswerOfATestProcess(unittest.TestCase):
     @staticmethod
     def ended(test, how, said=""):

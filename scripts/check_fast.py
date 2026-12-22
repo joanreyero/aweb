@@ -7,7 +7,7 @@ PostgreSQL, no Redis, no Docker and no hosted service: a test that needs one is 
 says so. A path that the map cannot follow is never passed over: the last line then says that the change needs the full
 gate, and the exit code is 6.
 
-    python3 scripts/check_fast.py [<base ref>]
+    python3 scripts/check_fast.py [--slow] [<base ref>]
 
 Exit codes: 0 green; 1 red; 2 no merge base with the base ref; 5 not started, the machine is too busy; 6 green, but the
 change needs the full gate.
@@ -33,6 +33,21 @@ GREEN, RED, NO_BASE, TOO_BUSY, NEEDS_THE_FULL_GATE = 0, 1, 2, 5, 6
 CLIENT = "cli/go/aweb"
 # These two hold most of the client's test time, so their tests run in several processes at once.
 SPLIT = ("aweb/cmd/aweb", "aweb/internal/wake")
+# Tests that take from 24 s to 137 s each, most of it waiting (TestChannelStdio: 66 s together). Each runs only when the
+# change touches one of the paths that it names, or with --slow; else it is left to the full run, by number.
+SLOW = {
+    "TestTheEverydayVerbsReachTheFramework": ("cmd/aweb/spawn", "cmd/aweb/framework"),
+    "TestAwebJSONBeforeSpawnIsTheFrameworksToo": (
+        "cmd/aweb/spawn",
+        "cmd/aweb/framework",
+    ),
+    "TestChannelStdio": ("cmd/aweb/channel", "internal/channelstdio"),
+    "TestRefusedMessageReturnsFromFreshSnapshot": ("internal/wake/refused_snapshot",),
+    "TestPersistentRefusalBacksOffAndResumeRecovers": (
+        "internal/wake/refusal_backoff",
+    ),
+    "TestBrokerCursorPersistentRefusalBacksOff": ("internal/wake/cursor",),
+}
 # The native client's real stack starts the server and awid on PostgreSQL. Such a test fails with this text when there is
 # no PostgreSQL (stack_test.go, stack_unix_test.go), and the fast check gives it none.
 NEEDS_POSTGRESQL = "PGHOST must name the host PostgreSQL"
@@ -84,6 +99,7 @@ class Plan:
     )  # files that a test of the client can read by name
     left: set[str] = field(default_factory=set)
     unfollowed: list[str] = field(default_factory=list)
+    with_slow: bool = False
 
 
 def under(path: str, *trees: str) -> bool:
@@ -128,7 +144,6 @@ def plan_of(changed: list[str], exists) -> Plan:
             plan.documents = True
             if part == "framework":
                 plan.framework = True
-                plan.framework_tests |= framework_tests_of(path, exists)
                 plan.left.add("the framework's other tests")
             if part in ("docs", "awid"):
                 plan.left.add("the server's tests that read the documents")
@@ -157,6 +172,17 @@ def plan_of(changed: list[str], exists) -> Plan:
         else:
             plan.unfollowed.append(path)
     return plan
+
+
+def left_as_slow(tests: list[str], changed: list[str]) -> set[str]:
+    """Which of these tests are slow, and not of what changed."""
+    return {
+        test
+        for test in tests
+        for name, paths in SLOW.items()
+        if test.startswith(name)
+        and not any(c.startswith(f"{CLIENT}/{p}") for c in changed for p in paths)
+    }
 
 
 def package_of(path: str, folders: set[str]) -> str | None:
@@ -316,9 +342,9 @@ def tests_that_name(paths: set[str]) -> set[str]:
     """The client's test files that name one of these files."""
     if not paths:
         return set()
-    names = [arg for p in paths for arg in ("-e", PurePosixPath(p).name)]
+    names = "|".join(re.escape(PurePosixPath(p).name) for p in paths)
     found = subprocess.run(
-        ["git", "grep", "-lF", *names, "--", f"{CLIENT}/**_test.go"],
+        ["git", "grep", "-lE", f'["`/]({names})["`]', "--", f"{CLIENT}/**_test.go"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -434,6 +460,7 @@ def go_job(plan: Plan, workers: int, env: dict[str, str], scratch: Path):
             )
         if not built.ok:
             return built
+        slow_left = 0
         for p in tested:
             name = p["ImportPath"].removeprefix("github.com/awebai/aw/")
             binary = scratch / f"{PurePosixPath(name).name}.test"
@@ -449,12 +476,18 @@ def go_job(plan: Plan, workers: int, env: dict[str, str], scratch: Path):
                 for t in lists.stdout.split()
                 if t.startswith(("Test", "Example", "Fuzz"))
             ]
-            shards = workers if name in SPLIT else 1
+            slow = set() if plan.with_slow else left_as_slow(tests, plan.go)
+            slow_left += len(slow)
+            tests = [t for t in tests if t not in slow]
+            # More parts than workers, so that one long test does not hold a worker while the others stand idle.
+            shards = 2 * workers if name in SPLIT else 1
             for i in range(shards):
                 label = name + (f" ({i + 1} of {shards})" if shards > 1 else "")
                 built.more.append(
                     (label, go_test(binary, p["Dir"], tests[i::shards], env))
                 )
+        if slow_left:
+            plan.left.add(f"{slow_left} slow tests of the client (--slow runs them)")
         built.more.sort(key=lambda job: not job[0].startswith(SPLIT))
         return built
 
@@ -614,7 +647,8 @@ def run_all(jobs: list, workers: int) -> tuple[int, int, list[str]]:
 
 
 def main(argv: list[str]) -> int:
-    base = argv[1] if len(argv) > 1 else os.environ.get("FAST_CHECK_BASE", LINE)
+    refs = [arg for arg in argv[1:] if arg != "--slow"]
+    base = refs[0] if refs else os.environ.get("FAST_CHECK_BASE", LINE)
     began, load = time.monotonic(), os.getloadavg()[0]
     workers = workers_at(load) or (
         2 if os.environ.get("FAST_CHECK_ANY_LOAD") == "1" else 0
@@ -631,6 +665,7 @@ def main(argv: list[str]) -> int:
         )
         return NO_BASE
     plan = plan_of(changed, lambda path: (ROOT / path).exists())
+    plan.with_slow = "--slow" in argv
     print(
         f"check-fast: {len(changed)} changed files since the merge base with {base}, {workers} at once, load {load:.0f}",
         flush=True,
