@@ -780,7 +780,10 @@ The bridge cannot get the text back, so it does three things:
      or an `aweb mail send` with its conversation as `--conversation-id`, with
      a body, that did not fail. A points update, a title line and a thinking
      line are no reply; a moved line is one. An ID that the command holds in a
-     variable is not seen: then the extra turn comes.
+     variable is not seen: then the extra turn comes. A command counts by its
+     end: when a reply is joined with a resolve (`mail reply ... && mail
+     resolve ...`) and the resolve is refused, the bridge takes the reply as
+     not sent, and the held reply is sent too.
    - A turn that lost a text and wrote none for the reader gets it too. There
      `[no reply]` sends nothing, and when the extra turn writes nothing and
      ends in an error, the next start tells the agent to answer the mail.
