@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""The fast check (check_fast.py) runs every test that its map promises, and says so when it cannot follow a change."""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_fast  # noqa: E402
+
+AW = "github.com/awebai/aw/aweb"
+
+
+def in_this_tree(path):
+    return (check_fast.ROOT / path).exists()
+
+
+def plan(*paths, exists=in_this_tree):
+    return check_fast.plan_of(list(paths), exists)
+
+
+class TheMap(unittest.TestCase):
+    def test_a_change_of_the_client_selects_go_and_nothing_else(self):
+        got = plan("cli/go/aweb/cmd/aweb/main.go")
+        self.assertEqual(got.go, ["cli/go/aweb/cmd/aweb/main.go"])
+        self.assertFalse(
+            got.framework
+            or got.packages
+            or got.python
+            or got.documents
+            or got.unfollowed
+        )
+
+    def test_a_deleted_go_file_is_followed(self):
+        got = plan("cli/go/aweb/cmd/aweb/gone.go")
+        self.assertEqual(got.go, ["cli/go/aweb/cmd/aweb/gone.go"])
+        self.assertEqual(got.unfollowed, [])
+
+    def test_a_framework_module_selects_the_tests_with_its_name(self):
+        capability = "framework/oats-package/capabilities"
+        cases = {
+            "framework/lib/hook-env.mjs": set(),
+            "framework/lib/organisation.mjs": {"framework/test/organisation.test.mjs"},
+            "framework/test/organisation.test.mjs": {
+                "framework/test/organisation.test.mjs"
+            },
+            f"{capability}/aweb-memory/lib/memory.mjs": {
+                "framework/test/aweb-memory.test.mjs"
+            },
+            f"{capability}/aweb-messaging/lib/stream-bridge.mjs": {
+                "framework/test/aweb-messaging-stream-bridge.test.mjs"
+            },
+        }
+        for path, tests in cases.items():
+            with self.subTest(path=path):
+                got = plan(path)
+                self.assertTrue(got.framework)
+                self.assertEqual(got.framework_tests, tests)
+                self.assertIn("the framework's other tests", got.left)
+                self.assertEqual(got.unfollowed, [])
+
+    def test_a_change_of_channel_core_selects_each_package_that_builds_it_in(self):
+        every = {
+            "channel-core",
+            "channel",
+            "channel-standing",
+            "pi-extension",
+            "pi-standing",
+        }
+        self.assertEqual(plan("packages/channel-core/src/channel.ts").packages, every)
+        self.assertEqual(plan("packages/channel/src/index.ts").packages, {"channel"})
+
+    def test_the_packages_that_build_channel_core_in_are_the_ones_of_the_tree(self):
+        links = subprocess.run(
+            [
+                "git",
+                "grep",
+                "-l",
+                '"file:../channel-core"',
+                "--",
+                "packages/*/package.json",
+            ],
+            cwd=check_fast.ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertEqual(
+            sorted(p.split("/")[1] for p in links), sorted(check_fast.BUILD_CORE_IN)
+        )
+
+    def test_the_server_s_tests_are_named_as_left(self):
+        got = plan("server/src/aweb/__init__.py")
+        self.assertEqual(got.python, {"server": ["server/src/aweb/__init__.py"]})
+        self.assertIn("server's tests", got.left)
+        self.assertEqual(
+            plan("mailbox-verifier/tests/x.py", exists=lambda _: True).left, set()
+        )
+
+    def test_a_guide_selects_the_documents_checks(self):
+        got = plan("docs/mail-and-chat.md", "changelog/an-entry.md", "AGENTS.md")
+        self.assertTrue(got.documents)
+        self.assertEqual(got.unfollowed, [])
+
+    def test_a_vector_is_looked_for_in_the_client_s_tests(self):
+        vector = "docs/vectors/id-certificates-v1.json"
+        self.assertEqual(plan(vector).named, {vector})
+        self.assertIn(
+            "cli/go/aweb/internal/personlocal/person_test.go",
+            check_fast.tests_that_name({vector}),
+        )
+        self.assertEqual(check_fast.tests_that_name(set()), set())
+
+    def test_a_script_with_a_test_selects_that_test(self):
+        self.assertEqual(
+            plan("scripts/check_fast.py").scripts, {"scripts/test_check_fast.py"}
+        )
+        self.assertEqual(
+            plan("scripts/test_check_fast.py").scripts, {"scripts/test_check_fast.py"}
+        )
+
+    def test_what_the_map_cannot_follow_is_said(self):
+        for path in (
+            ".github/workflows/client.yml",
+            "Makefile",
+            "cli/go/cmd/aw/main.go",
+            "cli/go/go.mod",
+            "framework/package.json",
+            "framework/lib/gone.mjs",
+            "framework/packages/client/lib/x.mjs",
+            "framework/test/helpers/x.mjs",
+            "packages/channel-core/package-lock.json",
+            "packages/channel-core/src/gone.ts",
+            "packages/claude-skills/x.json",
+            "server/uv.lock",
+            "server/src/aweb/migrations/x.sql",
+            "scripts/thread-scenarios.sh",
+            "a-new-folder/x.py",
+        ):
+            with self.subTest(path=path):
+                got = plan(
+                    path,
+                    exists=lambda p: (
+                        "gone" not in p and not p.startswith("scripts/test_thread")
+                    ),
+                )
+                self.assertEqual(got.unfollowed, [path])
+
+
+class TheGoPackages(unittest.TestCase):
+    LISTED = [
+        {"ImportPath": f"{AW}/awid", "Dir": "cli/go/aweb/awid", "Deps": ["fmt"]},
+        {"ImportPath": f"{AW}/chat", "Dir": "cli/go/aweb/chat", "Deps": [f"{AW}/awid"]},
+        {
+            "ImportPath": f"{AW}/helper",
+            "Dir": "cli/go/aweb/helper",
+            "Deps": [f"{AW}/awid"],
+        },
+        {
+            "ImportPath": f"{AW}/uses",
+            "Dir": "cli/go/aweb/uses",
+            "TestImports": [f"{AW}/helper"],
+        },
+        {"ImportPath": f"{AW}/alone", "Dir": "cli/go/aweb/alone"},
+    ]
+
+    def of(self, *changed, named=()):
+        got = check_fast.go_packages_of(list(changed), set(named), self.LISTED)
+        return [p.removeprefix(f"{AW}/") for p in got]
+
+    def test_a_changed_package_brings_all_that_import_it_also_from_a_test(self):
+        self.assertEqual(
+            self.of("cli/go/aweb/awid/did.go"), ["awid", "chat", "helper", "uses"]
+        )
+
+    def test_a_changed_test_brings_its_own_package_alone(self):
+        self.assertEqual(self.of("cli/go/aweb/awid/did_test.go"), ["awid"])
+
+    def test_a_file_under_a_package_belongs_to_it(self):
+        self.assertEqual(self.of("cli/go/aweb/alone/testdata/deep/x.json"), ["alone"])
+
+    def test_a_test_that_reads_a_changed_file_brings_its_package(self):
+        self.assertEqual(self.of(named=["cli/go/aweb/alone/x_test.go"]), ["alone"])
+
+
+class TheAnswerOfATestProcess(unittest.TestCase):
+    @staticmethod
+    def ended(test, how, said=""):
+        return [
+            {"Action": "output", "Test": test, "Output": said},
+            {"Action": how, "Test": test},
+        ]
+
+    def test_a_failure_is_red_and_a_missing_postgresql_is_not(self):
+        got = check_fast.read_go_events(
+            ["TestA", "TestB", "TestC"],
+            [
+                *self.ended("TestA", "pass"),
+                *self.ended("TestB", "fail", check_fast.NEEDS_POSTGRESQL),
+                *self.ended("TestC", "fail", "want 1, got 2"),
+            ],
+        )
+        self.assertEqual((list(got.red), got.left, got.passed), (["TestC"], 1, 1))
+
+    def test_a_subtest_that_fails_beside_one_that_needs_postgresql_is_red(self):
+        got = check_fast.read_go_events(
+            ["TestA"],
+            [
+                *self.ended("TestA/one", "fail", check_fast.NEEDS_POSTGRESQL),
+                *self.ended("TestA/two", "fail", "want 1, got 2"),
+                *self.ended("TestA", "fail"),
+            ],
+        )
+        self.assertEqual(list(got.red), ["TestA/two"])
+
+    def test_a_test_that_never_ended_is_red(self):
+        got = check_fast.read_go_events(["TestA", "TestB"], self.ended("TestA", "pass"))
+        self.assertEqual(list(got.red), ["TestB"])
+
+    def test_the_client_still_says_it_with_these_words(self):
+        for file in ("stack_test.go", "stack_unix_test.go"):
+            self.assertIn(
+                check_fast.NEEDS_POSTGRESQL,
+                (check_fast.ROOT / check_fast.CLIENT / "cmd/aweb" / file).read_text(),
+            )
+
+
+class TheRest(unittest.TestCase):
+    def test_the_load_decides_how_many_run_at_once(self):
+        self.assertEqual(
+            [check_fast.workers_at(n) for n in (0, 8, 8.1, 24, 24.1)], [4, 4, 2, 2, 0]
+        )
+
+    def test_red_wins_over_the_full_gate(self):
+        self.assertEqual(check_fast.exit_of(True, []), 0)
+        self.assertEqual(check_fast.exit_of(False, ["Makefile"]), 1)
+        self.assertEqual(check_fast.exit_of(True, ["Makefile"]), 6)
+
+    def test_every_kind_of_change_counts_from_the_merge_base(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder)
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args],
+                    cwd=tree,
+                    check=True,
+                    capture_output=True,
+                )
+
+            git("init", "-b", "line")
+            for name in ("kept", "deleted", "edited", "moved"):
+                (tree / name).write_text(name * 20)
+            git("add", ".")
+            git("commit", "-m", "base")
+            git("switch", "-c", "work")
+            (tree / "committed").write_text("x")
+            git("mv", "moved", "moved here")
+            git("add", ".")
+            git("commit", "-m", "work")
+            git("switch", "line")
+            (tree / "of the line").write_text("x")
+            git("add", ".")
+            git("commit", "-m", "the line moved")
+            git("switch", "work")
+            (tree / "edited").write_text("y")
+            (tree / "deleted").unlink()
+            (tree / "new").write_text("x")
+            want = ["committed", "deleted", "edited", "moved", "moved here", "new"]
+            self.assertEqual(check_fast.changed_since("line", tree), want)
+            self.assertIsNone(check_fast.changed_since("no-such-ref", tree))
+
+
+if __name__ == "__main__":
+    unittest.main()
