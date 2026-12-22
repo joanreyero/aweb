@@ -1187,17 +1187,13 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			}
 			if state.Resolved != reopen {
 				if droppedSet {
-					answer, err := droppedOnResolved(reason, func(body string) (threadActAnswer, error) {
-						resp, err := sendThreadLine(ctx, cmd, c, conversationID, body)
-						if err != nil {
-							return threadActAnswer{}, err
-						}
-						return sentAnswer(ctx, c, resp), nil
-					})
+					// A thread resolved over open work with no line gets its line
+					// this way; there is nothing more to resolve.
+					resp, err := sendThreadLine(ctx, cmd, c, conversationID, droppedLinePrefix+reason)
 					if err != nil {
-						return err
+						return fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)
 					}
-					return printOutput(cmd, answer, formatDroppedOnResolved)
+					return printOutput(cmd, sentAnswer(ctx, c, resp), formatDroppedOnResolved)
 				}
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}

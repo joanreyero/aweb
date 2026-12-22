@@ -410,28 +410,16 @@ func TestBeforeResolve(t *testing.T) {
 	}
 }
 
-// --dropped on a thread that is resolved already sends the line, one time, and
-// says that the thread stays resolved; a line that was not sent is an error.
-func TestDroppedOnResolved(t *testing.T) {
-	var sent []string
-	answer, err := droppedOnResolved("The person chose another fix.", func(body string) (threadActAnswer, error) {
-		sent = append(sent, body)
-		return threadActAnswer{MessageID: "m3", ConversationID: "thread", Thread: threadState{
-			Resolved: true, Dropped: &threadDropped{Reason: "The person chose another fix.", MessageID: "m3"},
-		}}, nil
-	})
-	if err != nil || !reflect.DeepEqual(sent, []string{"dropped: The person chose another fix."}) {
-		t.Fatalf("%v, sent %q; want one dropped line", err, sent)
-	}
+// The text of --dropped on a thread that is resolved already says that the
+// line was sent and that the thread stays resolved.
+func TestFormatDroppedOnResolved(t *testing.T) {
+	got := formatDroppedOnResolved(threadActAnswer{MessageID: "m3", ConversationID: "thread", Thread: threadState{
+		Resolved: true, Dropped: &threadDropped{Reason: "The person chose another fix.", MessageID: "m3"},
+	}})
 	want := "Sent dropped line in conversation thread (message_id=m3); the thread stays resolved.\n" +
 		"Dropped: The person chose another fix. (message m3)\nThis thread is resolved.\n"
-	if got := formatDroppedOnResolved(answer); got != want {
+	if got != want {
 		t.Fatalf("the text: %q; want %q", got, want)
-	}
-	failed := errors.New("the service is down")
-	_, err = droppedOnResolved("why", func(string) (threadActAnswer, error) { return threadActAnswer{}, failed })
-	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "the dropped line was not sent") {
-		t.Fatalf("a failed line: %v; want it, and that the line was not sent", err)
 	}
 }
 

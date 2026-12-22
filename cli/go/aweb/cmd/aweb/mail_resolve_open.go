@@ -416,18 +416,8 @@ func beforeResolve(reason string, sendLine func(body string) error, check func()
 	return nil
 }
 
-// droppedOnResolved is a resolve with a reason (--dropped) of a thread that is
-// resolved already: it sends the dropped line, and no second resolve. A thread
-// resolved over open work with no line gets the line this way.
-func droppedOnResolved(reason string, sendLine func(body string) (threadActAnswer, error)) (threadActAnswer, error) {
-	answer, err := sendLine(droppedLinePrefix + reason)
-	if err != nil {
-		return threadActAnswer{}, fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)
-	}
-	return answer, nil
-}
-
-// formatDroppedOnResolved is the text of droppedOnResolved's answer.
+// formatDroppedOnResolved is the text of a dropped line that was sent into a
+// thread that is resolved already.
 func formatDroppedOnResolved(v any) string {
 	answer := v.(threadActAnswer)
 	return fmt.Sprintf("Sent dropped line in conversation %s (message_id=%s); the thread stays resolved.\n", termtext.Line(answer.ConversationID), termtext.Line(answer.MessageID)) +
