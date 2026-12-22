@@ -648,14 +648,28 @@ func TestCoordinatorsWarmEnsureWaitsForAStartWhoseClientEnded(t *testing.T) {
 	o.answer(t, "session", 0)
 	client := exec.CommandContext(t.Context(), buildBoundAweb(t, t.Context(), o.release, o.framework.Binding),
 		"coordinators", "warm", "--ensure", "--identity-home", filepath.Join(agent.home, agentSeatDir))
+	// A built client takes the node on PATH only from a directory that no other
+	// user may write, which the host's own need not be.
+	client.Env = []string{"PATH=" + filepath.Dir(o.framework.Node), "HOME=" + t.TempDir()}
+	var said bytes.Buffer
+	client.Stdout, client.Stderr = &said, &said
 	if err := client.Start(); err != nil {
 		t.Fatal(err)
 	}
-	session := 0
-	for deadline := time.Now().Add(30 * time.Second); session == 0; time.Sleep(10 * time.Millisecond) {
+	ended := make(chan error, 1)
+	go func() { ended <- client.Wait() }()
+	session, deadline := 0, time.After(30*time.Second)
+	for session == 0 {
+		select {
+		case err := <-ended:
+			t.Fatalf("the client ended before its start began: %v, %s", err, said.String())
+		case <-deadline:
+			t.Fatal("the start did not begin")
+		case <-time.After(10 * time.Millisecond):
+		}
 		data, err := os.ReadFile(filepath.Join(o.answers, "session"))
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("the start did not begin: %q, %v", data, err)
+		if err != nil {
+			t.Fatal(err)
 		}
 		session, _ = strconv.Atoi(string(data))
 	}
@@ -663,7 +677,7 @@ func TestCoordinatorsWarmEnsureWaitsForAStartWhoseClientEnded(t *testing.T) {
 	if err := client.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	_ = client.Wait()
+	<-ended
 	if rows, err := os.ReadFile(filepath.Join(o.answers, "rows")); err == nil {
 		t.Fatalf("the start ended before its client was killed: %s", rows)
 	}
