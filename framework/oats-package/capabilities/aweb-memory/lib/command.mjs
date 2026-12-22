@@ -60,6 +60,10 @@ export async function main(argv, { env = process.env, timeoutMs = COMMAND_TIMEOU
   const ran = await runReader(reader, args, { cwd: home, env: { ...env, OATS_INSTANCE: record.agent, OATS_INSTANCE_HOME: home, OATS_AGENT: record.soul }, timeoutMs, stdio: ["ignore", "inherit", "inherit"] });
   // A reader that ended by itself said why on stderr.
   if (ran.timedOut || ran.error) process.stderr.write(`memory: ${failureOf(reader, ran, timeoutMs)}\n`);
-  else if (help && ran.code === 0) process.stdout.write(`\n${soulLine(record.soul)}\n`);
+  else if (help && ran.code === 0) {
+    // `memory help | head` may have closed the pipe by now: then nobody reads the line, and that is no failure.
+    process.stdout.on("error", (e) => { if (e.code !== "EPIPE") throw e; });
+    process.stdout.write(`\n${soulLine(record.soul)}\n`);
+  }
   process.exitCode = statusOf(ran);
 }

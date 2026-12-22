@@ -210,6 +210,14 @@ test("the arguments of the two calls, and the setting", () => {
   for (const wrong of ["sessions-of the-log", [], [""], ["a", 1], ["a\0b"], {}]) assert.throws(() => readerOf({ reader: wrong }), /not a list of words/);
 });
 
+test("help cut short by the next program of a pipe ends clean", (t) => {
+  const home = scratch(t);
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "dev-1", agent: "dev", providers: { "aweb.memory": { reader: fakeReader(home, "silent").reader } } }));
+  const ran = spawnSync("sh", ["-c", '{ "$0" "$1" help; echo "exit $?" >&2; } | :', process.execPath, join(CAPABILITY_DIR, "bin", "memory")],
+    { env: { ...process.env, OATS_INSTANCE_HOME: home }, encoding: "utf8" });
+  assert.equal(ran.stderr, "exit 0\n");
+});
+
 test("a record that names no soul gives no call", (t) => {
   const home = scratch(t);
   writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "dev-1" }));
