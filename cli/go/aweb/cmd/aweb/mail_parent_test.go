@@ -105,6 +105,7 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	// projection, so the original row is still available in JSON. A client
 	// before the check of hand-written lines wrote them.
 	restore := asOlderClient()
+	defer restore()
 	historic := agent("send", "--conversation-id", child.ConversationID, "--body", "parent: "+child.ConversationID).thread(t)
 	restore()
 	history := show(person, child.ConversationID, "")
