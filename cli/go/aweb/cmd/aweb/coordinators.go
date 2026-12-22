@@ -420,9 +420,10 @@ func (l coordinatorLine) ends(took coordinatorLine) bool {
 	return same(l.Thread, took.Thread) || same(l.Task, took.Task)
 }
 
-// liveStateSaid is a row's live state, or nil when it is not known.
+// liveStateSaid is a row's live state, or nil when it is not known, or when
+// the agent's start is still on its way.
 func liveStateSaid(row statusRow) *string {
-	if row.LiveState == "" {
+	if row.LiveState == "" || row.SpawnInProgress {
 		return nil
 	}
 	return &row.LiveState

@@ -246,6 +246,9 @@ type statusRow struct {
 	// is owed.
 	Retire        json.RawMessage `json:"retire"`
 	RetirePending json.RawMessage `json:"retirePending"`
+	// SpawnInProgress is true while the agent's spawn is seen to run: its
+	// live state is then "stopped", since it has no session yet.
+	SpawnInProgress bool `json:"spawnInProgress"`
 }
 
 // retiring tells whether a retire of the row's agent runs or is owed: it
