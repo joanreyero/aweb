@@ -29,9 +29,12 @@ const DECRYPTED = { encrypted: "true", decrypted: "true" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /** The `--settings` that the bridge gives Claude in the home `home`: the mail-waits hook, written
  *  out here so that a change of it is seen (`more`: the settings before it). */
-const mailWaitsSettings = (home, more = {}) => JSON.stringify({ ...more, hooks: { PostToolUse: [{ matcher: "*", hooks: [{
-  type: "command", command: [process.execPath, join(CAPABILITY, "bin", "mail-waits.mjs"), join(home, ".aweb-stream", "waiting")].map((word) => `'${word}'`).join(" "), timeout: 2,
-}] }] } });
+const mailWaitsSettings = (home, more = {}) => {
+  const after = [{ matcher: "*", hooks: [{
+    type: "command", command: [process.execPath, join(CAPABILITY, "bin", "mail-waits.mjs"), join(home, ".aweb-stream", "waiting")].map((word) => `'${word}'`).join(" "), timeout: 2,
+  }] }];
+  return JSON.stringify({ ...more, hooks: { PostToolUse: after, PostToolUseFailure: after } });
+};
 
 test("the bridge's executable carries the marker the seat's start reads, and nothing else does", (t) => {
   assert.ok(isStreamBridge(BRIDGE));
@@ -181,8 +184,8 @@ test("the turn's text answers a mail that was read; drafts need a plain conversa
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, as a line that the bridge has not read yet. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
-// turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' `PostToolUse` hook, as
-// Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
+// turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' hook for the input's
+// event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
 // `linger-on-term`, a SIGTERM lets the turn that runs end before Claude does.
 const CLAUDE = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
@@ -210,8 +213,8 @@ const run = async (steps) => {
     else if (step.fails) failed = true;
     else if (step.hook) {
       const settings = JSON.parse(process.argv[process.argv.lastIndexOf("--settings") + 1]);
-      const ran = require("node:child_process").spawnSync("/bin/sh", ["-c", settings.hooks.PostToolUse[0].hooks[0].command], { encoding: "utf8", input: JSON.stringify(step.hook) });
-      appendFileSync(dir + "/hooks.jsonl", JSON.stringify(ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "") + "\\n");
+      const ran = require("node:child_process").spawnSync("/bin/sh", ["-c", settings.hooks[step.hook.hook_event_name][0].hooks[0].command], { encoding: "utf8", input: JSON.stringify(step.hook) });
+      appendFileSync(dir + "/hooks.jsonl", JSON.stringify(ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput : "") + "\\n");
     }
     else if (step.absorb) { if (read.length) await run(take()); }
     else if (step.line) out(step.line);
@@ -1704,14 +1707,20 @@ test("an answer is cut short when the text after the last lost one is shorter th
   assert.equal(turn({ lost: 100 }, `thinking: ${words(110)}\nDone.`), 100, "a thinking line is no part of the reply");
 });
 
-test("a reply by command is a mail with a body into the mail's conversation, and a points update is none", () => {
+test("a reply by command is a mail with a body into the mail's conversation, and a quiet line is none", () => {
   const at = { messageId: MAIL, conversationId: THREAD };
   assert.ok(repliesByCommand(`aweb mail reply ${MAIL} --body-file /tmp/a`, at));
   assert.ok(repliesByCommand(`"$AWEB_STANDING_CLIENT" --identity-home "$H" mail send --conversation-id ${THREAD} --body-file /tmp/a && rm /tmp/a`, at));
   assert.ok(!repliesByCommand(`aweb mail send --to acme.com/luna --subject Hello --body-file /tmp/a`, at), "another conversation");
   assert.ok(!repliesByCommand(`aweb mail show --conversation-id ${THREAD}`, at));
   assert.ok(!repliesByCommand(`aweb mail send --conversation-id ${THREAD} --task task-1`, at), "a quiet line of the client");
-  assert.ok(!repliesByCommand(`cat > /tmp/p <<'E'\npoints: Two more to go\nE\naweb mail send --conversation-id ${THREAD} --body-file /tmp/p`, at));
+  assert.ok(repliesByCommand(`aweb mail send \\\n  --conversation-id="${THREAD}" \\\n  --body "Done."`, at), "over more lines, with an equals sign and a quote");
+  for (const line of ["points: Two more to go", "title: The count", "thinking: I look."]) assert.ok(!repliesByCommand(`cat > /tmp/p <<'E'\n${line}\nE\naweb mail send --conversation-id ${THREAD} --body-file /tmp/p`, at), line);
+  assert.ok(repliesByCommand(`printf 'moved: ${SECOND}' > /tmp/p; aweb mail send --conversation-id ${THREAD} --body-file /tmp/p && aweb mail resolve ${THREAD}`, at), "a thread that moved has its answer in another thread");
+  // The ID stands somewhere else than as the argument of that send: a mail to another agent.
+  assert.ok(!repliesByCommand(`cat > /tmp/a <<'E'\nPassed on, for ${THREAD}, mail ${MAIL}.\nE\naweb mail send --to acme.com/luna --subject Hello --body-file /tmp/a`, at));
+  assert.ok(!repliesByCommand(`aweb mail show --conversation-id ${THREAD} --json; aweb mail send --to acme.com/luna --subject Hello --body-file /tmp/a`, at));
+  assert.ok(!repliesByCommand(`aweb mail reply ${SECOND} --body-file /tmp/a`, at), "a reply to another mail");
   assert.ok(repliesByCommand(`cat > /tmp/p <<'E'\npoints: Two more\nE\naweb mail send --conversation-id ${THREAD} --body-file /tmp/p; aweb mail reply ${MAIL} --body-file /tmp/a`, at));
   assert.ok(!repliesByCommand(undefined, at));
   assert.ok(!repliesByCommand("aweb mail reply x --body-file y", { messageId: MAIL, conversationId: undefined }));
@@ -1740,33 +1749,61 @@ test("a reply that is cut short is held, and the agent's whole answer of one ext
   }));
 });
 
-test("the extra turn sends the held reply where it writes `[no reply]`, nothing, a few words, or a text that is cut short too, and where it ends in an error; it comes one time", async (t) => {
-  const short = words(47, "short ");
+test("the extra turn never loses the held reply: `[no reply]` and nothing send it as it is, and a text that is not surely the whole answer goes after it; the extra turn comes one time", async (t) => {
+  const short = words(47, "short "), remark = "Nothing to add: the short reply above is already complete.";
   const second = {
-    "no reply": [START, text(0, "[no reply]")],
-    nothing: [START],
-    "a few words": [START, text(0, "Sent above.")],
-    "cut short too": [START, ...summary(0, 405), ...command(1, "toolu_b"), START, text(0, words(80))],
-    error: [START, text(0, WHOLE), { fails: true }],
+    "no reply": [[text(0, "[no reply]")], short],
+    nothing: [[], short],
+    "an error at once": [[{ fails: true }], short],
+    // The mark on a line of its own, first or last: the remark beside it is for nobody.
+    "a remark and the mark": [[text(0, `The short reply is already all of my answer.\n\n[no reply]`)], short],
+    "the mark and a remark": [[text(0, `[no reply]\n\nThe short reply is all.`)], short],
+    // A remark, or the answer in fewer words than the summary: nobody can tell, so both go.
+    "a remark": [[text(0, remark)], `${short}\n\n${remark}`],
+    "a shorter answer": [[text(0, words(404))], `${short}\n\n${words(404)}`],
+    "cut short too": [[...summary(0, 405), ...command(1, "toolu_b"), START, text(0, words(80))], `${short}\n\n${words(80)}`],
+    "an error after a text": [[text(0, WHOLE), { fails: true }], `${short}\n\n${WHOLE}`],
+    "as long as the summary": [[text(0, words(405))], words(405)],
   };
-  await Promise.all(Object.entries(second).map(async ([name, steps]) => {
-    const r = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, steps] });
+  await Promise.all(Object.entries(second).map(async ([name, [steps, sent]]) => {
+    const r = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...steps]] });
     assert.equal(r.given.length, 2, `${name}: ${r.shown}`);
-    assert.deepEqual(mailed(r), [`${short}\n`], name);
-    assert.deepEqual(r.drafts.filter((d) => d.final).map((d) => d.text), [short], `${name}: the last draft is what is sent`);
+    assert.deepEqual(mailed(r), [`${sent}\n`], name);
+    assert.deepEqual(r.drafts.filter((d) => d.final).map((d) => d.text), [sent], `${name}: the last draft is what is sent`);
     nothingKept(r);
   }));
 });
 
+test("when the agent sends the reply by command in the extra turn, the held one is not sent too; a command that failed is no reply", async (t) => {
+  const short = words(47, "short ");
+  const byCommand = (id, more = {}) => command(0, id, { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer", ...more } });
+  const failed = byCommand("toolu_b"); failed.at(-1).line.message.content[0].is_error = true;
+  const cases = [
+    [[...byCommand("toolu_b"), START, text(0, "[no reply]")], []],
+    [[...byCommand("toolu_b"), START, text(0, "Sent.")], ["Sent.\n"]],
+    [[...failed, START, text(0, "[no reply]")], [`${short}\n`]],
+    [[...byCommand("toolu_b", { run_in_background: true }), START, text(0, "[no reply]")], [`${short}\n`]],
+  ];
+  await Promise.all(cases.map(async ([steps, sent], i) => {
+    const r = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...steps]] });
+    assert.deepEqual(mailed(r), sent, `case ${i}: ${r.shown}`);
+    nothingKept(r);
+  }));
+  // In the mail's own turn, too, a reply whose command failed is none: the extra turn comes.
+  const first = byCommand("toolu_a"); first.at(-1).line.message.content[0].is_error = true;
+  const own = await bridge(t, { awakenings: [mail()], turns: [[START, ...summary(0, 405), ...first, START, text(0, "Sent.")], [START, text(0, WHOLE)]] });
+  assert.deepEqual(mailed(own), [`${WHOLE}\n`]);
+});
+
 // A part of the answer came before the first command, so the held reply is long; the whole answer
 // that the agent writes then may be shorter than it.
-test("a whole answer that is shorter than a long held reply takes its place, and a few words do not", async (t) => {
+test("a whole answer that is shorter than a long held reply takes its place, and a few words go after it", async (t) => {
   const long = [START, text(0, words(900)), closes(0), ...command(1, "toolu_0"), ...FABLE_CASE];
   const held = `${words(900)}\n\n${words(47, "short ")}`, answer = words(600, "The whole answer. ");
   const [whole, few] = await Promise.all([answer, "It is all said above."].map((said) => bridge(t, { awakenings: [mail()], turns: [long, [START, text(0, said)]] })));
   assert.equal(whole.given[1], shortNotice({ mail: MAIL, conversation: THREAD, text: held }));
   assert.deepEqual(mailed(whole), [`${answer}\n`]);
-  assert.deepEqual(mailed(few), [`${held}\n`]);
+  assert.deepEqual(mailed(few), [`${held}\n\nIt is all said above.\n`]);
 });
 
 test("a turn that lost a text and wrote none for the reader is asked too, and `[no reply]` then sends nothing", async (t) => {
@@ -1777,6 +1814,20 @@ test("a turn that lost a text and wrote none for the reader is asked too, and `[
   assert.deepEqual(mailed(whole), ["Four.\n"]);
   assert.deepEqual(mailed(none), [`${READ_LINE}\n`], "the person's app is told that the mail was read");
   nothingKept(whole); nothingKept(none);
+});
+
+test("a turn that lost a text and wrote none, and an extra turn that ends in an error: what it wrote is sent, and with nothing written the record stays for the next start", async (t) => {
+  const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
+  const [wrote, nothing] = await Promise.all([[START, text(0, WHOLE), { fails: true }], [START, { fails: true }]].map((steps) => bridge(t, { awakenings: [mail(FROM_PERSON)], turns: [silent, steps] })));
+  assert.deepEqual(mailed(wrote), [`${WHOLE}\n`]);
+  assert.deepEqual(wrote.drafts.filter((d) => d.final).map((d) => d.text), [WHOLE]);
+  nothingKept(wrote);
+  assert.deepEqual(mailed(nothing), [], "no read line either: nobody read the mail to its end");
+  assert.equal(readdirSync(cutDir(nothing)).length, 1);
+  assert.match(nothing.shown, /wrote nothing and ended in an error: the next start tells Claude to answer it/);
+  const again = await bridge(t, { dir: nothing.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I answer it.")]], stopAfterMs: 3000 });
+  assert.match(again.given[1], /notice="reply_cut">\nA stop or a crash cut your turn on the mail .* before you wrote any reply: nothing was sent\./);
+  assert.deepEqual(readdirSync(cutDir(again)), []);
 });
 
 test("no extra turn: a `[no reply]`, a whole answer after the lost text, a reply by command, an error, real reasoning, a turn on no mail, and the thinking summaries that the bridge asked for", async (t) => {
@@ -1815,9 +1866,9 @@ test("the extra turn comes before every mail that waits, also the person's, and 
   assert.ok(all.indexOf(`show ${THREAD}`) > all.indexOf(`reply ${FIRST}`), all.join("\n"));
 });
 
-test("a stop in the extra turn keeps the held text, or the whole answer when it is there, under one record, and the next start tells Claude to finish it", async (t) => {
-  const short = words(47, "short ");
-  await Promise.all([[[START, { wait: 5000 }], short], [[START, text(0, "The"), { wait: 5000 }], short], [[START, text(0, WHOLE), { wait: 5000 }], WHOLE]].map(async ([steps, kept]) => {
+test("a stop in the extra turn keeps the held text always, and what the extra turn wrote after it, under one record, and the next start tells Claude to finish it", async (t) => {
+  const short = words(47, "short "), fragment = "Here is the whole answer again, as you asked me to do. First,";
+  await Promise.all([[[START, { wait: 5000 }], short], [[START, text(0, fragment), { wait: 5000 }], `${short}\n\n${fragment}`], [[START, text(0, WHOLE), { wait: 5000 }], `${short}\n\n${WHOLE}`]].map(async ([steps, kept]) => {
     const stopped = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, steps], stopAfterMs: 1500 });
     assert.equal(stopped.given.length, 2, stopped.shown);
     assert.deepEqual(mailed(stopped), []);
@@ -1828,8 +1879,18 @@ test("a stop in the extra turn keeps the held text, or the whole answer when it 
     assert.equal(readdirSync(cutDir(stopped)).length, 1, "one record");
     assert.match(stopped.shown, /its extra turn on the short reply to the mail .* was cut/);
     const again = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I finish it.")]], stopAfterMs: 3000 });
-    assert.match(again.given[1], new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${MAIL} .* The text that you wrote so far is in ${join(unsentDir(stopped), name)}`));
+    assert.match(again.given[1], new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${MAIL} .* The text that you wrote so far is in ${join(unsentDir(stopped), name)}\\.${kept === short ? "" : " It holds two texts: first your short reply, and after it the whole answer that you began to write in its place\\. Make one answer of them\\."} Read the mail again`));
     assert.deepEqual(readdirSync(cutDir(again)), []);
+  }));
+});
+
+test("a stop in the extra turn after the agent sent the reply by command, or said that nothing is owed, keeps nothing", async (t) => {
+  const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
+  const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  await Promise.all([[FABLE_CASE, [START, ...sent, START, { wait: 5000 }]], [silent, [START, text(0, "[no reply]"), closes(0), { wait: 5000 }]]].map(async (turns, i) => {
+    const r = await bridge(t, { awakenings: [mail()], turns, stopAfterMs: 1500 });
+    assert.deepEqual(mailed(r), [], `case ${i}`);
+    assert.deepEqual(readdirSync(cutDir(r)), [], `case ${i}: ${r.shown}`);
   }));
 });
 
@@ -1840,13 +1901,13 @@ test("a turn that lost a text and ends while the bridge stops sends its reply as
   nothingKept(r);
 });
 
-test("after the call, the hook tells the agent one time for each lost text, and nothing for real reasoning, a subagent's call or a turn on no mail", async (t) => {
+test("after the call, one that fails too, the hook tells the agent one time for each lost text, and nothing for real reasoning, a subagent's call or a turn on no mail", async (t) => {
   const ran = (input = {}) => [{ wait: 200 }, { hook: { hook_event_name: "PostToolUse", tool_name: "Bash", ...input } }];
   const steps = [
     START, ...summary(0, 300), ...command(1, "toolu_a", { ran: [...ran({ agent_id: "a-1" }), ...ran()] }),
     START, opens(0), NUMBER(0, ""), closes(0), ...command(1, "toolu_b", { ran: ran() }),
     START, opens(0), NUMBER(0, words(300)), closes(0), ...command(1, "toolu_c", { ran: ran() }),
-    START, ...summary(0, 300), ...command(1, "toolu_d", { ran: ran() }),
+    START, ...summary(0, 300), ...command(1, "toolu_d", { ran: ran({ hook_event_name: "PostToolUseFailure" }) }),
     START, text(0, WHOLE),
   ];
   const [onMail, onNothing, asked] = await Promise.all([
@@ -1854,7 +1915,8 @@ test("after the call, the hook tells the agent one time for each lost text, and 
     bridge(t, { prompt: "Go on.", turns: [steps] }),
     bridge(t, { awakenings: [mail()], turns: [steps], env: { AWEB_STREAM_MODEL_THINKING: "on" } }),
   ]);
-  assert.deepEqual(onMail.hooks, ["", LOST_TEXT, "", "", LOST_TEXT], onMail.shown);
+  const told = (hookEventName) => ({ hookEventName, additionalContext: LOST_TEXT });
+  assert.deepEqual(onMail.hooks, ["", told("PostToolUse"), "", "", told("PostToolUseFailure")], onMail.shown);
   assert.deepEqual(onNothing.hooks, ["", "", "", "", ""], onNothing.shown);
   assert.deepEqual(asked.hooks, ["", "", "", "", ""], asked.shown);
   assert.deepEqual(mailed(onMail), [`${WHOLE}\n`]);

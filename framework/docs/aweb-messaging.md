@@ -582,8 +582,8 @@ Its limits:
   at Claude's `result`. A mail waits until the turns before it ended, and a
   turn can last a long time (hours, for a developer that waits in its turn for
   a long test). So the agent is told in its turn that a message waits:
-  - After each tool call, a `PostToolUse` hook of the capability
-    (`bin/mail-waits.mjs`) adds one line to Claude's context for each record
+  - After each tool call, also one that fails, a hook of the capability
+    (`bin/mail-waits.mjs`, on `PostToolUse` and `PostToolUseFailure`) adds one line to Claude's context for each record
     in `.aweb-stream/waiting/` that waits (not one that Claude took) and was
     not told yet: `Mail waits behind this turn: from <sender>, message <id>,
     sent <time>.` (`A chat message waits …` for a chat message), then `It
@@ -743,38 +743,52 @@ The bridge cannot get the text back, so it does three things:
    block of the same message, and with no number in the `estimated_tokens` of
    its pieces. The model's own reasoning carries a number there, so a real
    reasoning block is not a lost text. In a turn on a mail, the bridge then
-   writes an empty file in `.aweb-stream/lost/`, and the `PostToolUse` hook
-   (`bin/mail-waits.mjs`) removes it after the call and adds one fixed text to
+   writes an empty file in `.aweb-stream/lost/`, and the hook after a tool
+   call (`bin/mail-waits.mjs`, on `PostToolUse` and, for a call that fails, on
+   `PostToolUseFailure`) removes it after the call and adds one fixed text to
    Claude's context: if it wrote words for the reader right before this call,
    they did not reach the reader, and it writes only those again, one time, in
    its final answer. The text says "if", because the bridge sees no words of
    what was lost: a false note does no harm.
    One note for each lost text (two that came before one call are one note).
    None in a turn that answers no mail, and none at a subagent's call.
-   The hook runs only after a call that succeeds: after one that fails, the
-   note comes with the turn's next call.
+   Claude runs no hook for a call that it rejects before the call runs (a bad
+   input, a permission), or that is stopped. Then the note comes after the
+   turn's next call, and its text names such an earlier call too.
 3. **The guard, at the turn's end.** When the turn's text after the last lost
    text is shorter than the longest summary of the turn's lost texts, the
    answer is most likely in a lost one. The bridge holds the reply and gives
    the agent one extra turn, before everything that waits: a notice
    (`notice="reply_short"`) that shows the reply and asks for the whole
-   answer. The text of that turn takes the place of the held reply, under the
-   same message ID, so it is one mail. The held reply is sent as it is when
-   the agent writes `[no reply]`, or nothing, or only a few words (no longer
-   than the held reply, and shorter than the summary), or a text that is cut
-   short again, or when the extra turn ends in an error.
+   answer. What then goes to the reader is one mail, under the same message
+   ID:
+   - **The whole answer,** in place of the held reply: a text that is at least
+     as long as the summary, is not cut short again, and whose turn ended with
+     no error.
+   - **The held reply as it is,** when the agent writes `[no reply]` (alone, or
+     as the first or last line of a remark), or nothing.
+   - **Both, the held reply first,** for every other text. A shorter text can
+     be a remark or the answer in fewer words, and the bridge cannot tell. So
+     no text for the reader is dropped.
+   - **Not the held reply,** when the agent sent the answer by command in the
+     extra turn: what it wrote there goes as in the mail's own turn.
+
+   And:
    - It comes at most one time for a mail. It never comes after a turn whose
      text is `[no reply]`, that ended in an error or that answers no mail, nor
-     after a command of the agent in that turn that sent a mail with a body
-     into the mail's conversation (`aweb mail reply`, `aweb mail send`; a
-     points update does not count).
+     after a reply by command in that turn: an `aweb mail reply` to the mail,
+     or an `aweb mail send` with its conversation as `--conversation-id`, with
+     a body, that did not fail. A points update, a title line and a thinking
+     line are no reply; a moved line is one. An ID that the command holds in a
+     variable is not seen: then the extra turn comes.
    - A turn that lost a text and wrote none for the reader gets it too. There
-     `[no reply]` sends nothing.
+     `[no reply]` sends nothing, and when the extra turn writes nothing and
+     ends in an error, the next start tells the agent to answer the mail.
    - While a reply is held, it is also in the home as the reply of a turn that
      a stop cut (`.aweb-stream/unsent/`, `.aweb-stream/cut/`, below). So a
-     stop or a crash in the extra turn loses nothing: the held reply is kept,
-     or the new text where it is the whole answer already, and the next start
-     tells the agent to finish and send it.
+     stop or a crash in the extra turn loses nothing: the held reply stays in
+     the file, what the extra turn wrote so far goes after it, and the next
+     start tells the agent to make one answer of them and send it.
      A bridge that is told to stop holds nothing: it sends the reply.
    - The gate of the thread runs one time, after the reply.
 
@@ -788,7 +802,10 @@ What it does not cover:
   reasoning too, and only `estimated_tokens` tells the two apart. The rule
   holds there: a longer text before a call is lost in the same way.
 - A launch with a `--settings` of its own has no hook, so no note. The rule
-  and the guard hold there.
+  and the guard hold there. When that `--settings` asks for the summaries of
+  the model's reasoning (`showThinkingSummaries`), the bridge does not know it
+  and looks for lost texts all the same, with only `estimated_tokens` to tell
+  the two apart. A wrong find costs one extra turn, and no text.
 - The guard compares lengths and knows no words. A last text that is longer
   than the summary, and is not the lost answer, passes. An agent whose short
   last text is all of its answer is asked one time, and writes `[no reply]`.

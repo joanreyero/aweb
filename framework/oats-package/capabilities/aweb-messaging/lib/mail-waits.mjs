@@ -1,4 +1,5 @@
-// Claude's `PostToolUse` hook behind the stream bridge: it tells the agent two things in its running
+// Claude's hook after a tool call behind the stream bridge (`PostToolUse`, and `PostToolUseFailure`
+// for a call that fails): it tells the agent two things in its running
 // turn. First, that a text before the tool call was lost (tellLost, below). Second, that a message
 // waits for that turn's end (docs/aweb-messaging.md, "The stream form", the limit "A mail does not
 // interrupt a turn"), which is the rest of this text. The bridge gives a message to Claude only between turns,
@@ -11,6 +12,8 @@
 // the waiting store (lib/stream-bridge.mjs, LostTexts). The hook removes the files that it finds and
 // adds one fixed text for them (LOST_TEXT). The remove is the claim, so of several runs at once only
 // one tells. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
+// Claude runs no hook for a call that it rejects before the call runs (a bad input, a permission):
+// the text then comes after the next call, so it names an earlier call too.
 //
 // The bridge starts Claude with this hook (`--settings`), and names its own waiting store
 // (lib/stream-bridge.mjs, WaitingStore). For each record in state `waiting` that it has not told
@@ -105,7 +108,7 @@ export function waitingContext(lines) {
 }
 
 /** What the agent is told when a text before the tool call was lost: fixed words, never the summary's. */
-export const LOST_TEXT = "If you wrote words for the reader right before this tool call, they did not reach the reader: a longer text there can be lost. Write only those words again, one time, in your final answer after your last tool call. What you wrote at another place of this turn reached the reader, unless a note like this one came after it: do not write it again. If the mail needs no reply, your whole answer is still exactly [no reply].";
+export const LOST_TEXT = "If you wrote words for the reader right before this tool call, or before an earlier call that was rejected or stopped, they did not reach the reader: a longer text there can be lost. Write only those words again, one time, in your final answer after your last tool call. What you wrote at another place of this turn reached the reader, unless a note like this one came after it: do not write it again. If the mail needs no reply, your whole answer is still exactly [no reply].";
 
 /** LOST_TEXT when the bridge says that a text was lost, beside the waiting store `dir`, and "" else.
  *  Each file of the bridge tells one time: this removes it. */
@@ -201,11 +204,12 @@ function tellUnlocked(dir, toldFile, late) {
   return waitingContext(lines);
 }
 
-/** Whether Claude's hook input `text` is of a tool call of the agent's own turn: a JSON object
- *  with no `agent_id` (a subagent's call has one). */
-export function ownTurn(text) {
+/** The event of Claude's hook input `text` when it is of a tool call of the agent's own turn, and
+ *  "" when it is not: a subagent's call has `agent_id`. The hook's answer must name its event. */
+export function ownCall(text) {
   const input = JSON.parse(text);
-  return Boolean(input) && typeof input === "object" && !Array.isArray(input) && input.agent_id === undefined;
+  if (!input || typeof input !== "object" || Array.isArray(input) || input.agent_id !== undefined) return "";
+  return input.hook_event_name === "PostToolUseFailure" ? "PostToolUseFailure" : "PostToolUse";
 }
 
 /**
@@ -238,12 +242,13 @@ export function readInput(deadline, stream = process.stdin) {
 export async function main(argv = process.argv.slice(2), out = process.stdout, input = readInput, now = Date.now) {
   try {
     const deadline = now() + WORK_LIMIT_MS;
-    if (!ownTurn(await input(deadline))) return;
+    const hookEventName = ownCall(await input(deadline));
+    if (!hookEventName) return;
     const lost = tellLost(argv[0]);
     let waiting = "";
     try { waiting = tellWaiting(argv[0], { deadline, now }); } catch { /* the lost text is told alone */ }
     const context = [lost, waiting].filter(Boolean).join("\n");
-    if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } })}\n`);
+    if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}\n`);
   } catch { /* the hook never fails a tool call */ }
 }
 

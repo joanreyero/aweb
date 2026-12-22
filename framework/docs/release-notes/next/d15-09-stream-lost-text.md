@@ -9,14 +9,16 @@
   - Its rules for Claude say: write the whole reply after your last tool call,
     one time, and before a call nothing but one short thinking line. They no
     longer say that a text before a tool call is part of the reply.
-  - When the stream shows such a summary in a turn on a mail, the
-    `PostToolUse` hook tells the agent after the call that its words did not
-    reach the reader.
+  - When the stream shows such a summary in a turn on a mail, the hook after a
+    tool call tells the agent that its words did not reach the reader. The
+    same hook, which also tells of waiting mail, now runs after a call that
+    fails too (`PostToolUseFailure`).
   - When the turn ends with less text than that summary has, the bridge holds
     the reply and asks the agent one time for the whole answer
     (`notice="reply_short"`). It is still one mail. When the agent has nothing
-    to add, the short reply is sent as it is, and a stop meanwhile loses
-    nothing.
+    to add, the short reply is sent as it is. When the bridge cannot tell
+    whether the new text is the whole answer, both go in the one mail. A stop
+    meanwhile loses nothing.
 
   With `AWEB_STREAM_MODEL_THINKING: on` only the rules hold, and a launch with
   a `--settings` of its own gets no note from the hook

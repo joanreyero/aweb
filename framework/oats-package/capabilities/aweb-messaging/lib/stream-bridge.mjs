@@ -101,15 +101,16 @@ export const WORKING_EVERY_MS = 120_000;
 const SHOW_MAX_BYTES = 4 * 1024 * 1024;
 /** The notice of a turn that a stop or a crash cut (`cut`, a record of `.aweb-stream/cut/`): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file
- *  that holds the text written so far, or "" when the turn wrote none. */
-export const cutNotice = ({ mail, conversation, messageId, file }) => {
+ *  that holds the text written so far, or "" when the turn wrote none. `two`: the file holds a short
+ *  reply that was held, and after it the whole answer as far as it came (shortNotice). */
+export const cutNotice = ({ mail, conversation, messageId, file, two = false }) => {
   const client = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
   const where = `the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
   const read = `Read the mail again (${client} mail show --message-id ${mail})`;
   // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
   const unchosen = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
   return file
-    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}. ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
+    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}.${two ? " It holds two texts: first your short reply, and after it the whole answer that you began to write in its place. Make one answer of them." : ""} ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
     : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${client} mail reply ${mail} --body-file <a new file> --message-id ${messageId}${unchosen}\n</channel>`;
 };
 /** The name of the notice that asks for the whole reply (shortNotice). */
@@ -278,14 +279,17 @@ export function modelThinkingOptions(env, args = []) {
 const MAIL_WAITS_HOOK = fileURLToPath(new URL("../bin/mail-waits.mjs", import.meta.url));
 const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 
-/** Claude's `--settings` from the bridge: the hook `PostToolUse` on every tool, which tells the
- *  agent in its running turn that a message of the waiting store `store` waits for the turn's end
- *  (a message comes only between turns, and a turn can last hours), and that a text before the call
- *  was lost (the folder `lost` beside the store, LostTexts), and the model's thinking summaries when `thinking` (modelThinkingOptions). A launch with a `--settings` of its own gets
- *  none of this from the bridge (Claude would take only one of the two). */
+/** Claude's `--settings` from the bridge: one hook after every tool call of any tool, a call that
+ *  succeeds (`PostToolUse`) and one that fails (`PostToolUseFailure`). It tells the agent in its
+ *  running turn that a message of the waiting store `store` waits for the turn's end (a message comes
+ *  only between turns, and a turn can last hours), and that a text before the call was lost (the
+ *  folder `lost` beside the store, LostTexts). And the model's thinking summaries when `thinking`
+ *  (modelThinkingOptions). A launch with a `--settings` of its own gets none of this from the bridge
+ *  (Claude would take only one of the two). */
 export function claudeSettingsOptions(store, { thinking = false, node = process.execPath, hook = MAIL_WAITS_HOOK } = {}) {
   const settings = thinking ? { showThinkingSummaries: true } : {};
-  settings.hooks = { PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: [node, hook, store].map(shellQuoted).join(" "), timeout: 2 }] }] };
+  const after = [{ matcher: "*", hooks: [{ type: "command", command: [node, hook, store].map(shellQuoted).join(" "), timeout: 2 }] }];
+  settings.hooks = { PostToolUse: after, PostToolUseFailure: after };
   return ["--settings", JSON.stringify(settings)];
 }
 
@@ -468,13 +472,18 @@ export function lostText() {
 }
 
 /** Whether a command of the agent sends a message of its own into the conversation of the mail that
- *  the turn answers: `mail reply` or `mail send` with a body, and the mail's or the conversation's
- *  ID. A points update (`points: `, `reyero.app-threads`) is a quiet line and no reply. */
+ *  the turn answers: a `mail reply` to that mail, or a `mail send` with that conversation's ID as its
+ *  `--conversation-id`, with a body. A thinking line, a points update and a title line
+ *  (`reyero.app-threads`) are quiet lines and no reply; a moved line is one, because the matter goes on
+ *  in another thread. An ID in a variable is not seen: then the answer is false. */
 export function repliesByCommand(command, { messageId, conversationId }) {
-  if (typeof command !== "string" || !/--body\b/.test(command)) return false;
-  if (!command.includes(messageId) && !(conversationId && command.includes(conversationId))) return false;
-  const sends = command.match(/\bmail\s+(?:reply|send)\b/g)?.length ?? 0;
-  return sends > (command.match(/^\s*points: /gm)?.length ?? 0);
+  if (typeof command !== "string") return false;
+  const sends = [...command.replace(/\\\r?\n/g, " ").matchAll(/\bmail\s+(reply|send)\b([^\n;&|]*)/g)].filter(([, verb, args]) => {
+    if (!/\s--body(?:-file)?\b/.test(args)) return false;
+    if (verb === "reply") return args.includes(messageId);
+    return Boolean(conversationId) && args.match(/\s--conversation-id[\s=]+["']?([\w-]+)/)?.[1] === conversationId;
+  });
+  return sends.length > (command.match(/^\s*(?:thinking|points|title): /gm)?.length ?? 0);
 }
 
 const clock = () => new Date().toTimeString().slice(0, 8);
@@ -805,7 +814,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
       }
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
       toClaude(current.input, current.uuid);
@@ -1023,11 +1032,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       turn.mailed = lines.length;
     };
-    // Whether a text of the extra turn on a held reply (`short`, holdShort) is the whole answer: it is
-    // longer than the held one, or as long as what is known of the lost text. The second is for a held
-    // reply that is long, because a part of the answer came before the first command. A few words
-    // ("It is all said above.") are not the answer.
-    const replaces = (answer, { text, lost }) => answer.length > text.length || answer.length >= lost;
     // `answer`: the reply that is sent, for the final draft.
     const showDraft = (turn, final = false, answer = null) => {
       if (turn.timer) { clearTimer(turn.timer); turn.timer = null; }
@@ -1036,7 +1040,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       mailThinking(turn, read.thinking);
       if (!turn.target.conversationId) return read;
       // The extra turn on a held reply: the reader keeps the held one until the new one takes its place.
-      if (!final && turn.short && !replaces(read.answer, turn.short)) return read;
+      if (!final && turn.short?.text && read.answer.length < turn.short.lost) return read;
       const draft = final ? { kind: "text", text: utf8Head(read.answer, MAX_DRAFT_TEXT_BYTES) } : draftOf(read, turn.sign);
       if (!draft || (final && turn.seq === 0 && !draft.text)) return read;
       if (!final && turn.shown && turn.shown.kind === draft.kind && turn.shown.text === draft.text) return read;
@@ -1084,9 +1088,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- a reply that is cut short: the turn lost a text before a tool call and ended with less
     // than that text's summary. The reply is held, and Claude gets one extra turn on the mail, before
-    // everything that waits (shortNotice). Its text is the reply, under the same drafts' ID; when it
-    // writes `[no reply]`, or nothing, or only a few words, or the turn ends in an error, the held one
-    // is sent. While it is held it is also in the home as the reply of a cut turn
+    // everything that waits (shortNotice). Its text is the reply, under the same drafts' ID
+    // (wholeReply). While the reply is held it is also in the home as the reply of a cut turn
     // (writeCut), so a stop or a crash loses nothing. True when the reply is held.
     const holdShort = (turn, result) => {
       if (!turn.target || turn.short || turn.byCommand || result.is_error || ended || stopping) return false;
@@ -1104,14 +1107,28 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         input: shortNotice({ mail, conversation: turn.awakening?.meta?.conversation_id || "", text: read.answer }) });
       return true;
     };
-    // What the extra turn's end sends: its own text when that is the whole answer and not cut short
-    // itself, else the held one.
+    // The text of the extra turn, "" when it says that the held reply is all: `[no reply]` alone, or as
+    // the first or the last line of a remark.
+    const saidInstead = (turn) => {
+      const { answer, noReply } = turn.text.read(true), lines = answer.split("\n").map((line) => line.trim());
+      const none = noReply || lines[0] === NO_REPLY || lines.at(-1) === NO_REPLY;
+      return { none, said: none ? "" : answer };
+    };
+    // What the extra turn's end sends. Its text takes the held reply's place when it is the whole answer:
+    // at least as long as what is known of the lost text, not cut short itself, and with no error. A
+    // shorter text can be a remark or the answer in fewer words, and the bridge cannot tell: both go,
+    // the held one first, so that no text for the reader is dropped. When the agent sent the reply by
+    // command in the extra turn, the held one has its answer and is not sent.
     const wholeReply = (turn, result) => {
-      const { text, files } = turn.short, { answer } = turn.text.read(true);
+      const { text: held, lost, files } = turn.short, { said } = saidInstead(turn), mail = turn.target.messageId;
+      if (!held && !said && result.is_error && !turn.byCommand) {
+        say(`the extra turn on the mail ${mail} wrote nothing and ended in an error: the next start tells Claude to answer it`);
+        return "";
+      }
       for (const file of files) try { rmSync(file, { force: true }); } catch (error) { say(`${file} could not be removed: ${oneLine(error.message)}`); }
-      const whole = !result.is_error && replaces(answer, turn.short) && !(text && turn.text.cutShort());
-      if (text || whole) say(whole ? "the whole reply takes the place of the short one" : "the short reply is sent as it is");
-      return whole ? answer : text;
+      const whole = !result.is_error && said.length >= lost && !turn.text.cutShort();
+      if (held) say(whole ? "the whole reply takes the place of the short one" : turn.byCommand ? "the reply went by command: the short one is not sent" : said ? "the short reply is sent, and what the extra turn wrote after it" : "the short reply is sent as it is");
+      return whole || turn.byCommand ? said : [held, said].filter(Boolean).join("\n\n");
     };
 
     const finishTurn = (result) => {
@@ -1126,11 +1143,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (turn.cut && result.is_error) say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again`);
       else if (turn.cut) { try { rmSync(turn.cut, { force: true }); } catch (error) { say(`the record ${turn.cut} could not be removed: ${oneLine(error.message)}`); } }
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
-      let replied = Promise.resolve();
+      let replied = Promise.resolve(), answered = false;
       if (holdShort(turn, result)) return;
       if (turn.target) {
         const read = showDraft(turn, true, turn.short ? wholeReply(turn, result) : null);
-        if (read.answer) replied = sendReply(turn, read.answer);
+        answered = Boolean(read.answer);
+        if (answered) replied = sendReply(turn, read.answer);
         else {
           say(read.noReply ? "no reply" : "the turn wrote no reply");
           // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
@@ -1138,8 +1156,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
       }
       // A turn that ended in an error has no answer: `idle` after it would say that nothing
-      // follows, over a mail that has none. The generation is taken before the next turn starts.
-      if (turn.thread && result.is_error && !turn.short?.text) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
+      // follows, over a mail that has none. (The extra turn on a held reply has one: the held reply.)
+      // The generation is taken before the next turn starts.
+      if (turn.thread && result.is_error && !(turn.short && answered)) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
       else if (turn.thread) { const generation = threadTurns.get(turn.thread); keep(replied.then(() => gate(turn, generation))); }
       startNext();
     };
@@ -1230,9 +1249,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         for (const block of Array.isArray(message.message?.content) ? message.message.content : []) {
           if (message.type === "assistant" && block?.type === "tool_use") {
             stepStarted(turn, block);
-            if (turn.target && block.name === "Bash" && repliesByCommand(block.input?.command, { messageId: turn.target.messageId, conversationId: turn.awakening?.meta?.conversation_id })) turn.byCommand = true;
+            if (turn.target && block.name === "Bash" && !block.input?.run_in_background && repliesByCommand(block.input?.command, { messageId: turn.target.messageId, conversationId: turn.awakening?.meta?.conversation_id })) turn.replyCalls.add(block.id);
+          } else if (message.type === "user" && block?.type === "tool_result") {
+            stepEnded(turn, block.tool_use_id);
+            // A command that failed sent nothing that the bridge may count on.
+            if (turn.replyCalls.has(block.tool_use_id) && !block.is_error) turn.byCommand = true;
           }
-          else if (message.type === "user" && block?.type === "tool_result") stepEnded(turn, block.tool_use_id);
         }
         return;
       }
@@ -1419,22 +1441,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const keepCut = (turn) => {
       const mail = turn.target.messageId;
       const read = turn.text.read(true);
-      // The extra turn on a held reply: the record is there since the reply was held. Its text is the
-      // held one, or the extra turn's where that is the whole answer already.
+      // The extra turn on a held reply: the record is there since the reply was held. A turn that was
+      // cut never says that its text is whole, so that text goes after the held one, in the same file.
       if (turn.short) {
-        const { text, files: [record] } = turn.short;
-        const files = replaces(read.answer, turn.short) ? writeCut(turn, read.answer) : null;
-        const done = !text && read.noReply;
+        const { text: held, files: [record] } = turn.short, { none, said } = saidInstead(turn);
+        const done = !said && (turn.byCommand || (none && !held));
+        const files = said ? writeCut(turn, [held, said].filter(Boolean).join("\n\n"), Boolean(held)) : null;
         if (done || (files && files[0] !== record)) try { rmSync(record, { force: true }); } catch (error) { say(`${record} could not be removed: ${oneLine(error.message)}`); }
-        return say(done ? `the extra turn on the mail ${mail} was cut after it wrote ${NO_REPLY}: nothing is kept` : `the reply to ${mail} is kept: the next start tells Claude to finish and send it`);
+        return say(done ? `the extra turn on the mail ${mail} was cut after its end was known: the next start asks nothing` : `the reply to ${mail} is kept: the next start tells Claude to finish and send it`);
       }
       if (read.noReply) return say(`the turn on the mail ${mail} was cut after it wrote ${NO_REPLY}: nothing is kept`);
       const files = writeCut(turn, read.answer);
       if (files) say(read.answer ? `the reply to ${mail} so far is kept in ${files[1]}: the next start tells Claude to finish and send it` : `the turn on the mail ${mail} was cut before any reply: the next start tells Claude to answer it`);
     };
-    // Writes the text `answer` of a turn on a mail, "" for none, and its record. The files, the record
-    // first, or null when they could not be written.
-    const writeCut = (turn, answer) => {
+    // Writes the text `answer` of a turn on a mail, "" for none, and its record. `two`: the text is a
+    // held reply and the extra turn's text after it (cutNotice). The files, the record first, or null
+    // when they could not be written.
+    const writeCut = (turn, answer, two = false) => {
       const mail = turn.target.messageId, id = turn.draftId;
       const name = answer ? `${mail}.${id}.md` : "";
       try {
@@ -1444,7 +1467,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
         mkdirSync(cutTurns, { recursive: true, mode: 0o700 });
         const record = join(cutTurns, `${String(now()).padStart(16, "0")}-${mail}.json`);
-        writeFileSync(`${record}.tmp`, `${JSON.stringify({ mail_id: mail, conversation_id: turn.awakening?.meta?.conversation_id || "", message_id: id, text: name })}\n`, { mode: 0o600 });
+        writeFileSync(`${record}.tmp`, `${JSON.stringify({ mail_id: mail, conversation_id: turn.awakening?.meta?.conversation_id || "", message_id: id, text: name, ...(two ? { two: true } : {}) })}\n`, { mode: 0o600 });
         renameSync(`${record}.tmp`, record);
         return name ? [record, join(unsent, name)] : [record];
       } catch (error) {
@@ -1471,7 +1494,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (value.text !== "" && value.text !== `${value.mail_id}.${value.message_id}.md`) throw new Error("its text is not a file of the bridge");
           const text = value.text ? join(unsent, value.text) : "";
           if (text && !existsSync(text)) throw new Error(`its text ${text} is gone`);
-          cut = { mail: value.mail_id, conversation, messageId: value.message_id, file: text };
+          cut = { mail: value.mail_id, conversation, messageId: value.message_id, file: text, two: value.two === true };
         } catch (error) {
           say(`the cut turn ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
           continue;

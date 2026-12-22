@@ -210,6 +210,11 @@ test("a text that was lost before the call is told one time, before the messages
   assert.deepEqual(run(h.store).answer, { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: LOST_TEXT } });
   assert.deepEqual(readdirSync(lost), []);
   assert.equal(run(h.store).out, "", "told one time");
+  // After a call that failed, the answer names that event: Claude takes no other. The words are also
+  // true for a note that comes late, after a call that Claude rejected, which runs no hook.
+  losses.add();
+  assert.deepEqual(run(h.store, { ...INPUT, hook_event_name: "PostToolUseFailure", error: "Exit code 1" }).answer, { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: LOST_TEXT } });
+  assert.match(LOST_TEXT, /right before this tool call, or before an earlier call that was rejected or stopped, they did not reach the reader/);
   // Two that came before one call are one text; the message that waits follows it.
   losses.add(); losses.add();
   h.records.add(mail(id(1)), Date.parse(SENT));
