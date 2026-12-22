@@ -4,7 +4,7 @@
 It takes the change of this branch, committed or not, since its merge base with the line, maps each changed path to a
 part of the repository, and runs that part's build and type checks and the tests that bear on the change. It needs no
 PostgreSQL, no Redis, no Docker and no hosted service: a test that needs one is left to the full run, and the last line
-says so. A path that the map cannot follow is never passed over: the last line then says that the change needs the full
+counts it, as left or as skipped. A path that the map cannot follow is never passed over: the last line then says that the change needs the full
 gate, and the exit code is 6.
 
     python3 scripts/check_fast.py [--slow] [<base ref>]
@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -79,17 +80,46 @@ FRAMEWORK_NOT_FOLLOWED = (
     "framework/test/fixtures",
     "framework/test/golden",
 )
-PYTHON_PARTS = ("server", "awid", "key-holder", "mailbox-verifier")
+# Each Python part, with the parts whose code imports it.
+PYTHON_PARTS = {
+    "server": (),
+    "awid": ("server", "key-holder", "mailbox-verifier"),
+    "key-holder": (),
+    "mailbox-verifier": (),
+}
 IN_A_PACKAGE = re.compile(
     rf"packages/({'|'.join((CORE, *BUILD_CORE_IN))})/(?:src|test|scripts)/.+"
 )
 # Its tests need no database and no service, and take 2 s. The other parts have no mark for such a test.
 RUNS_WITH_NO_SERVICE = "mailbox-verifier"
 
-# Where a changed .md is a document: the other trees hold copies and skills that their own checks compare.
-DOCUMENTS = ("docs", "changelog", "knowledge", "framework")
-READ_THE_DOCUMENTS = "the server's tests that read the documents"
+# A framework file with no test of its own name is followed when at most this many test files name it: they all run.
+FEW = 6
+
+# The tests that no check of a pull request on GitHub runs, by their files, with the target that does.
+NOT_ON_GITHUB = {
+    r"key-holder/.*": "make test-key-holder",
+    r"mailbox-verifier/.*": "make test-mailbox-verifier",
+    r"packages/channel/.*": "make test-channel",
+    r"packages/channel-standing/.*": "make test-channel-standing",
+    r"packages/pi-extension/.*": "make test-pi-extension",
+    r"packages/pi-standing/.*": "make test-pi-standing",
+    r"packages/hermes-aweb-platform/.*": "make test-hermes-platform",
+    r"packages/hermes-aweb-platform-standing/.*": "make test-hermes-platform-standing",
+    r"scripts/.*\.py": "make test-scripts",
+}
+# What a change can break and the fast check does not run.
 OF_THE_FRAMEWORK = "the framework's other tests"
+START_THE_CLIENT = (
+    "the server's tests that run the client, the framework or channel-core"
+)
+READ_THE_DOCUMENTS = (
+    "the tests of the server and awid that read the documents and vectors"
+)
+START_THE_STACK = "the client's tests that start the server, awid or the key holder"
+
+# Where a changed .md is a document: the other trees hold copies and skills that their own checks compare.
+DOCUMENTS = ("docs", "changelog", "knowledge")
 
 # A change to these changes what every test of their part runs on.
 MANIFESTS = {
@@ -134,6 +164,14 @@ def exit_of(green: bool, unfollowed: list[str]) -> int:
     return RED if not green else NEEDS_THE_FULL_GATE if unfollowed else GREEN
 
 
+def on_github(path: str) -> str:
+    """What to add to the name of a file's tests when no check on GitHub runs them."""
+    for files, target in NOT_ON_GITHUB.items():
+        if re.fullmatch(files, path):
+            return f" (`{target}`; no check on GitHub runs them)"
+    return ""
+
+
 def framework_tests_of(path: str, exists) -> set[str]:
     """The framework test files that carry the name of a changed file, of its capability, or of both.
 
@@ -149,46 +187,71 @@ def framework_tests_of(path: str, exists) -> set[str]:
     return {test for name in names if exists(test := f"framework/test/{name}.test.mjs")}
 
 
-def plan_of(changed: list[str], exists) -> Plan:
-    """The map from a changed path to what the fast check runs for it."""
+def follow_in_the_framework(plan: Plan, path: str, exists, tests_naming) -> None:
+    """A file of the framework is followed when a test has its name, or when few tests name it."""
+    plan.framework = True
+    plan.left |= {OF_THE_FRAMEWORK, START_THE_CLIENT}
+    naming = tests_naming(path)
+    if path.endswith(".md") and (under(path, "framework/docs") or path.count("/") == 1):
+        # A document: validate reads each one, and a test with its name is about the code.
+        plan.documents = True
+        plan.framework_tests |= naming if len(naming) <= FEW else set()
+        return
+    if not exists(path):
+        plan.unfollowed.append(path)
+        return
+    plan.named.add(path)
+    if own := framework_tests_of(path, exists):
+        plan.framework_tests |= own
+    elif 0 < len(naming) <= FEW:
+        plan.framework_tests |= naming
+    else:
+        plan.unfollowed.append(path)
+
+
+def plan_of(changed: list[str], exists, tests_naming) -> Plan:
+    """The map from a changed path to what the fast check runs for it.
+
+    `tests_naming` gives the framework's test files that name a file of the framework.
+    """
     plan = Plan()
     for path in changed:
         name = PurePosixPath(path).name
         part = path.split("/")[0]
         if under(path, CLIENT):
             plan.go.append(path)
+            plan.left.add(START_THE_CLIENT)
+        elif name in MANIFESTS or under(path, *FRAMEWORK_NOT_FOLLOWED):
+            plan.unfollowed.append(path)
+        elif part == "framework":
+            follow_in_the_framework(plan, path, exists, tests_naming)
         elif path.endswith(".md") and (part in DOCUMENTS or path == name):
             plan.documents = True
             if part == "docs":
                 plan.left.add(READ_THE_DOCUMENTS)
-            elif part == "framework":
-                plan.framework = True
-                plan.left.add(OF_THE_FRAMEWORK)
-                if not under(path, "framework/docs"):
-                    plan.framework_tests |= framework_tests_of(path, exists)
-        elif name in MANIFESTS or not exists(path):
+        elif not exists(path):
             plan.unfollowed.append(path)
         elif under(path, "docs", "test-vectors"):
             plan.documents = True
             plan.named.add(path)
             plan.packages.add(CORE)  # its tests read the vectors too
             plan.left.add(READ_THE_DOCUMENTS)
-        elif part == "framework" and not under(path, *FRAMEWORK_NOT_FOLLOWED):
-            plan.framework = True
-            plan.framework_tests |= framework_tests_of(path, exists)
-            plan.named.add(path)
-            plan.left.add(OF_THE_FRAMEWORK)
         elif in_package := IN_A_PACKAGE.fullmatch(path):
             package = in_package[1]
             plan.packages |= {CORE, *BUILD_CORE_IN} if package == CORE else {package}
+            plan.left.add(START_THE_CLIENT)
         elif part in PYTHON_PARTS and path.endswith(".py"):
             plan.python.setdefault(part, []).append(path)
-            if part != RUNS_WITH_NO_SERVICE:
-                plan.left.add(f"the tests of {part}")
+            plan.left.add(START_THE_STACK)
+            for each in (part, *PYTHON_PARTS[part]):
+                plan.python.setdefault(each, [])
+                if each != RUNS_WITH_NO_SERVICE:
+                    plan.left.add(f"the tests of {each}{on_github(each + '/')}")
         elif re.fullmatch(r"scripts/\w+\.py", path) and exists(
             test := f"scripts/test_{name.removeprefix('test_')}"
         ):
             plan.scripts.add(test)
+            plan.left.add(f"the other tests of scripts{on_github(path)}")
         else:
             plan.unfollowed.append(path)
     return plan
@@ -251,6 +314,7 @@ class GoResult:
     red: dict[str, str]  # a test, and what it printed
     left: int  # tests that need PostgreSQL
     passed: int
+    skipped: int
 
 
 def read_go_events(asked: list[str], events: list[dict]) -> GoResult:
@@ -278,12 +342,9 @@ def read_go_events(asked: list[str], events: list[dict]) -> GoResult:
         for t in asked
         if t not in ended
     }
+    whole = Counter(how for t, how in ended.items() if "/" not in t)
     left = {t.split("/")[0] for t in innermost if t not in red}
-    return GoResult(
-        red,
-        len(left),
-        sum(1 for t, how in ended.items() if how == "pass" and "/" not in t),
-    )
+    return GoResult(red, len(left), whole["pass"], whole["skip"])
 
 
 # From here on: the running.
@@ -293,8 +354,9 @@ def read_go_events(asked: list[str], events: list[dict]) -> GoResult:
 class Result:
     ok: bool
     said: str = ""  # shown when it is red
-    left: int = 0
-    tests: int = 0
+    tests: Counter = field(
+        default_factory=Counter
+    )  # the client's: passed, skipped, left
     more: list = field(default_factory=list)  # jobs that this one made ready
 
 
@@ -353,16 +415,50 @@ def command(cwd: str, env: dict[str, str], *commands: list[str]):
     return lambda: run(list(commands), cwd, env)
 
 
+def files_naming(names: list[str], where: str) -> set[str]:
+    """The files of a folder that hold one of these names, or a path that ends with it, in quotes."""
+    if not names:
+        return set()
+    either = "|".join(re.escape(name) for name in names)
+    grep = [
+        "git",
+        "grep",
+        "--untracked",
+        "-lE",
+        f"[\"'`/]({either})[\"'`]",
+        "--",
+        where,
+    ]
+    return set(call(grep, text=True).stdout.split())
+
+
 def tests_that_name(paths: set[str]) -> set[str]:
     """The client's test files that name one of these files."""
-    if not paths:
-        return set()
-    names = "|".join(re.escape(PurePosixPath(p).name) for p in paths)
-    pattern = f'["`/]({names})["`]'
-    where = f"{CLIENT}/**_test.go"
-    return set(
-        call(["git", "grep", "-lE", pattern, "--", where], text=True).stdout.split()
+    names = [PurePosixPath(path).name for path in paths]
+    return files_naming(names, f"{CLIENT}/**_test.go")
+
+
+def shortest_name(path: str, files: list[str]) -> str:
+    """The end of a path that no other of these files has: `memory.mjs`, or `aweb-memory/lib/command.mjs`."""
+    parts = PurePosixPath(path).parts
+    ends = ("/".join(parts[-n:]) for n in range(1, len(parts)))
+    others = [f"/{file}" for file in files if file != path]
+    return next(
+        (end for end in ends if not any(o.endswith(f"/{end}") for o in others)), path
     )
+
+
+def framework_tests_naming(path: str) -> set[str]:
+    listing = [
+        "git",
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "framework",
+    ]
+    name = shortest_name(path, call(listing, text=True).stdout.splitlines())
+    return files_naming([name], "framework/test/*.test.mjs")
 
 
 def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):
@@ -371,7 +467,7 @@ def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):
     def job() -> Result:
         asked = [t for t in tests if not t.startswith(REAL_STACK)]
         if not asked:
-            return Result(True, left=len(tests))
+            return Result(True, tests=Counter(left=len(tests)))
         guard = [sys.executable, ROOT / "scripts/test-egress/native.py", "--"]
         flags = ["-test.v=test2json", "-test.timeout=5m", "-test.paniconexit0"]
         only = ["-test.run", f"^({'|'.join(asked)})$"]
@@ -396,8 +492,9 @@ def go_test(binary: Path, folder: str, tests: list[str], env: dict[str, str]):
             and not result.left
             or any(w in rest for w in GUARD_REFUSED)
         )
-        left = result.left + len(tests) - len(asked)
-        return Result(not result.red and not failed, said, left, result.passed)
+        count = Counter(passed=result.passed, skipped=result.skipped)
+        count["left"] = result.left + len(tests) - len(asked)
+        return Result(not result.red and not failed, said, count)
 
     return job
 
@@ -521,12 +618,13 @@ def packages_job(packages: set[str], workers: int, env: dict[str, str]):
     return command(".", env, *commands)
 
 
-# Reads each file as Python, and imports each one that is a module of the part's `src`.
+# Reads each file as Python, and imports every module of the part: a name that is gone is found where it is imported.
 IMPORTS = """
 import importlib, pathlib, sys
 for file in map(pathlib.Path, sys.argv[1:]):
     compile(file.read_bytes(), str(file), "exec")
-    if file.parts[0] == "src":
+for file in sorted(pathlib.Path("src").rglob("*.py")):
+    if file.name != "__main__.py":
         importlib.import_module(".".join(file.with_suffix("").parts[1:]).removesuffix(".__init__"))
 """
 
@@ -567,7 +665,7 @@ def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> lis
         inside = [f.removeprefix(part + "/") for f in files]
         commands, label = (
             [[*python, "-c", IMPORTS, *inside]],
-            f"{part}: syntax and import",
+            f"{part}: syntax and imports",
         )
         if part == RUNS_WITH_NO_SERVICE:
             commands, label = (
@@ -604,9 +702,9 @@ def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> lis
     return jobs
 
 
-def run_all(jobs: list, workers: int) -> tuple[int, int, list[str]]:
-    """Runs every job, `workers` at a time. Gives the tests that passed, those left, and what was red."""
-    tests, left, red = 0, 0, []
+def run_all(jobs: list, workers: int) -> tuple[Counter, list[str]]:
+    """Runs every job, `workers` at a time. Gives the count of the client's tests, and what was red."""
+    tests, red = Counter(), []
     with ThreadPoolExecutor(workers) as pool:
         running = {}
 
@@ -630,9 +728,9 @@ def run_all(jobs: list, workers: int) -> tuple[int, int, list[str]]:
                 if not result.ok:
                     red.append(label)
                     print(result.said.rstrip()[-6000:], flush=True)
-                tests, left = tests + result.tests, left + result.left
+                tests += result.tests
                 start(result.more)
-    return tests, left, red
+    return tests, red
 
 
 def main(argv: list[str]) -> int:
@@ -653,7 +751,7 @@ def main(argv: list[str]) -> int:
             f"check-fast: this branch has no merge base with {base}. Run: git fetch origin"
         )
         return NO_BASE
-    plan = plan_of(changed, lambda path: (ROOT / path).exists())
+    plan = plan_of(changed, lambda path: (ROOT / path).exists(), framework_tests_naming)
     plan.with_slow = "--slow" in argv
     print(
         f"check-fast: {len(changed)} changed files since the merge base with {base}, {workers} at once, load {load:.0f}",
@@ -662,22 +760,20 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="check-fast-") as scratch:
         env = environment()
         installs = installs_of(plan)
-        tests, left, red = run_all(
+        tests, red = run_all(
             [("install what is missing", command(".", env, *installs))]
             if installs
             else [],
             workers,
         )
         if not red:
-            tests, left, red = run_all(
-                jobs_of(plan, workers, env, Path(scratch)), workers
-            )
-    if left:
-        plan.left.add(f"{left} tests of the client that need PostgreSQL")
+            tests, red = run_all(jobs_of(plan, workers, env, Path(scratch)), workers)
+    if tests["left"]:
+        plan.left.add(f"{tests['left']} tests of the client that need PostgreSQL")
     if plan.framework and "aweb/cmd/aweb" not in plan.tested:
         plan.left.add("the client's tests that run the framework")
     for path in plan.unfollowed:
-        print(f"  not followed: {path}")
+        print(f"  not followed: {path}{on_github(path)}")
     load_now = os.getloadavg()[0]
     said = [
         f"check-fast: {'RED' if red else 'green'} in {time.monotonic() - began:.0f} s"
@@ -689,7 +785,9 @@ def main(argv: list[str]) -> int:
                 f"the load is {load_now:.0f}, so run a red test alone before you read it as a fault"
             )
     if tests:
-        said.append(f"{tests} tests of the client passed")
+        said.append(
+            f"{tests['passed']} tests of the client passed, {tests['skipped']} skipped"
+        )
     if plan.left:
         said.append(f"left to the full run: {', '.join(sorted(plan.left))}")
     if plan.unfollowed:

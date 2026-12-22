@@ -18,8 +18,8 @@ def in_this_tree(path):
     return (check_fast.ROOT / path).exists()
 
 
-def plan(*paths, exists=in_this_tree):
-    return check_fast.plan_of(list(paths), exists)
+def plan(*paths, exists=in_this_tree, naming=lambda _: set()):
+    return check_fast.plan_of(list(paths), exists, naming)
 
 
 class TheMap(unittest.TestCase):
@@ -42,25 +42,48 @@ class TheMap(unittest.TestCase):
     def test_a_framework_module_selects_the_tests_with_its_name(self):
         capability = "framework/oats-package/capabilities"
         cases = {
-            "framework/lib/hook-env.mjs": set(),
-            "framework/lib/organisation.mjs": {"framework/test/organisation.test.mjs"},
-            "framework/test/organisation.test.mjs": {
-                "framework/test/organisation.test.mjs"
-            },
-            f"{capability}/aweb-memory/lib/memory.mjs": {
-                "framework/test/aweb-memory.test.mjs"
-            },
-            f"{capability}/aweb-messaging/lib/stream-bridge.mjs": {
-                "framework/test/aweb-messaging-stream-bridge.test.mjs"
-            },
+            "framework/lib/organisation.mjs": "organisation",
+            "framework/test/organisation.test.mjs": "organisation",
+            f"{capability}/aweb-memory/lib/memory.mjs": "aweb-memory",
+            f"{capability}/aweb-memory/injects/aweb-memory.md": "aweb-memory",
+            f"{capability}/aweb-messaging/lib/stream-bridge.mjs": "aweb-messaging-stream-bridge",
         }
-        for path, tests in cases.items():
+        for path, test in cases.items():
             with self.subTest(path=path):
                 got = plan(path)
                 self.assertTrue(got.framework)
-                self.assertEqual(got.framework_tests, tests)
+                self.assertEqual(
+                    got.framework_tests, {f"framework/test/{test}.test.mjs"}
+                )
                 self.assertIn("the framework's other tests", got.left)
                 self.assertEqual(got.unfollowed, [])
+
+    def test_a_framework_module_with_no_such_test_runs_the_few_tests_that_name_it(self):
+        def followed(count):
+            tests = {f"framework/test/{n}.test.mjs" for n in range(count)}
+            got = plan("framework/lib/hook-env.mjs", naming=lambda _: tests)
+            self.assertIn(got.framework_tests, (tests, set()))
+            return bool(got.framework_tests), bool(got.unfollowed)
+
+        self.assertEqual(followed(1), (True, False))
+        self.assertEqual(followed(check_fast.FEW), (True, False))
+        self.assertEqual(followed(check_fast.FEW + 1), (False, True))
+        self.assertEqual(followed(0), (False, True))
+
+    def test_the_kernel_that_every_test_names_is_not_followed(self):
+        core = "framework/lib/core.mjs"
+        self.assertGreater(len(check_fast.framework_tests_naming(core)), check_fast.FEW)
+        self.assertEqual(
+            plan(core, naming=check_fast.framework_tests_naming).unfollowed, [core]
+        )
+
+    def test_two_files_of_one_name_are_told_apart(self):
+        files = ["f/lib/command.mjs", "f/memory/lib/command.mjs", "f/lib/one.mjs"]
+        self.assertEqual(check_fast.shortest_name("f/lib/one.mjs", files), "one.mjs")
+        self.assertEqual(
+            check_fast.shortest_name(files[1], files), "memory/lib/command.mjs"
+        )
+        self.assertEqual(check_fast.shortest_name(files[0], files), "f/lib/command.mjs")
 
     def test_a_change_of_channel_core_selects_each_package_that_builds_it_in(self):
         every = {
@@ -92,32 +115,74 @@ class TheMap(unittest.TestCase):
             sorted(p.split("/")[1] for p in links), sorted(check_fast.BUILD_CORE_IN)
         )
 
-    def test_the_server_s_tests_are_named_as_left(self):
+    def test_a_change_of_python_names_each_part_whose_tests_it_can_break(self):
         got = plan("server/src/aweb/__init__.py")
         self.assertEqual(got.python, {"server": ["server/src/aweb/__init__.py"]})
-        self.assertIn("the tests of server", got.left)
+        self.assertEqual(got.left, {"the tests of server", check_fast.START_THE_STACK})
+        got = plan("awid/src/awid/__init__.py")
         self.assertEqual(
-            plan("mailbox-verifier/tests/x.py", exists=lambda _: True).left, set()
+            list(got.python), ["awid", "server", "key-holder", "mailbox-verifier"]
         )
+        self.assertLessEqual({"the tests of awid", "the tests of server"}, got.left)
+
+    def test_the_parts_that_import_a_part_are_the_ones_of_the_tree(self):
+        for part, importers in check_fast.PYTHON_PARTS.items():
+            package = {"server": "aweb", "awid": "awid"}.get(
+                part, f"aweb_{part.replace('-', '_')}"
+            )
+            found = subprocess.run(
+                [
+                    "git",
+                    "grep",
+                    "-lE",
+                    rf"^\s*(from|import) {package}(\.|\s|$)",
+                    "--",
+                    "*/src/*.py",
+                ],
+                cwd=check_fast.ROOT,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+            with self.subTest(part=part):
+                self.assertEqual(
+                    {f.split("/")[0] for f in found} - {part}, set(importers)
+                )
+
+    def test_tests_that_github_does_not_run_are_named_with_their_target(self):
+        self.assertIn(
+            "the tests of key-holder (`make test-key-holder`; no check on GitHub runs them)",
+            plan("key-holder/src/aweb_key_holder/__init__.py").left,
+        )
+        self.assertEqual(check_fast.on_github("awid/src/awid/x.py"), "")
+        makefile = (check_fast.ROOT / "Makefile").read_text()
+        workflows = "".join(
+            f.read_text() for f in (check_fast.ROOT / ".github/workflows").glob("*.yml")
+        )
+        for target in check_fast.NOT_ON_GITHUB.values():
+            with self.subTest(target=target):
+                self.assertIn(f"\n{target.removeprefix('make ')}:", makefile)
+                self.assertNotRegex(workflows, rf"{target}\b(?!-)")
 
     def test_a_guide_selects_the_documents_checks(self):
         got = plan("docs/mail-and-chat.md", "changelog/an-entry.md", "AGENTS.md")
         self.assertTrue(got.documents)
         self.assertEqual(got.unfollowed, [])
 
-    def test_a_guide_of_the_framework_does_not_select_the_test_with_its_name(self):
-        self.assertEqual(plan("framework/docs/capabilities.md").framework_tests, set())
-        inject = (
-            "framework/oats-package/capabilities/aweb-memory/injects/aweb-memory.md"
-        )
+    def test_a_guide_of_the_framework_is_followed_and_brings_the_few_tests_that_name_it(
+        self,
+    ):
+        guide, test = "framework/docs/capabilities.md", "framework/test/x.test.mjs"
+        got = plan(guide, naming=lambda _: {test})
+        self.assertEqual((got.framework_tests, got.unfollowed), ({test}, []))
         self.assertEqual(
-            plan(inject).framework_tests, {"framework/test/aweb-memory.test.mjs"}
+            (plan(guide).framework_tests, plan(guide).unfollowed), (set(), [])
         )
 
     def test_a_vector_is_looked_for_in_the_client_s_tests(self):
         vector = "docs/vectors/id-certificates-v1.json"
         self.assertEqual(plan(vector).named, {vector})
         self.assertIn("channel-core", plan(vector).packages)
+        self.assertEqual(plan(vector).left, {check_fast.READ_THE_DOCUMENTS})
         self.assertIn(
             "cli/go/aweb/internal/personlocal/person_test.go",
             check_fast.tests_that_name({vector}),
@@ -142,6 +207,9 @@ class TheMap(unittest.TestCase):
             "framework/lib/gone.mjs",
             "framework/packages/client/lib/x.mjs",
             "framework/test/helpers/x.mjs",
+            "framework/test/golden/x/AGENTS.md",
+            "framework/oats-package/capabilities/aweb-memory/injects/gone.md",
+            "framework/oats-package/capabilities/aweb-messaging/skills/x/SKILL.md",
             "packages/channel-core/package-lock.json",
             "packages/channel-core/src/gone.ts",
             "packages/claude-skills/x.json",
