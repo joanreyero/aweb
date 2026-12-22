@@ -33,7 +33,10 @@ not replace the full run.
   `make test-channel`, `make test-channel-standing`, `make test-pi-extension`,
   `make test-pi-standing`, `make test-hermes-platform`,
   `make test-hermes-platform-standing`, `make test-scripts`. The fast check runs
-  those of the mailbox verifier and of the four Node packages whole.
+  the tests of the mailbox verifier and of the four Node packages. It does not
+  compare the channel plugin that the agents load
+  (`framework/oats-package/capabilities/aweb-messaging/plugin`) with its source,
+  as `make test-channel-standing` does.
 - **Load.** It runs 4 things at once, 2 above a load of 8, and does not start
   above 24 (`FAST_CHECK_ANY_LOAD=1` starts it).
 - **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`:

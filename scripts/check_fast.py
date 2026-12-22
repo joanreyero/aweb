@@ -71,7 +71,9 @@ GUARD_REFUSED = ("TEST EGRESS DENIED", "TEST EGRESS GUARD ERROR")
 # they run one after the other.
 CORE = "channel-core"
 BUILD_CORE_IN = ("channel", "channel-standing", "pi-extension", "pi-standing")
-# The desktop and the other packages in the framework, its images, and what many of its tests share.
+# The channel plugin that the framework carries: a build of packages/channel-standing, with channel-core in it.
+PLUGIN = "framework/oats-package/capabilities/aweb-messaging/plugin"
+# The desktop and the other packages in the framework, its images, what many of its tests share, and that build.
 FRAMEWORK_NOT_FOLLOWED = (
     "framework/packages",
     "framework/container",
@@ -79,6 +81,7 @@ FRAMEWORK_NOT_FOLLOWED = (
     "framework/test/helpers",
     "framework/test/fixtures",
     "framework/test/golden",
+    PLUGIN,
 )
 # Each Python part, with the parts whose code imports it.
 PYTHON_PARTS = {
@@ -105,6 +108,7 @@ NOT_ON_GITHUB = {
     r"mailbox-verifier/.*": "make test-mailbox-verifier",
     r"packages/channel/.*": "make test-channel",
     r"packages/channel-standing/.*": "make test-channel-standing",
+    rf"{PLUGIN}/.*": "make test-channel-standing",
     r"packages/pi-extension/.*": "make test-pi-extension",
     r"packages/pi-standing/.*": "make test-pi-standing",
     r"packages/hermes-aweb-platform/.*": "make test-hermes-platform",
@@ -171,7 +175,7 @@ def on_github(path: str) -> str:
     """What to add to the name of a file's tests when no check on GitHub runs them."""
     for files, target in NOT_ON_GITHUB.items():
         if re.fullmatch(files, path):
-            return f" (`{target}`; no check on GitHub runs them)"
+            return f" (`{target}`; no check on GitHub runs it)"
     return ""
 
 
@@ -241,6 +245,10 @@ def plan_of(changed: list[str], exists, tests_naming) -> Plan:
             package = in_package[1]
             plan.packages |= {CORE, *BUILD_CORE_IN} if package == CORE else {package}
             plan.left.add(START_THE_CLIENT)
+            if package in (CORE, "channel-standing"):
+                plan.left.add(
+                    f"whether {PLUGIN} is this build{on_github(PLUGIN + '/')}"
+                )
         elif part in PYTHON_PARTS and path.endswith(".py"):
             plan.python.setdefault(part, []).append(path)
             plan.left.add(START_THE_STACK)
@@ -646,6 +654,19 @@ def installs_of(plan: Plan) -> list[list[str]]:
     return installs
 
 
+def framework_outside(scratch: Path) -> str:
+    """A folder that stands for `framework/` and is in no agent's home, for its tests to start in.
+
+    The framework takes a folder under an agent's home for that agent, and refuses; a developer's tree is there. Some
+    tests name a file from the folder that they start in, so it holds a link to each entry of `framework/`.
+    """
+    folder = scratch / "framework"
+    folder.mkdir()
+    for entry in (ROOT / "framework").iterdir():
+        (folder / entry.name).symlink_to(entry)
+    return str(folder)
+
+
 def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> list:
     """Each thing to run, with its name. They do not touch each other's files, so they can run at once."""
     jobs = []
@@ -653,11 +674,10 @@ def jobs_of(plan: Plan, workers: int, env: dict[str, str], scratch: Path) -> lis
         jobs.append(
             ("the client's format, vet and builds", go_job(plan, workers, env, scratch))
         )
+    outside = framework_outside(scratch) if plan.framework_tests else ""
     for test in sorted(plan.framework_tests):
-        # From outside this tree: the framework takes a folder under an agent's home for that agent, and refuses.
-        jobs.append(
-            (test, command(str(scratch), env, ["node", "--test", str(ROOT / test)]))
-        )
+        node = ["node", "--test", str(ROOT / test)]
+        jobs.append((test, command(outside, env, node)))
     if plan.framework:
         checks = [["npm", "run", "validate"], ["npm", "run", "check"]]
         jobs.append(

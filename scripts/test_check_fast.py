@@ -112,6 +112,22 @@ class TheMap(unittest.TestCase):
         self.assertEqual(plan("packages/channel-core/src/channel.ts").packages, every)
         self.assertEqual(plan("packages/channel/src/index.ts").packages, {"channel"})
 
+    def test_the_agents_copy_of_the_plugin_is_named_as_left(self):
+        for package, named in {
+            "channel-core": True,
+            "channel-standing": True,
+            "channel": False,
+        }.items():
+            with self.subTest(package=package):
+                left = "; ".join(
+                    plan(f"packages/{package}/src/x.ts", exists=lambda _: True).left
+                )
+                self.assertEqual(
+                    f"{check_fast.PLUGIN} is this build (`make test-channel-standing`"
+                    in left,
+                    named,
+                )
+
     def test_the_packages_that_build_channel_core_in_are_the_ones_of_the_tree(self):
         links = subprocess.run(
             [
@@ -166,7 +182,7 @@ class TheMap(unittest.TestCase):
 
     def test_tests_that_github_does_not_run_are_named_with_their_target(self):
         self.assertIn(
-            "the tests of key-holder (`make test-key-holder`; no check on GitHub runs them)",
+            "the tests of key-holder (`make test-key-holder`; no check on GitHub runs it)",
             plan("key-holder/src/aweb_key_holder/__init__.py").left,
         )
         self.assertEqual(check_fast.on_github("awid/src/awid/x.py"), "")
@@ -219,6 +235,7 @@ class TheMap(unittest.TestCase):
             "framework/packages/client/lib/x.mjs",
             "framework/test/helpers/x.mjs",
             "framework/test/golden/x/AGENTS.md",
+            f"{check_fast.PLUGIN}/dist/index.js",
             "framework/oats-package/capabilities/aweb-memory/injects/gone.md",
             "packages/channel-core/package-lock.json",
             "packages/channel-core/src/gone.ts",
@@ -391,6 +408,17 @@ class TheRest(unittest.TestCase):
         self.assertEqual(check_fast.exit_of(True, []), 0)
         self.assertEqual(check_fast.exit_of(False, ["Makefile"]), 1)
         self.assertEqual(check_fast.exit_of(True, ["Makefile"]), 6)
+
+    def test_the_framework_s_tests_start_outside_the_tree_and_find_its_files(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(check_fast.framework_outside(Path(scratch)))
+            self.assertFalse(folder.resolve().is_relative_to(check_fast.ROOT))
+            self.assertTrue(
+                (folder / "bin/oats.mjs").samefile(
+                    check_fast.ROOT / "framework/bin/oats.mjs"
+                )
+            )
+        self.assertTrue(in_this_tree("framework/bin/oats.mjs"))
 
     def test_a_test_gets_nothing_of_the_agent_that_runs_it(self):
         mine = {
