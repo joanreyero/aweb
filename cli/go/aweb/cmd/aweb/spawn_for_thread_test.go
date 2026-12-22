@@ -252,7 +252,7 @@ func TestSpawnForThreadRejectsInvalidUUIDMissingTitleUnknownFlagAndTruncatesTitl
 
 func TestSpawnForThreadShellQuotesSpecialTitle(t *testing.T) {
 	special := "Cost $(x) `y` Bob's"
-	block := forThreadTaskBlock(testParentConvID, special)
+	block := forThreadTaskBlock(testParentConvID, special, "")
 	wantQuoted := `'Cost $(x) ` + "`y`" + ` Bob'\''s'`
 	if !strings.Contains(block, "--subject "+wantQuoted+" --parent "+testParentConvID) {
 		t.Fatalf("block did not POSIX-single-quote title:\n%s", block)
@@ -303,5 +303,230 @@ console.log(JSON.stringify({ values: row.values, switches: row.switches, arity: 
 	}
 	if !reflect.DeepEqual(spawnArityFlags, fw.Arity) {
 		t.Fatalf("spawnArityFlags drifted from framework/lib/command-flags.mjs:\ngot  = %v\nwant = %v", spawnArityFlags, fw.Arity)
+	}
+}
+
+// spawnArgsCapture is a fake framework that writes each argument of its
+// spawn on a line of argsPath, and answers with instance.
+func spawnArgsCapture(t *testing.T, instance string) (argsPath string) {
+	t.Helper()
+	argsPath = filepath.Join(t.TempDir(), "args")
+	oats, _ := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
+echo '{"ok":true,"result":{"instance":"`+instance+`","agent":"weasley","home":"/tmp/agents/weasley/instances/`+instance+`"}}'`)
+	useFramework(t, frameworktest.Write(t, oats))
+	return argsPath
+}
+
+func capturedArgs(t *testing.T, argsPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatalf("the framework was not run: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+// hasArgs reports whether want is in args, in a row.
+func hasArgs(args []string, want ...string) bool {
+	for i := 0; i+len(want) <= len(args); i++ {
+		if reflect.DeepEqual(args[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
+}
+
+func captureThreadLine(t *testing.T) (conv, body *string) {
+	t.Helper()
+	conv, body = new(string), new(string)
+	prevSend := sendStartingLine
+	sendStartingLine = func(_ context.Context, convID, line string) error {
+		*conv, *body = convID, line
+		return nil
+	}
+	t.Cleanup(func() { sendStartingLine = prevSend })
+	return conv, body
+}
+
+// An agent that works for a thread and opens none: the spawn hands the tie
+// to the framework, which records it, gives the task as it was given, and
+// sends the agent line, with its task line, into the thread.
+func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
+	argsPath := spawnArgsCapture(t, "weasley-fix")
+	conv, body := captureThreadLine(t)
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{
+		"spawn", "weasley", "--team", "main", "--name", "weasley-fix",
+		"--for-thread", testParentConvID,
+		"--doing", "  The fix of\nthe count ",
+		"--for-task", "task-d13-28",
+		"--task", "Spec: fix the count",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+	}
+	args := capturedArgs(t, argsPath)
+	if !hasArgs(args, "--for-thread", testParentConvID, "--doing", "The fix of the count", "--for-task", "task-d13-28") {
+		t.Fatalf("the tie was not handed to the framework: %q", args)
+	}
+	if !hasArgs(args, "--task", "Spec: fix the count") || hasArgs(args, "--task-file") || hasArgs(args, "--thread-title") {
+		t.Fatalf("the task was not given as it was: %q", args)
+	}
+	if *conv != testParentConvID || *body != "agent: weasley-fix | The fix of the count\ntask: task-d13-28" {
+		t.Fatalf("sent %q to %q", *body, *conv)
+	}
+	if !strings.Contains(out.String(), "sent to thread "+testParentConvID+": agent: weasley-fix | The fix of the count") {
+		t.Fatalf("stdout = %q", out.String())
+	}
+
+	// --json says what was sent; with no --for-task, no task line, and a
+	// task file is handed on as it is.
+	taskFile := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(taskFile, []byte("Review the fix"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"spawn", "moody", "--name", "weasley-fix", "--for-thread", testParentConvID, "--doing=Review of the fix", "--task-file", taskFile, "--json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	if answer["agent_line"] != "agent: weasley-fix | Review of the fix" || answer["agent_sent"] != true || answer["doing"] != "Review of the fix" ||
+		answer["task"] != nil || answer["for_thread"] != testParentConvID || answer["starting_line"] != nil {
+		t.Fatalf("--json answer %v", answer)
+	}
+	if args := capturedArgs(t, argsPath); !hasArgs(args, "--task-file", taskFile) || hasArgs(args, "--for-task") {
+		t.Fatalf("args %q", args)
+	}
+	if *body != "agent: weasley-fix | Review of the fix" {
+		t.Fatalf("sent %q", *body)
+	}
+}
+
+// The agent that opens its own thread: the framework gets the tie with the
+// title, and the starting line goes as before.
+func TestSpawnForThreadTitleHandsTheTieToTheFramework(t *testing.T) {
+	argsPath := spawnArgsCapture(t, "luna-threads")
+	conv, body := captureThreadLine(t)
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	if args := capturedArgs(t, argsPath); !hasArgs(args, "--for-thread", testParentConvID, "--thread-title", "Threads in aweb") || hasArgs(args, "--doing") {
+		t.Fatalf("args %q", args)
+	}
+	if *conv != testParentConvID || *body != "starting: luna-threads | Threads in aweb" {
+		t.Fatalf("sent %q to %q", *body, *conv)
+	}
+}
+
+// An agent that opens its own thread for a Task (--thread-title with
+// --for-task): the Task goes into its task's block, beside the parent and the
+// title, so that the thread it opens has its task line from the start; the
+// framework gets the title tie without --for-task, so the record is as
+// before; the starting line goes as before.
+func TestSpawnForThreadTitleWithTaskWritesTheTaskIntoTheBlock(t *testing.T) {
+	argsPath := filepath.Join(t.TempDir(), "args")
+	oats, taskCopy := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
+echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp/agents/luna/instances/luna-threads"}}'`)
+	useFramework(t, frameworktest.Write(t, oats))
+	conv, body := captureThreadLine(t)
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{
+		"spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb",
+		"--for-task", " task-d13-28 ", "--task", "Spec: the threads",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	args := capturedArgs(t, argsPath)
+	if !hasArgs(args, "--for-thread", testParentConvID, "--thread-title", "Threads in aweb") || hasArgs(args, "--for-task") || hasArgs(args, "--doing") {
+		t.Fatalf("the framework's tie: %q", args)
+	}
+	data, err := os.ReadFile(taskCopy)
+	if err != nil {
+		t.Fatalf("task file was not passed to framework: %v", err)
+	}
+	want := "## Parent thread\n" +
+		"You work for thread `" + testParentConvID + "`, on the Task `task-d13-28`.\n" +
+		"When you open a thread with the person, use the title \"Threads in aweb\", make it a child of that thread, and give it that Task:\n" +
+		"  aweb mail send --to <person> --subject 'Threads in aweb' --parent " + testParentConvID + " --task task-d13-28 --body-file <file>\n" +
+		"Do not open a thread with the person without `--parent " + testParentConvID + " --task task-d13-28`.\n\n" +
+		"Spec: the threads"
+	if string(data) != want {
+		t.Fatalf("task:\n%s\nwant:\n%s", data, want)
+	}
+	if *conv != testParentConvID || *body != "starting: luna-threads | Threads in aweb" {
+		t.Fatalf("sent %q to %q", *body, *conv)
+	}
+
+	// The preview shows the block with the Task, and sends nothing.
+	*body = ""
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"--json", "spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-d13-28", "--preview"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("preview exit=%d stderr=%q", code, errOut.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	if block, _ := answer["task_block"].(string); !strings.Contains(block, "--parent "+testParentConvID+" --task task-d13-28 --body-file") || answer["sent"] != false {
+		t.Fatalf("--json preview %v", answer)
+	}
+	if *body != "" {
+		t.Fatalf("a preview sent %q", *body)
+	}
+}
+
+// A preview of --doing shows the agent line and sends nothing.
+func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
+	spawnArgsCapture(t, "weasley-fix")
+	_, body := captureThreadLine(t)
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"spawn", "weasley", "--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "task-d13-28", "--preview", "--json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	if answer["agent_line"] != "agent: weasley-fix | The fix\ntask: task-d13-28" || answer["sent"] != false || answer["task"] != "task-d13-28" || answer["task_block"] != nil {
+		t.Fatalf("--json answer %v", answer)
+	}
+	if *body != "" {
+		t.Fatalf("a preview sent %q", *body)
+	}
+}
+
+// With --for-thread, exactly one of --thread-title and --doing; --for-task
+// with either, as a Task's slug; none of them without --for-thread.
+func TestSpawnForThreadDoingUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--doing", "The fix"}, "--doing requires --for-thread"},
+		{[]string{"--for-task", "task-d13-28"}, "--for-task requires --for-thread"},
+		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--doing", "The fix"}, "not both"},
+		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--for-task", "none"}, "--for-task must be a Task's slug"},
+		{[]string{"--thread-title", "T", "--for-task", "task-d13-28"}, "--thread-title requires --for-thread"},
+		{[]string{"--for-thread", testParentConvID, "--doing", "  "}, "--doing requires what the agent does"},
+		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "none"}, "--for-task must be a Task's slug"},
+		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "Task D13"}, "--for-task must be a Task's slug"},
+		{[]string{"--for-thread", testParentConvID, "--doing"}, "--doing requires a value"},
+		{[]string{"--for-thread", testParentConvID}, "--for-thread requires --thread-title <title> or --doing <what it does>"},
+	} {
+		var out, errOut bytes.Buffer
+		code := runCLI(append([]string{"spawn", "weasley"}, tc.args...), &out, &errOut)
+		if code != 2 || !strings.Contains(errOut.String(), tc.want) {
+			t.Errorf("%q: exit=%d stderr=%q; want exit 2 and %q", tc.args, code, errOut.String(), tc.want)
+		}
 	}
 }

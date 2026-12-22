@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
-  nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn, WaitingStore,
+  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
+  nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -182,6 +182,8 @@ const dir = process.env.STAND_IN_DIR;
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
+// The mark of the bridge's own state lines, if Claude got it (it must not: its commands would carry it).
+if ("AWEB_STREAM_BRIDGE" in process.env) appendFileSync(dir + "/claude-bridge-send", process.env.AWEB_STREAM_BRIDGE);
 const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 // With the file no-echo, a Claude that takes the flag and never echoes.
 const replay = process.argv.includes("--replay-user-messages") && !existsSync(dir + "/no-echo");
@@ -251,7 +253,7 @@ if (args[0] === "channel") {
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => appendFileSync(dir + "/drafts.jsonl", line + "\\n"));
 } else {
   const file = args.indexOf("--body-file");
-  appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8") }) + "\\n");
+  appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
   const drafts = args.includes("--draft-message-id"), chosen = drafts || args.includes("--message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
   if (drafts && existsSync(dir + "/refuse-encrypted-reply")) { console.error("Error: Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"); process.exit(1); }
@@ -280,6 +282,9 @@ if (args[0] === "channel") {
     if (existsSync(dir + "/unknown-after-store-once")) { require("node:fs").rmSync(dir + "/unknown-after-store-once"); unknown(); }
     if (existsSync(dir + "/hang-after-store-once")) { require("node:fs").rmSync(dir + "/hang-after-store-once"); setInterval(() => {}, 1000); return; }
   }
+  // With the file refuse-waiting, the client refuses a waiting line, as it refuses a wait on the
+  // agent itself (exit 2).
+  if (args[1] === "send" && existsSync(dir + "/refuse-waiting") && readFileSync(args[file + 1], "utf8").startsWith("state: waiting")) { console.error("aweb: this mail is a waiting line (state: waiting): --on agent:helper is you, the agent that sends it: a wait on yourself never ends; nothing was sent"); process.exit(2); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "show") {
@@ -332,7 +337,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl", "claude-bridge-send"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -1103,6 +1108,25 @@ test("a mail of the person that the turn answers with `[no reply]` gets one quie
   assert.ok(!r.client.at(-1).args.includes("--draft-message-id"), "the line is a mail of its own, not the drafts' reply");
 });
 
+// The client refuses a `state: working` and a `state: read` that an agent writes by hand
+// (mail_hand_lines.go); the bridge's own sends of them carry BRIDGE_SEND_ENV, and nothing else does.
+test("only the bridge's own working and read lines carry the mark that the client lets them through by, also when the bridge's environment has it", async (t) => {
+  const quiet = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[...TWO_LINES, text(0, "[no reply]")]], env: { [BRIDGE_SEND_ENV]: "1" } });
+  const answered = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "What is 2 + 2?")], turns: [[...TWO_LINES, text(0, "4.")]], env: { [BRIDGE_SEND_ENV]: "1" } });
+  for (const r of [quiet, answered]) {
+    assert.equal(r.status, 0, r.shown);
+    const marked = r.client.filter((c) => c.body === `${WORKING_LINE}\n` || c.body === `${READ_LINE}\n`);
+    assert.ok(marked.some((c) => c.body === `${WORKING_LINE}\n`), r.shown);
+    assert.deepEqual(marked.map((c) => c.bridgeSend), marked.map(() => "1"), "the bridge's state lines carry the mark");
+    const rest = r.client.filter((c) => !marked.includes(c));
+    assert.ok(rest.length >= 3, "the ack, the thinking lines and the gate's read run too");
+    assert.deepEqual(rest.map((c) => c.bridgeSend), rest.map(() => null), "no other run of the client carries it");
+    assert.equal(existsSync(join(r.dir, "claude-bridge-send")), false, "Claude, and so its commands, never get it");
+  }
+  assert.deepEqual(replies(quiet).at(-1), [MAIL, `${READ_LINE}\n`], quiet.shown);
+  assert.deepEqual(replies(answered).at(-1), [MAIL, "4.\n"], answered.shown);
+});
+
 test("a mail of the person whose turn writes no text gets the same quiet line", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, calls(0, "Bash", "toolu_q"), called("toolu_q", "Bash", { command: "true", description: "Noting it" }), result("toolu_q")]] });
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"]], r.shown);
@@ -1271,7 +1295,8 @@ const RESOLVED = threadAnswer({ resolved: true, resolved_by: "55555555-0000-4000
 const ASKED = threadAnswer({ questions: [{ message_id: "55555555-0000-4000-8000-000000000002", to: PERSON, text: "Which one?", choices: ["A", "B"], state: "open" }] });
 const WAITING = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000003" } });
 const IDLE = threadAnswer({ state: { word: "idle", message_id: "55555555-0000-4000-8000-000000000004" } });
-const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting "<for what>" --conversation-id ${THREAD}), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
+const WAITING_ON = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000005", on: { kind: "agent", id: "moody-review" } } });
+const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id ${THREAD}; never the person), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
 // The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
 // as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
 const runs = (r) => r.client.map((c) => {
@@ -1315,8 +1340,8 @@ test("an act of the person, an agent's mail, a chat and an encrypted mail of the
   assert.deepEqual(runs(r).filter((run) => run.startsWith("send ") || run.startsWith("show ")), [], runs(r).join("\n"));
 });
 
-test("the gate: a resolved thread, an open question, or a waiting state passes with no extra turn; a waiting state is said again", async (t) => {
-  for (const [answer, after] of [[RESOLVED, []], [ASKED, []], [WAITING, [`send ${THREAD} state: waiting for the review`]]]) {
+test("the gate: a resolved thread, an open question, or a waiting state that names what it waits for passes with no extra turn; the waiting state is said again, with what it waits for", async (t) => {
+  for (const [answer, after] of [[RESOLVED, []], [ASKED, []], [WAITING_ON, [`send ${THREAD} state: waiting for the review\non: agent:moody-review`]]]) {
     const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], shows: [answer] });
     assert.equal(r.given.length, 1, r.shown);
     assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, ...after], r.shown);
@@ -1336,6 +1361,37 @@ test("the gate: a thread that says nothing gets one extra turn with the fixed te
   assert.deepEqual(runs(asked), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`], asked.shown);
 });
 
+// The expert's decision on #52: a wait that names nothing is no state, and the bridge never says
+// it again (the client refuses it). The agent is asked one time to name the wait; then the
+// bridge says idle, so it never leaves a thread with a wait that names nothing.
+test("the gate: an old waiting line that names nothing is no state: the extra turn comes one time, then the bridge's idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Still nothing.")]], shows: [WAITING, WAITING], stopAfterMs: 8000 });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.equal(r.given[1], GATE_NOTICE);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`, `send ${THREAD} state: idle`], r.shown);
+  assert.ok(runs(r).every((run) => !run.startsWith(`send ${THREAD} state: waiting`)), "a wait that names nothing is never said again");
+
+  // The agent names the wait in its extra turn: it is said again, and no idle.
+  const named = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Named.")]], shows: [WAITING, WAITING_ON], stopAfterMs: 8000 });
+  assert.deepEqual(runs(named), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`, `send ${THREAD} state: waiting for the review\non: agent:moody-review`], named.shown);
+});
+
+test("the gate: a waiting line that the client refuses to send again (exit 2) is no state: the extra turn, then idle; with a question open it passes", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Still nothing.")]], shows: [WAITING_ON, WAITING_ON], files: ["refuse-waiting"], stopAfterMs: 8000 });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.equal(r.given[1], GATE_NOTICE);
+  const again = `send ${THREAD} state: waiting for the review\non: agent:moody-review`;
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, again, WORKING, `show ${THREAD}`, again, `send ${THREAD} state: idle`], r.shown);
+  assert.match(r.shown, /the client refused the waiting line/);
+
+  const asked = threadAnswer({ questions: ASKED.thread.questions, state: WAITING_ON.thread.state });
+  const open = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Not asked.")]], shows: [asked], files: ["refuse-waiting"], stopAfterMs: 1500 });
+  assert.equal(open.given.length, 1, open.shown);
+  assert.deepEqual(runs(open), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, again], open.shown);
+});
+
 // The expert's case (db0854d3): an open thread that says "idle" is what the gate is for.
 test("the agent's own `state: idle` in an open thread with no question: the extra turn comes one time, then the bridge's idle", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Still nothing.")]], shows: [IDLE, IDLE], stopAfterMs: 8000 });
@@ -1346,10 +1402,10 @@ test("the agent's own `state: idle` in an open thread with no question: the extr
 });
 
 test("a `[no reply]` turn on the person's thanks in a waiting thread: the read line, the waiting line again, and no extra turn", async (t) => {
-  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Thanks!")], turns: [[START, text(0, "[no reply]")]], shows: [WAITING] });
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Thanks!")], turns: [[START, text(0, "[no reply]")]], shows: [WAITING_ON] });
   assert.equal(r.given.length, 1, r.shown);
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
-  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, `send ${THREAD} state: waiting for the review`], r.shown);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, `send ${THREAD} state: waiting for the review\non: agent:moody-review`], r.shown);
 });
 
 test("a read of the thread's state that fails, or that cannot tell it, makes no gate: one line on the terminal", async (t) => {
@@ -1406,6 +1462,10 @@ test("the agent is told in one rule that mail comes only between turns", () => {
   assert.match(BRIDGE_RULES, /^- Mail comes only between turns: when you wait for an answer, end your turn\.$/m);
 });
 
+test("the agent is told that a resolve over open work is refused, and how to drop it", () => {
+  assert.match(BRIDGE_RULES, /^- In a thread with the person, mail resolve <id> is refused while a thread under it or a point of its list is open\. When its matter was dropped: mail resolve <id> --dropped "<why>"\.$/m);
+});
+
 // Task task-d15-06 (21 December 2026): an agent wrote its whole answer to the person only in its
 // thinking, then a tool call, then one last sentence, and the reader got only that sentence. The
 // bridge kept every text that Claude streamed: the answer was never text. The reply holds every
@@ -1418,6 +1478,7 @@ test("the agent is told to end with the answer after its last tool call and not 
 
 test("the agent is told the gate in one short rule", () => {
   assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
+  assert.ok(BRIDGE_RULES.includes('mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id <id> (it never waits for the person: ask instead)'));
 });
 
 // A system message of an app comes from the person's address, and its first line is one
@@ -1459,17 +1520,29 @@ test("an act of the person is `Resolved.`, `Reopened.` or one `title: ` line; a 
   assert.equal(threadOfTurn(undefined, PERSON), null, "a typed line or a notice");
 });
 
-test("the gate reads the thread's state: resolved, an open question or waiting passes; a waiting line in an open thread is said again; an answer it cannot read is no gate", () => {
+test("the gate reads the thread's state: resolved, an open question or a wait on a named thing passes; that waiting line in an open thread is said again; an answer it cannot read is no gate", () => {
   const of = (answer) => gateOf(JSON.stringify(answer));
-  assert.deepEqual(of(OPEN), { passes: false, waiting: null, pending: null });
-  assert.deepEqual(of(IDLE), { passes: false, waiting: null, pending: null });
-  assert.deepEqual(of(RESOLVED), { passes: true, waiting: null, pending: null });
-  assert.deepEqual(of(ASKED), { passes: true, waiting: null, pending: null });
-  assert.deepEqual(of(threadAnswer({ questions: [{ ...ASKED.thread.questions[0], state: "answered", choice: 1 }] })), { passes: false, waiting: null, pending: null }, "a closed question");
-  assert.deepEqual(of(WAITING), { passes: true, waiting: "state: waiting for the review", pending: null });
-  assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: true, waiting: "state: waiting", pending: null }, "a waiting line with no note");
-  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, waiting: null, pending: null }, "a resolved thread's waiting line is from before: it is not said again");
-  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, waiting: "state: waiting for the review", pending: null });
+  assert.deepEqual(of(OPEN), { passes: false, settled: false, waiting: null, pending: null });
+  assert.deepEqual(of(IDLE), { passes: false, settled: false, waiting: null, pending: null });
+  assert.deepEqual(of(RESOLVED), { passes: true, settled: true, waiting: null, pending: null });
+  assert.deepEqual(of(ASKED), { passes: true, settled: true, waiting: null, pending: null });
+  assert.deepEqual(of(threadAnswer({ questions: [{ ...ASKED.thread.questions[0], state: "answered", choice: 1 }] })), { passes: false, settled: false, waiting: null, pending: null }, "a closed question");
+  assert.deepEqual(of(WAITING_ON), { passes: true, settled: false, waiting: "state: waiting for the review\non: agent:moody-review", pending: null });
+  // A wait that names nothing (an old bare line) is no state: it is never said again.
+  assert.deepEqual(of(WAITING), { passes: false, settled: false, waiting: null, pending: null }, "a waiting line that names nothing");
+  assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: false, settled: false, waiting: null, pending: null }, "a bare waiting line with no note");
+  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING_ON.thread.state })), { passes: true, settled: true, waiting: null, pending: null }, "a resolved thread's waiting line is from before: it is not said again");
+  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, settled: true, waiting: null, pending: null }, "a resolved thread with a bare waiting line passes");
+  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING_ON.thread.state })), { passes: true, settled: true, waiting: "state: waiting for the review\non: agent:moody-review", pending: null });
+  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, settled: true, waiting: null, pending: null }, "a question open over a bare wait");
+  // What the line waits for is said again in its second line, only in the client's forms.
+  const waitingOn = (on, note = "for the review") => of(threadAnswer({ state: { word: "waiting", ...(note ? { note } : {}), message_id: "w", on } })).waiting;
+  assert.equal(waitingOn({ kind: "agent", id: "moody-review" }), "state: waiting for the review\non: agent:moody-review");
+  assert.equal(waitingOn({ kind: "task", id: "task-d13-28" }, ""), "state: waiting\non: task:task-d13-28", "no note");
+  assert.equal(waitingOn({ kind: "thread", id: THREAD }), `state: waiting for the review\non: thread:${THREAD}`);
+  for (const on of [null, undefined, "agent:moody", [], { kind: "person", id: "joan" }, { kind: "agent", id: "Moody" }, { kind: "agent", id: "moody\nmore" }, { kind: "agent" }, { kind: "agent", id: 7 }, { kind: "thread", id: "AAAAAAAA-0000-4000-8000-00000000000A" }, { kind: "__proto__", id: "x" }, { kind: "constructor", id: "x" }]) {
+    assert.equal(waitingOn(on), null, `a wait on ${JSON.stringify(on)} names nothing: it is not said again`);
+  }
   for (const answer of ["not json", "null", "{}", JSON.stringify({ thread: [] }), JSON.stringify({ thread: { questions: [] } }), JSON.stringify({ thread: { resolved: false } }), JSON.stringify(threadAnswer({ unknown: "message m cannot be checked (unverified)" }))]) {
     assert.equal(gateOf(answer), null, answer);
   }

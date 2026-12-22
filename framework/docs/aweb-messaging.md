@@ -84,7 +84,7 @@ order:
      seat home, of the certificate of its Admission: admit's commitment, with
      admit's kept output as the owner's receipt. It continues that Admission
      as its prior;
-   - connect, `workspace connect --team <team id> --service <api_base>`,
+   - connect, `team connect --team <team id> --service <api_base>`,
      from the seat home, to the bound team at the bound service. It
      continues the same Admission;
    - wake, `wake register --registration-json W`, of the registration file
@@ -227,10 +227,9 @@ With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
 (`id team add-member --founder-home`), once. That command waits up to 15
-seconds for a founder home another run holds: a person's signed read, as the
-app makes, holds it for moments. A home still held then stops the start with
-`seat_binding_unavailable`, admit `intended`, and [retire](#retire) settles
-that admission.
+seconds for a founder home another run holds, such as a person's signer,
+which holds the home shared while it opens. A home still held then stops the
+start with `seat_binding_unavailable`, admit `intended`.
 
 An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
 selected person's founder home is on this computer: that home admits the seat
@@ -421,7 +420,11 @@ What the bridge does with each thing that arrives:
   (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
   follows. So the reader's app stops waiting for an answer. It changes no
   state of the thread: a `state: waiting` that the agent sent in the turn
-  holds. Only the bridge sends it; the agent never does. Nothing for a mail
+  holds. Only the bridge sends it; the agent never does: the client refuses a
+  `state: read` and a `state: working` that an agent writes in a mail
+  (`read_line_by_hand`, `working_line_by_hand`), and lets the bridge's own two
+  sends of them through by a mark in the environment of those runs alone,
+  which Claude and its commands never get. Nothing for a mail
   of an agent, for a turn that sent a reply, or for a turn that ended in an
   error. A send that fails is tried again as the read mark is, while the
   bridge runs, under one message ID of its own in every try; a stop of the
@@ -443,17 +446,27 @@ What the bridge does with each thing that arrives:
     (`aweb mail send --conversation-id`, never a reply), and again every 2
     minutes while the turn runs: the app stops showing `working` 3 minutes
     after the last sign. It sends none after the turn's end or the bridge's
-    end. A send that fails is said on the terminal and not tried again.
+    end. A send that fails is said on the terminal and not tried again. For
+    work that no mail of the person started, the agent sends it itself:
+    `aweb mail state working --conversation-id <id>`.
   - **The gate.** At the turn's end, after its reply was sent (or kept), the
     bridge reads the thread's state one time
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
     It passes when the thread is resolved, a question is open in it, or its
-    `state` is `waiting`. A `waiting` line in a thread that is not resolved is
-    sent again, because the turn's working lines came after it.
+    `state` is `waiting` with a `state.on` that names what it waits for in
+    the client's forms (`aweb mail state`). That `waiting` line, in a thread
+    that is not resolved, is sent again with its second line,
+    `on: <kind>:<id>`, because the turn's working lines came after it. A
+    wait that names nothing (an old bare line) is no state, and is never
+    sent again: the client refuses it. When the client refuses the line
+    that is sent again (exit 2: an old `on: agent:<the agent itself>`, say),
+    the thread has no state either, unless it is resolved or a question is
+    open in it. So the bridge never leaves a thread with a wait that names
+    nothing.
   - **When none holds,** the agent gets one more turn, one time, whose text
     reaches nobody: a notice (`notice="thread_state_missing"`) that says the
     thread is open and says nothing about what is next, and names the three
-    commands (`aweb mail ask`, `aweb mail state waiting`, `aweb mail
+    commands (`aweb mail ask`, `aweb mail state waiting --on`, `aweb mail
     resolve`). That turn says `working` too. After it the bridge reads again,
     and when none holds still, it sends `state: idle`. It never asks a third
     time and never writes to the person in words. The extra turn waits behind
@@ -602,6 +615,10 @@ Its limits:
     and the terminal says so at the start.
   - The bridge's rules also say: `Mail comes only between turns: when you
     wait for an answer, end your turn.`
+  - And that in a thread with the person, `mail resolve <id>` is refused
+    while a thread under it or a point of its list is open, and that a
+    matter that was dropped is resolved with `mail resolve <id> --dropped
+    "<why>"` ([A resolve while its matter is open](../../docs/mail-and-chat.md#a-resolve-while-its-matter-is-open)).
 - **In the order they were sent, the person's mail first.** Of the messages
   that wait, the start's own prompt goes first, then the messages of the
   seat's own person, then the others, each in the order they were sent. A
@@ -756,10 +773,11 @@ seat identity home.
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
   the home and its receipt (`seat_admission_unsettled`).
-- A start whose admission by a founder home did not end (admit `intended`)
-  is settled the same way. Only the founder home's own record of that
-  attempt says how far it went, so retire runs the start's own request again
-  (`aweb id team add-member --founder-home`), which answers from that record.
+- A hand-off start whose admission by a founder home did not end (admit
+  `intended`) is settled the same way. Only the founder home's own record of
+  that attempt says how far it went, so retire runs the start's own request
+  again (`aweb id team add-member --founder-home`), which answers from that
+  record. A hosted or a team-key-home binding asks no founder home.
   The founder home signs for what the request names, so retire first checks
   that the request at the fixed artifact path is the bytes that the receipt
   pins: one that changed, or that cannot be read, runs nothing and keeps the
@@ -773,10 +791,9 @@ seat identity home.
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the
   certificate to reconcile.
-- So does an admission that did not end with no founder home and no key
-  holder to ask (`seat_admission_unsettled`),
-  or whose result is not the one the receipt pins
-  (`seat_admission_unreadable`).
+- So does an admission that did not end with no key holder to ask, and no
+  founder home for a hand-off binding (`seat_admission_unsettled`), or whose
+  result is not the one the receipt pins (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding

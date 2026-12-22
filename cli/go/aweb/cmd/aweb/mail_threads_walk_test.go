@@ -323,15 +323,20 @@ func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 		agent("send", "--conversation-id", plain.ConversationID, "--body", fmt.Sprintf("Step %d.", i)).thread(t)
 	}
 	thinking := open("Thinking")
-	for _, body := range []string{"thinking: Let me look.", "Here it is.", "state: waiting for the review"} {
+	for _, body := range []string{"thinking: Let me look.", "Here it is.", "state: waiting for the review\non: task:fix-the-count"} {
 		agent("send", "--conversation-id", thinking.ConversationID, "--body", body).thread(t)
 	}
 	renamed := open("Renamed")
 	person("reply", renamed.MessageID, "--body", "title: A better title").thread(t)
 	between := agent("send", "--to", "peer", "--subject", "Between us", "--body", "The first message.").thread(t).ConversationID
+	// The parent line goes as a body, as a client before the check of
+	// hand-written lines sent it: between two agents it is a message.
+	restore := asOlderClient()
+	defer restore()
 	for _, body := range []string{"thinking: Let me look.", "parent: " + top.ConversationID} {
 		agent("send", "--conversation-id", between, "--body", body).thread(t)
 	}
+	restore()
 
 	for _, side := range []struct {
 		who     string

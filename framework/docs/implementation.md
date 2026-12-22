@@ -614,8 +614,12 @@ scaling by call count.
 `aweb-org.yaml`. `parseOrgDefinition(bytes)` takes the file's content and
 returns either its definition, with every field present, or the problems that
 refuse it, each with its place in the file. It reads no disk, network or
-registry. The launcher's private `org-definition` command runs it for
-`aweb org check`.
+registry. The launcher's private `org-definition` command answers
+`aweb org check` with `lib/org-automations.mjs` `checkOrgDefinition`: that
+reading, and then each automation expanded by the scheduler's own kinds, as
+discovery expands it, so a declaration the scheduler would refuse (a name too
+long for its triggers' or agents' names) is refused at its place before it is
+applied.
 
 `lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
 file is valid: for each team that lists souls, whether one of them may hold
@@ -625,6 +629,20 @@ from this host's cache only, writing nothing there. A team that may take a
 soul from a repository or a package the cache does not hold is not known
 (`topLevelThreads: null`, with what was not read), never `false`. The
 launcher's private `org-souls` command prints its answer as one JSON line.
+It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
+spawn and `oats instance upgrade --members` also read, from the discovery they
+already made, for the home's `teamTopLevelThreads` (`teamTopLevelThreadsOf`).
+
+`lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s
+`--for-thread`, `--thread-title`, `--doing` and `--for-task` into the home's
+`forThread` record (`forThreadOfFlags`, which the CLI calls before anything
+else), and checks a record for a status row (`readForThread`).
+`lib/live-state.mjs` decides a status row's `liveState` from the row's own
+facts once every provider has answered (`liveStateOf`, called last in
+`listInstances`), and owns the home's record of a failed start,
+`.oats-start-failed.json`, which `startClaimed` in `lib/core.mjs` writes when
+a start fails with one of `START_FAILURE_CODES` and removes when one
+succeeds. Both are dependency-free: status loads them.
 
 ## Tests and gates
 
@@ -697,7 +715,7 @@ nobody asserted is then one nobody expected. The root run holds the rule
 `node --test` would pick, `scripts/run-tests.mjs` gives the run a second
 reporter (`scripts/test-warnings-reporter.mjs`) that reads what each test file
 wrote to its stderr and stdout and records every line that holds
-`oats: warning:`. When there is one the run fails, even if every test passed,
+`oats: warning:`, or `aweb: warning:` from a kernel aweb's launcher started. When there is one the run fails, even if every test passed,
 and names each file, its count and the lines. A file's output is what its
 worker wrote and what a child wrote that has the worker's stderr or stdout as
 its own; a line a child wrote into a pipe the test reads is the test's, and

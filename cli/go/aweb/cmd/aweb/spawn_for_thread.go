@@ -20,15 +20,16 @@ const maxStartingTitleRunes = 60
 // TestSpawnForThreadFlagsMatchFrameworkCommandFlags.
 var spawnValueFlags = map[string]bool{
 	"--agents-root": true, "--backend": true, "--base": true, "--branch": true,
-	"--dir": true, "--expect-decision": true, "--harness": true, "--herdr-socket": true,
+	"--dir": true, "--doing": true, "--expect-decision": true, "--for-task": true,
+	"--for-thread": true, "--harness": true, "--herdr-socket": true,
 	"--idempotency-key": true, "--instance": true, "--launch-choice": true,
 	"--launch-config": true, "--made-by-automation": true, "--max-age": true,
 	"--model": true, "--name": true, "--parent": true, "--permanent": true, "--provider": true,
 	"--purpose": true, "--relation": true, "--relative-root": true,
 	"--relative-to": true, "--repo": true, "--runtime": true, "--server": true,
-	"--task": true, "--task-file": true, "--team": true, "--trigger-event": true,
-	"--wake-cron": true, "--wake-every": true, "--wake-file": true,
-	"--wake-json": true, "--wake-message": true, "--wake-message-file": true,
+	"--task": true, "--task-file": true, "--team": true, "--thread-title": true,
+	"--trigger-event": true, "--wake-cron": true, "--wake-every": true,
+	"--wake-file": true, "--wake-json": true, "--wake-message": true, "--wake-message-file": true,
 	"--wake-tz": true, "--work": true, "--work-dir": true,
 }
 
@@ -43,7 +44,8 @@ var spawnArityFlags = map[string]int{
 	"--provider": 2,
 }
 
-// sendStartingLine sends the `starting: ` quiet line into the parent thread.
+// sendStartingLine sends the spawn's quiet line into the thread: the
+// `starting: ` line, or the `agent: ` line (forThreadParsed.threadLine).
 // When nil, defaultSendStartingLine is used; tests may set this hook.
 var sendStartingLine func(ctx context.Context, conversationID, body string) error
 
@@ -55,7 +57,7 @@ func defaultSendStartingLine(_ context.Context, conversationID, body string) err
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
-		return fmt.Errorf("send starting line to %s: %s", conversationID, msg)
+		return fmt.Errorf("send the line to %s: %s", conversationID, msg)
 	}
 	return nil
 }
@@ -63,16 +65,23 @@ func defaultSendStartingLine(_ context.Context, conversationID, body string) err
 type forThreadParsed struct {
 	present        bool
 	conversationID string
-	title          string
-	preview        bool
-	jsonOutput     bool
-	soul           string
-	purpose        string
-	name           string
-	taskText       string
-	hasTaskText    bool
-	taskFile       string
-	forwardedArgs  []string
+	// title is --thread-title: the agent opens its own thread under the
+	// thread. doing is --doing: the agent works for the thread and opens
+	// none. Exactly one of title and doing is set. task is --for-task: with
+	// doing it goes in the agent line; with title, into the agent's task, so
+	// that the thread it opens gets it (forThreadTaskBlock).
+	title         string
+	doing         string
+	task          string
+	preview       bool
+	jsonOutput    bool
+	soul          string
+	purpose       string
+	name          string
+	taskText      string
+	hasTaskText   bool
+	taskFile      string
+	forwardedArgs []string
 }
 
 // parseForThreadArgs scans spawn args for --for-thread <conversation_id> and
@@ -82,27 +91,31 @@ func parseForThreadArgs(args []string, globalJSON bool) (forThreadParsed, error)
 	var p forThreadParsed
 	p.jsonOutput = globalJSON
 
-	hasForThread := false
-	hasThreadTitle := false
+	given := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
 			break
 		}
-		if a == "--for-thread" || strings.HasPrefix(a, "--for-thread=") {
-			hasForThread = true
-		}
-		if a == "--thread-title" || strings.HasPrefix(a, "--thread-title=") {
-			hasThreadTitle = true
+		name, _, _ := strings.Cut(a, "=")
+		switch name {
+		case "--for-thread", "--thread-title", "--doing", "--for-task":
+			given[name] = true
 		}
 	}
-	if !hasForThread && !hasThreadTitle {
+	if len(given) == 0 {
 		return p, nil
 	}
-	if hasThreadTitle && !hasForThread {
-		return p, usage("--thread-title requires --for-thread <conversation_id>")
+	for _, flag := range []string{"--thread-title", "--doing", "--for-task"} {
+		if given[flag] && !given["--for-thread"] {
+			return p, usage("%s requires --for-thread <conversation_id>", flag)
+		}
+	}
+	if given["--thread-title"] && given["--doing"] {
+		return p, usage("--for-thread takes one of --thread-title (the agent opens its own thread under it) and --doing (it works for the thread and opens none), not both")
 	}
 	p.present = true
+	hasDoing := given["--doing"]
 
 	positionals := 0
 	for i := 0; i < len(args); i++ {
@@ -129,6 +142,26 @@ func parseForThreadArgs(args []string, globalJSON bool) (forThreadParsed, error)
 		}
 		if val, ok := strings.CutPrefix(a, "--thread-title="); ok {
 			p.title = val
+			continue
+		}
+		if a == "--doing" || a == "--for-task" {
+			if i+1 >= len(args) {
+				return p, usage("%s requires a value", a)
+			}
+			i++
+			if a == "--doing" {
+				p.doing = args[i]
+			} else {
+				p.task = args[i]
+			}
+			continue
+		}
+		if val, ok := strings.CutPrefix(a, "--doing="); ok {
+			p.doing = val
+			continue
+		}
+		if val, ok := strings.CutPrefix(a, "--for-task="); ok {
+			p.task = val
 			continue
 		}
 		if a == "--preview" {
@@ -237,9 +270,20 @@ func parseForThreadArgs(args []string, globalJSON bool) (forThreadParsed, error)
 	if !conversationUUID.MatchString(p.conversationID) {
 		return p, usage("--for-thread must be a lowercase conversation UUID, got %q", p.conversationID)
 	}
-	p.title = normalizeStartingTitle(p.title)
-	if p.title == "" {
-		return p, usage("--for-thread requires --thread-title <title>")
+	if hasDoing {
+		p.doing = normalizeStartingTitle(p.doing)
+		if p.doing == "" {
+			return p, usage("--doing requires what the agent does for the thread")
+		}
+	} else {
+		p.title = normalizeStartingTitle(p.title)
+		if p.title == "" {
+			return p, usage("--for-thread requires --thread-title <title> or --doing <what it does>")
+		}
+	}
+	p.task = strings.TrimSpace(p.task)
+	if given["--for-task"] && (p.task == "none" || !taskSlug.MatchString(p.task)) {
+		return p, usage("--for-task must be a Task's slug (lowercase letters, digits and dashes, at most 64), got %q", p.task)
 	}
 	if p.hasTaskText && p.taskFile != "" {
 		return p, usage("choose one of --task or --task-file, not both")
@@ -258,23 +302,36 @@ func normalizeStartingTitle(rawTitle string) string {
 	return title
 }
 
-// posixShellQuote wraps s in POSIX single quotes, escaping each embedded single
-// quote as '\'' so $, backticks, and backslashes are never expanded by a shell.
+// posixShellQuote wraps s in POSIX single quotes; each single quote in s
+// closes the quote, adds a backslash-escaped quote and opens it again, so $,
+// backticks, and backslashes are never expanded by a shell.
 func posixShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // forThreadTaskBlock builds the header block prepended to the spawned agent's
 // task when --for-thread <conversation_id> is given, carrying both the parent
-// conversation ID and the exact thread title used in the `starting: ` line.
-func forThreadTaskBlock(conversationID, title string) string {
+// conversation ID and the exact thread title used in the `starting: ` line,
+// and with --for-task the Task that the thread it opens is for (task, ""
+// without it): the command that opens the thread sends its task line.
+func forThreadTaskBlock(conversationID, title, task string) string {
+	if task == "" {
+		return fmt.Sprintf(
+			"## Parent thread\n"+
+				"You work for thread `%s`.\n"+
+				"When you open a thread with the person, use the title %q and make it a child of that thread:\n"+
+				"  aweb mail send --to <person> --subject %s --parent %s --body-file <file>\n"+
+				"Do not open a thread with the person without `--parent %s`.",
+			conversationID, title, posixShellQuote(title), conversationID, conversationID,
+		)
+	}
 	return fmt.Sprintf(
 		"## Parent thread\n"+
-			"You work for thread `%s`.\n"+
-			"When you open a thread with the person, use the title %q and make it a child of that thread:\n"+
-			"  aweb mail send --to <person> --subject %s --parent %s --body-file <file>\n"+
-			"Do not open a thread with the person without `--parent %s`.",
-		conversationID, title, posixShellQuote(title), conversationID, conversationID,
+			"You work for thread `%s`, on the Task `%s`.\n"+
+			"When you open a thread with the person, use the title %q, make it a child of that thread, and give it that Task:\n"+
+			"  aweb mail send --to <person> --subject %s --parent %s --task %s --body-file <file>\n"+
+			"Do not open a thread with the person without `--parent %s --task %s`.",
+		conversationID, task, title, posixShellQuote(title), conversationID, task, conversationID, task,
 	)
 }
 
@@ -307,6 +364,81 @@ type spawnJSONResult struct {
 	Home     string `json:"home"`
 }
 
+// tieArgs are the framework's flags of the tie, which it records in the
+// agent's own record (instance.json `forThread`). A title tie's --for-task is
+// in the agent's task (taskArgs), not in the record: the record and its
+// contract keep a title tie's task null.
+func (p forThreadParsed) tieArgs() []string {
+	args := []string{"--for-thread", p.conversationID}
+	if p.doing == "" {
+		return append(args, "--thread-title", p.title)
+	}
+	args = append(args, "--doing", p.doing)
+	if p.task != "" {
+		args = append(args, "--for-task", p.task)
+	}
+	return args
+}
+
+// threadLine is the quiet line that the spawn sends into the thread for
+// instance: the starting line of an agent that opens its own thread under it
+// (--thread-title), or the agent line of one that works for it and opens
+// none (--doing).
+func (p forThreadParsed) threadLine(instance string) string {
+	if p.doing != "" {
+		return formatAgentLine(instance, p.doing, p.task)
+	}
+	return formatStartingLine(instance, p.title)
+}
+
+// taskArgs are the framework's flags of the agent's task. An agent that
+// opens its own thread gets the parent thread's block first
+// (forThreadTaskBlock), in a private file; one that opens none gets its task
+// as it was given.
+func (p forThreadParsed) taskArgs() (args []string, cleanup func(), err error) {
+	cleanup = func() {}
+	if p.doing != "" {
+		switch {
+		case p.taskFile != "":
+			return []string{"--task-file", p.taskFile}, cleanup, nil
+		case p.hasTaskText:
+			return []string{"--task", p.taskText}, cleanup, nil
+		}
+		return nil, cleanup, nil
+	}
+	originalTask := p.taskText
+	if p.taskFile != "" {
+		data, err := os.ReadFile(p.taskFile)
+		if err != nil {
+			return nil, cleanup, fmt.Errorf("read --task-file %s: %w", p.taskFile, err)
+		}
+		originalTask = string(data)
+	}
+	block := forThreadTaskBlock(p.conversationID, p.title, p.task)
+	combinedTask := block + "\n"
+	if strings.TrimSpace(originalTask) != "" {
+		combinedTask = block + "\n\n" + originalTask
+	}
+	tmpFile, err := os.CreateTemp("", "aweb-spawn-for-thread-*.md")
+	if err != nil {
+		return nil, cleanup, fmt.Errorf("create task file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup = func() { os.Remove(tmpPath) }
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		tmpFile.Close()
+		return nil, cleanup, fmt.Errorf("chmod task file: %w", err)
+	}
+	if _, err := tmpFile.WriteString(combinedTask); err != nil {
+		tmpFile.Close()
+		return nil, cleanup, fmt.Errorf("write task file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, cleanup, fmt.Errorf("close task file: %w", err)
+	}
+	return []string{"--task-file", tmpPath}, cleanup, nil
+}
+
 func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadParsed) error {
 	framework, err := foregroundFramework()
 	if err != nil {
@@ -317,42 +449,15 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 		return refuse(codeFrameworkRefused, "%v", err)
 	}
 
-	originalTask := p.taskText
-	if p.taskFile != "" {
-		data, err := os.ReadFile(p.taskFile)
-		if err != nil {
-			return fmt.Errorf("read --task-file %s: %w", p.taskFile, err)
-		}
-		originalTask = string(data)
-	}
-
-	title := p.title
-	block := forThreadTaskBlock(p.conversationID, title)
-	combinedTask := block + "\n"
-	if strings.TrimSpace(originalTask) != "" {
-		combinedTask = block + "\n\n" + originalTask
-	}
-
-	tmpFile, err := os.CreateTemp("", "aweb-spawn-for-thread-*.md")
+	taskArgs, cleanup, err := p.taskArgs()
+	defer cleanup()
 	if err != nil {
-		return fmt.Errorf("create task file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		tmpFile.Close()
-		return fmt.Errorf("chmod task file: %w", err)
-	}
-	if _, err := tmpFile.WriteString(combinedTask); err != nil {
-		tmpFile.Close()
-		return fmt.Errorf("write task file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close task file: %w", err)
+		return err
 	}
 
 	fwArgs := append([]string{"spawn"}, p.forwardedArgs...)
-	fwArgs = append(fwArgs, "--task-file", tmpPath)
+	fwArgs = append(fwArgs, p.tieArgs()...)
+	fwArgs = append(fwArgs, taskArgs...)
 	hasJSON := false
 	for _, a := range fwArgs {
 		if a == "--json" || a == "--json=true" {
@@ -394,59 +499,72 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	var spawned spawnJSONResult
 	_ = json.Unmarshal(env.Result, &spawned)
 	instanceName := strings.TrimSpace(spawned.Instance)
+	kind := "starting line"
+	if p.doing != "" {
+		kind = "agent line"
+	}
 
 	if p.preview {
-		startingLine := ""
+		line := ""
 		if instanceName != "" {
-			startingLine = formatStartingLine(instanceName, title)
+			line = p.threadLine(instanceName)
 		}
 		if p.jsonOutput {
-			return json.NewEncoder(out).Encode(map[string]any{
-				"preview":       env.Result,
-				"for_thread":    p.conversationID,
-				"title":         title,
-				"task_block":    block,
-				"starting_line": startingLine,
-				"sent":          false,
-			})
+			answer := map[string]any{"preview": env.Result, "for_thread": p.conversationID, "sent": false}
+			if p.doing != "" {
+				answer["doing"], answer["task"], answer["agent_line"] = p.doing, nullable(p.task), line
+			} else {
+				answer["title"], answer["task_block"], answer["starting_line"] = p.title, forThreadTaskBlock(p.conversationID, p.title, p.task), line
+			}
+			return json.NewEncoder(out).Encode(answer)
 		}
 		fmt.Fprintf(out, "preview %s → %s (for thread %s; nothing was created)\n", spawned.Agent, instanceName, p.conversationID)
-		fmt.Fprintf(out, "\n%s\n\n", block)
-		if startingLine != "" {
-			fmt.Fprintf(out, "would send to thread %s: %s\n", p.conversationID, startingLine)
+		if p.doing == "" {
+			fmt.Fprintf(out, "\n%s\n\n", forThreadTaskBlock(p.conversationID, p.title, p.task))
+		}
+		if line != "" {
+			fmt.Fprintf(out, "would send to thread %s: %s\n", p.conversationID, line)
 		}
 		return nil
 	}
 
-	startingLine := ""
+	line := ""
 	sent := false
 	if instanceName == "" {
-		fmt.Fprintf(errOut, "warning: spawn succeeded without an instance name; no starting line was sent to %s\n", p.conversationID)
+		fmt.Fprintf(errOut, "warning: spawn succeeded without an instance name; no %s was sent to %s\n", kind, p.conversationID)
 	} else {
-		startingLine = formatStartingLine(instanceName, title)
+		line = p.threadLine(instanceName)
 		sender := sendStartingLine
 		if sender == nil {
 			sender = defaultSendStartingLine
 		}
-		if sendErr := sender(ctx, p.conversationID, startingLine); sendErr != nil {
-			fmt.Fprintf(errOut, "warning: spawned %s, but could not send starting line: %v\n", instanceName, sendErr)
+		if sendErr := sender(ctx, p.conversationID, line); sendErr != nil {
+			fmt.Fprintf(errOut, "warning: spawned %s, but could not send the %s: %v\n", instanceName, kind, sendErr)
 		} else {
 			sent = true
 		}
 	}
 
 	if p.jsonOutput {
-		return json.NewEncoder(out).Encode(map[string]any{
-			"spawn":         env.Result,
-			"for_thread":    p.conversationID,
-			"title":         title,
-			"starting_line": startingLine,
-			"starting_sent": sent,
-		})
+		answer := map[string]any{"spawn": env.Result, "for_thread": p.conversationID}
+		if p.doing != "" {
+			answer["doing"], answer["task"], answer["agent_line"], answer["agent_sent"] = p.doing, nullable(p.task), line, sent
+		} else {
+			answer["title"], answer["starting_line"], answer["starting_sent"] = p.title, line, sent
+		}
+		return json.NewEncoder(out).Encode(answer)
 	}
 	fmt.Fprintf(out, "spawned %s (%s)\n", instanceName, spawned.Home)
 	if sent {
-		fmt.Fprintf(out, "sent to thread %s: %s\n", p.conversationID, startingLine)
+		fmt.Fprintf(out, "sent to thread %s: %s\n", p.conversationID, line)
 	}
 	return nil
+}
+
+// nullable is s, or nil for "": a JSON null.
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
