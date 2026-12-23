@@ -1,0 +1,1 @@
+- `aweb coordinators warm --dir <the organization's directory> --team <team>` says who the warm coordinator is to a program that is no agent. It reads no identity, and starts and writes nothing. An agent's own `aweb coordinators warm` answers as before.
