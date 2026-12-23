@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -251,12 +252,9 @@ func readCardTask(ctx context.Context, record *agentRecord, recordErr error, ite
 		task.Read = taskReadFails
 		return task, []untoldThing{{Kind: owedTask, Why: oneLineError(err)}}
 	}
-	if recordErr != nil {
-		return failed(recordErr)
-	}
-	folder := record.folder()
-	if folder == "" {
-		return task, nil
+	folder, err := cardFolder(record, recordErr)
+	if err != nil {
+		return failed(err)
 	}
 	reader, err := taskReaderOf(ctx, folder)
 	if err != nil {
@@ -287,20 +285,27 @@ func (r *agentRecord) folder() string {
 	return strings.TrimSpace(r.Workspace.Deployment)
 }
 
+// cardFolder is the folder of the agent's organisation, for the Task and the
+// agents of a card. With none, neither can be told.
+func cardFolder(record *agentRecord, recordErr error) (string, error) {
+	folder := record.folder()
+	if recordErr == nil && folder == "" {
+		recordErr = errors.New("no record beside this identity names an organization's folder")
+	}
+	return folder, recordErr
+}
+
 // readCardAgents reads the agents of the agent's organisation folder that were
-// started for the thread. As for a resolve (tiedAgentsOf), an identity with no
-// record has none.
+// started for the thread.
 func readCardAgents(ctx context.Context, record *agentRecord, recordErr error, conversationID string) ([]cardAgent, []untoldThing) {
 	failed := func(err error) ([]cardAgent, []untoldThing) {
 		return []cardAgent{}, []untoldThing{{Kind: owedAgent, Why: oneLineError(err)}}
 	}
-	if recordErr != nil {
-		return failed(recordErr)
+	folder, err := cardFolder(record, recordErr)
+	if err != nil {
+		return failed(err)
 	}
-	if record.folder() == "" {
-		return []cardAgent{}, nil
-	}
-	rows, err := agentsNow(ctx, record.folder())
+	rows, err := agentsNow(ctx, folder)
 	if err != nil {
 		return failed(err)
 	}
@@ -338,12 +343,15 @@ func readCardThreads(ctx context.Context, c messaging, conversationID string, ro
 }
 
 // cardThreadsIn is the threads under conversationID, by the walk of a resolve
-// (walkChildren). A thread that could not be read may be one of them, and so
-// may one past the walk's bound: both are said.
+// (walkChildren), which goes on here to an older thread that was put under it
+// later. What may be a thread under it, or an open one, and is not known to be
+// is said: a thread that could not be read, one whose parent line could not be
+// checked, one under it whose state could not be told whole, and what is past
+// the walk's bound.
 func cardThreadsIn(conversationID string, since time.Time, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]cardThread, []untoldThing) {
 	threads, untold := []cardThread{}, []untoldThing(nil)
-	pages, more, unread := 0, false, 0
-	_, err := walkChildren(conversationID, since, func(cursor string) (*awid.ConversationsResponse, error) {
+	pages, more, unchecked := 0, false, 0
+	_, err := walkChildren(conversationID, since, true, func(cursor string) (*awid.ConversationsResponse, error) {
 		page, err := list(cursor)
 		if err == nil {
 			pages, more = pages+1, page.NextCursor != ""
@@ -355,11 +363,13 @@ func cardThreadsIn(conversationID string, since time.Time, list func(cursor stri
 			return answer, err
 		}
 		for _, item := range answer.Conversations {
-			switch {
-			case item.Thread.unread:
-				unread++
-			case item.Thread.ParentConversationID == conversationID:
-				threads = append(threads, cardThread{ConversationID: item.ConversationID, Title: item.Title, Resolved: item.Thread.Resolved})
+			state := item.Thread
+			under := state.ParentConversationID == conversationID
+			if under {
+				threads = append(threads, cardThread{ConversationID: item.ConversationID, Title: item.Title, Resolved: state.Resolved})
+			}
+			if state.unread || under && state.Unknown != "" || state.ParentCheck != nil && state.ParentCheck.Status == parentCheckUnavailable {
+				unchecked++
 			}
 		}
 		return answer, nil
@@ -369,8 +379,8 @@ func cardThreadsIn(conversationID string, since time.Time, list func(cursor stri
 	} else if pages == childPages && more {
 		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("only the %d newest threads were looked at", childPages*childPageSize)})
 	}
-	if unread > 0 {
-		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("%d %s could not be read", unread, plural(unread, "thread", "threads"))})
+	if unchecked > 0 {
+		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("%d %s could not be read or checked", unchecked, plural(unchecked, "thread", "threads"))})
 	}
 	return threads, untold
 }
