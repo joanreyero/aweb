@@ -769,6 +769,13 @@ test("where the client withholds a mail's drafts, the terminal says why one time
 
 const replyRuns = (r) => r.client.filter((c) => c.args[1] === "reply");
 const chosenOf = (c) => c.args[c.args.indexOf("--message-id") + 1];
+// What a turn owes (stream-bridge.mjs, owe): its record, and its reply's text. A second start in the same
+// home gives the start's own prompt, and then each notice.
+const cutDir = (r) => join(r.home, ".aweb-stream", "cut");
+const unsentDir = (r) => join(r.home, ".aweb-stream", "unsent");
+const CLIENT_CMD = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
+const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
+const SECOND_START = { prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I do it.")], []], stopAfterMs: 3000 };
 
 test("where the client refuses the chosen ID before it sends, the reply goes without it", async (t) => {
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["refuse-chosen-id"] });
@@ -821,6 +828,7 @@ test("a reply that is not sent is kept in the home, and Claude is told where it 
   assert.equal(r.given.length, 2);
   assert.match(r.given[1], /^<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail 11111111-1111-4111-8111-111111111111 was not sent: aweb: the service answered 503\./);
   assert.ok(r.given[1].includes(`mail reply ${MAIL} --body-file ${kept} --message-id ${id}`), "the agent sends it under the same message ID");
+  assert.deepEqual(records(r), [], "Claude was told, so the next start does not tell it again");
 });
 
 test("a reply of a seat that cannot choose a message ID is kept under the mail's ID alone, and sent with none", async (t) => {
@@ -881,20 +889,47 @@ test("a bridge that stops while a reply waits for its next try keeps the reply i
   const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-always"], ackRetryMs: [60_000], stopAfterMs: 1000 });
   // The bridge ended: its run returned, long before the next try was due.
   assert.equal(replyRuns(r).length, 1, r.shown);
-  // The agent is not told: whoever finds the reply later reads its message ID from the home.
   const id = r.drafts[0].message_id;
   assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "unsent")), [`${MAIL}.${id}.md`]);
   assert.equal(readFileSync(join(r.home, ".aweb-stream", "unsent", `${MAIL}.${id}.md`), "utf8"), "Yes.\n");
-  assert.equal(r.given.length, 1, "Claude is told nothing");
-  assert.match(r.shown, new RegExp(`the reply to ${MAIL} is kept in .*--message-id ${id}`));
+  assert.equal(r.given.length, 1, "Claude is told nothing by a bridge that ends");
+  assert.match(r.shown, new RegExp(`the reply to ${MAIL} is kept in .*: the next start tells Claude to send it \\(.*--message-id ${id}\\)`));
+  // Nobody was told of it: only a line on a terminal that no person reads. Now the next start tells
+  // the agent, one time.
+  const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+  assert.equal(again.given.length, 2, again.shown);
+  const file = join(unsentDir(r), `${MAIL}.${id}.md`);
+  assert.equal(again.given[1], `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${MAIL} was not sent: the bridge stopped before the client said that it was sent. Its text is in ${file}. Send it under the same message ID: if an earlier try arrived, nothing is sent again. Send it yourself: ${CLIENT_CMD} mail reply ${MAIL} --body-file ${file} --message-id ${id}\n</channel>`);
+  const third = await bridge(t, { dir: r.dir, ...SECOND_START });
+  assert.deepEqual(third.given, ["Go on."], "told once");
+});
+
+test("the notice of a reply that was not sent is given again at the next start when its own turn was cut or ended in an error", async (t) => {
+  const NOTICE = new RegExp(`^<channel source="aweb" type="channel" notice="reply_not_sent">\\nYour reply to the mail ${MAIL} was not sent: `);
+  const cases = { "a stop during the notice's turn": [START, { wait: 20_000 }], "an error in the notice's turn": [START, { fails: true }] };
+  await Promise.all(Object.entries(cases).map(async ([name, turn]) => {
+    const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], turn, []], files: ["fail-reply"], stopAfterMs: 2000 });
+    assert.match(r.given[1], NOTICE, name);
+    assert.equal(records(r).length, 1, `${name}: the record stays`);
+    const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+    assert.equal(again.given.length, 2, `${name}: ${again.shown}`);
+    assert.match(again.given[1], NOTICE, name);
+    assert.deepEqual(records(again), [], name);
+    assert.equal(readdirSync(unsentDir(again)).length, 1, `${name}: the text stays for the agent`);
+  }));
+});
+
+test("a reply that a seat with no choice of a message ID could not send is told at the next start with no ID, and with the way to look first", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { wait: 20_000 }]], files: ["refuse-chosen-id", "fail-reply"], stopAfterMs: 1500 });
+  assert.deepEqual(records(r), [{ mail_id: MAIL, conversation_id: THREAD, message_id: "", text: `${MAIL}.md`, why: "unsent" }]);
+  const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+  const file = join(unsentDir(r), `${MAIL}.md`);
+  assert.ok(again.given[1].endsWith(` Its text is in ${file}. This seat cannot choose a message ID, so nothing stops a second mail: look first whether the reply arrived (${CLIENT_CMD} mail show --conversation-id ${THREAD}). Send it yourself: ${CLIENT_CMD} mail reply ${MAIL} --body-file ${file}\n</channel>`), again.given[1]);
 });
 
 // Task task-d15-06, case 2: a stop or a refresh during a turn, after Claude took its mail and before
 // its result, lost the text so far: the mail was marked read, so no start gave it again. Now the
 // text is kept as a reply that was not sent, and the next start tells Claude to finish it.
-const cutDir = (r) => join(r.home, ".aweb-stream", "cut");
-const unsentDir = (r) => join(r.home, ".aweb-stream", "unsent");
-const CLIENT_CMD = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
 const UNCHOSEN = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
 
 test("a stop during a turn keeps the reply so far, and the next start tells Claude to finish it and send it under the drafts' ID", async (t) => {
@@ -988,8 +1023,6 @@ test("a record of a cut turn that names a file outside the bridge's own is left 
 // A bridge that is killed (SIGKILL: the machine ends, or its memory does) can write nothing at its end.
 // The mail was marked read when Claude took it, so no start gave it again, and nobody was told.
 const has = (dir, name, words) => existsSync(join(dir, name)) && readFileSync(join(dir, name), "utf8").includes(words);
-const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
-const SECOND_START = { prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I do it.")], []], stopAfterMs: 3000 };
 
 test("the bridge is killed in the middle of a turn: the next start tells Claude to answer the mail, one time", async (t) => {
   const killed = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half of the answer."), { wait: 20_000 }]],

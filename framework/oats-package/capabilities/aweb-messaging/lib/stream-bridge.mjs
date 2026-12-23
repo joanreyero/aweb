@@ -130,9 +130,13 @@ export const cutNotice = ({ mail, conversation, messageId, file, two = false, wh
 };
 /** The notice of a whole reply that was not sent, or whose sending was cut (`why: "unsent"`): its file,
  *  and the message ID to send it under, "" where the seat cannot choose one. `problem`: what went
- *  wrong. `note`: what to know of the message ID. */
-export const unsentNotice = ({ mail, messageId, file, problem = "the bridge stopped before the client said that it was sent", note = messageId ? " Send it under the same message ID: if an earlier try arrived, nothing is sent again." : "" }) =>
-  `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${mail} was not sent: ${wrapped(problem)}. Its text is in ${file}.${note} Send it yourself: ${CLIENT} mail reply ${mail} --body-file ${file}${messageId ? ` --message-id ${messageId}` : ""}\n</channel>`;
+ *  wrong. `taken`: the message ID that another message holds, so that `messageId` is a new one. */
+export const unsentNotice = ({ mail, conversation = "", messageId, file, problem = "the bridge stopped before the client said that it was sent", taken = "" }) => {
+  const note = taken ? `Another message holds its message ID ${taken}, so send it under a new one.`
+    : messageId ? "Send it under the same message ID: if an earlier try arrived, nothing is sent again."
+      : `This seat cannot choose a message ID, so nothing stops a second mail: look first whether the reply arrived${conversation ? ` (${CLIENT} mail show --conversation-id ${conversation})` : ""}.`;
+  return `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${mail} was not sent: ${wrapped(problem)}. Its text is in ${file}. ${note} Send it yourself: ${CLIENT} mail reply ${mail} --body-file ${file}${messageId ? ` --message-id ${messageId}` : ""}\n</channel>`;
+};
 /** The name of the notice that asks for the whole reply (shortNotice). */
 export const SHORT_NOTICE = "reply_short";
 /** The extra turn on a mail whose reply is held, because it is shorter than what is known of a text
@@ -1268,18 +1272,17 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const file = bodyFile(`${id}.md`, `${answer}\n`);
       const reply = ["mail", "reply", turn.target.messageId, "--body-file", file];
       const sent = () => { say(`sent the reply to ${turn.target.messageId}`); settle(turn); rmSync(file, { force: true }); };
+      // The reply stays in the home, and Claude is told (unsentNotice). The record of it goes when the
+      // notice's own turn has its result, so a stop before then leaves it for the next start.
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
-      // The kept file's name holds it: `<mail id>.<message id>.md`, or `<mail id>.md` with none.
-      const kept = (diagnostic, again, taken = false) => {
-        settle(turn);
-        mkdirSync(unsent, { recursive: true, mode: 0o700 });
-        const keep = join(unsent, again ? `${turn.target.messageId}.${again}.md` : `${turn.target.messageId}.md`);
-        writeFileSync(keep, `${answer}\n`, { mode: 0o600 });
+      const kept = (diagnostic, again, taken = "") => {
+        const mail = turn.target.messageId;
+        if (!owe(turn, { why: "unsent", text: answer, id: again })) return;
         rmSync(file, { force: true });
-        const how = again ? ` --message-id ${again}` : "";
-        if (ended) return say(`the reply to ${turn.target.messageId} is kept in ${keep}: send it with mail reply ${turn.target.messageId} --body-file ${keep}${how}`);
-        enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null,
-          input: unsentNotice({ mail: turn.target.messageId, messageId: again, file: keep, problem: diagnostic || "the aweb client failed", ...(taken ? { note: ` Another message holds its message ID ${id}, so send it under a new one.` } : {}) }) });
+        const { record, file: keep } = turn.owed;
+        if (ended) return say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
+        enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null, cut: record,
+          input: unsentNotice({ mail, conversation: UUID.test(turn.awakening?.meta?.conversation_id ?? "") ? turn.awakening.meta.conversation_id : "", messageId: again, file: keep, problem: diagnostic || "the aweb client failed", taken }) });
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
       // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
@@ -1310,7 +1313,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
               continue;
             }
             if (result.ok) return sent();
-            if (ID_TAKEN.test(result.diagnostic)) { say(`the reply to ${turn.target.messageId} is not tried again: another message holds its ID`); return kept(result.diagnostic, randomUUID(), true); }
+            if (ID_TAKEN.test(result.diagnostic)) { say(`the reply to ${turn.target.messageId} is not tried again: another message holds its ID`); return kept(result.diagnostic, randomUUID(), id); }
             if (chosen && (result.code === EXIT_OUTCOME_UNKNOWN || result.timedOut)) {
               hold();
               if (step < ackRetryMs.length && await retryWait(what, step)) continue;
@@ -1320,6 +1323,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
               args = [...reply, "--message-id", id]; what = "sending the reply under its message ID"; step = -1;
             } else if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) {
               args = reply; what = "sending the reply"; chosen = ""; step = -1;
+              // From here no ID stops a second mail: the record says so, for a stop during the send.
+              owe(turn, { why: "unsent", text: answer, id: "" });
             } else return kept(result.diagnostic, chosen);
           }
         } finally {
@@ -1543,11 +1548,14 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // during that turn leaves it for the next start. ----
     const writeWhole = (file, data) => { writeFileSync(`${file}.tmp`, data, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
     const drop = (...files) => { for (const file of files) if (file) try { rmSync(file, { force: true }); } catch (error) { say(`${file} could not be removed: ${oneLine(error.message)}`); } };
-    /** Writes the turn's one record, and `text`, the reply so far, "" for none. `two`: the text is a held
-     *  reply and the extra turn's text after it (cutNotice). False when it could not be written. */
-    const owe = (turn, { why = "cut", text = "", two = false } = {}) => {
-      const mail = turn.target.messageId, id = turn.draftId, conversation = turn.awakening?.meta?.conversation_id ?? "";
-      const name = text ? `${mail}.${id}.md` : "";
+    /** The name of the reply's file: `<mail id>.<message id>.md`, or `<mail id>.md` with no message ID. */
+    const unsentName = (mail, id) => `${mail}${id ? `.${id}` : ""}.md`;
+    /** Writes the turn's one record, and `text`, the reply so far, "" for none. `id`: the message ID to send
+     *  it under, "" where the seat cannot choose one. `two`: the text is a held reply and the extra turn's
+     *  text after it (cutNotice). False when it could not be written: the turn's record before stays. */
+    const owe = (turn, { why = "cut", text = "", id = turn.draftId, two = false } = {}) => {
+      const mail = turn.target.messageId, conversation = turn.awakening?.meta?.conversation_id ?? "";
+      const name = text ? unsentName(mail, id) : "", before = turn.owed?.file;
       try {
         if (name) {
           mkdirSync(unsent, { recursive: true, mode: 0o700 });
@@ -1557,6 +1565,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const record = turn.owed?.record ?? join(cutTurns, `${String(now()).padStart(16, "0")}-${mail}.json`);
         writeWhole(record, `${JSON.stringify({ mail_id: mail, conversation_id: UUID.test(conversation) ? conversation : "", message_id: id, text: name, why, ...(two ? { two: true } : {}) })}\n`);
         turn.owed = { record, file: name ? join(unsent, name) : "" };
+        if (before && before !== turn.owed.file) drop(before);
         return true;
       } catch (error) {
         say(`the turn on the mail ${mail} could not be kept in the home: ${oneLine(error.message)}`);
@@ -1602,20 +1611,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         try {
           const value = JSON.parse(readFileSync(file, "utf8"));
           const conversation = value?.conversation_id ?? "";
-          if (!UUID.test(value?.mail_id ?? "") || !UUID.test(value?.message_id ?? "") || (conversation && !UUID.test(conversation))) throw new Error("it is not a record of the bridge");
+          // Only a whole reply that was not sent can have no message ID.
+          const id = value?.message_id ?? "", chosen = UUID.test(id) || (id === "" && value?.why === "unsent" && value.text !== "");
+          if (!UUID.test(value?.mail_id ?? "") || !chosen || (conversation && !UUID.test(conversation))) throw new Error("it is not a record of the bridge");
           // The text's file is named by the record's own IDs, in this home's unsent folder, or there is none.
-          if (value.text !== "" && value.text !== `${value.mail_id}.${value.message_id}.md`) throw new Error("its text is not a file of the bridge");
+          if (value.text !== "" && value.text !== unsentName(value.mail_id, id)) throw new Error("its text is not a file of the bridge");
           const text = value.text ? join(unsent, value.text) : "";
           if (text && !existsSync(text)) throw new Error(`its text ${text} is gone`);
-          cut = { mail: value.mail_id, conversation, messageId: value.message_id, file: text, two: value.two === true, why: value.why };
+          cut = { mail: value.mail_id, conversation, messageId: id, file: text, two: value.two === true, why: value.why };
         } catch (error) {
           say(`the cut turn ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
           continue;
         }
         // The mail itself is given again (took): it needs no notice.
         if (held.get(`mail:${cut.mail}`)?.unread) { drop(file); continue; }
-        say(`the turn on the mail ${cut.mail} was cut at the last stop: Claude is told`);
-        enqueue({ label: `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`, target: null, read: null, cut: file, input: cut.why === "unsent" && cut.file ? unsentNotice(cut) : cutNotice(cut) });
+        const whole = cut.why === "unsent" && cut.file;
+        say(whole ? `the reply to ${cut.mail} was not sent before the last stop: Claude is told` : `the turn on the mail ${cut.mail} was cut at the last stop: Claude is told`);
+        enqueue({ label: whole ? `the reply to ${cut.mail} was not sent: Claude is told; its text reaches nobody` : `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`, target: null, read: null, cut: file, input: whole ? unsentNotice(cut) : cutNotice(cut) });
       }
     };
 

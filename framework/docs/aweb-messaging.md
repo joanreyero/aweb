@@ -600,10 +600,12 @@ Its limits:
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
   the message ID to send it under (`--message-id`), so that it never comes
   twice; after a `conflict`, a new one. A seat that cannot choose an ID keeps
-  it as `<mail id>.md`, and sends it with none. The agent is told to send it,
-  with that ID. A stop of the bridge while a reply waits for its next try
-  keeps it there too, with one line on the terminal; the agent is not told,
-  and whoever sends it later takes the ID from the file's name.
+  it as `<mail id>.md`, and sends it with none, after a look whether it
+  arrived. The agent is told to send it, with that ID (`reply_not_sent`). A
+  stop of the bridge while a reply waits for its next try keeps it there too,
+  with one line on the terminal. The turn's record in `.aweb-stream/cut/`
+  (below) stays until the notice's own turn has its result, with no error: so
+  after a stop, the next start tells the agent.
 - Only the reply and the read line go under a chosen ID. A thinking line and
   the bridge's other `state:` lines are tried once, so the bridge never sends
   them twice.
@@ -731,8 +733,9 @@ Its limits:
   not given again, so the bridge keeps the turn instead:
   - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600) when Claude
     takes the mail. It holds the mail's ID, its conversation and the drafts'
-    message ID, and no text. It is removed when the reply is sent, or when the
-    turn ends with no reply;
+    message ID, and no text. It is removed when the reply is sent, when the
+    turn ends with no reply, or when the agent was told that the reply was
+    not sent;
   - when Claude ends in the turn, the reply's text so far goes in
     `.aweb-stream/unsent/<mail id>.<message id>.md`, under the drafts'
     message ID, as a reply that was not sent. The whole reply goes there too

@@ -25,3 +25,10 @@
   takes the mail (`.aweb-stream/cut/`), and removes it when the reply is sent.
   The next start tells the agent to answer the mail, or to send the whole
   reply again under the same message ID.
+- **An agent is told of a reply that was not sent, also after a stop of the
+  stream bridge.** A bridge that stopped while a reply waited for its next try
+  kept the reply in `.aweb-stream/unsent/`, and said so only on its terminal.
+  The notice to the agent was only in memory, so a stop before the agent read
+  it lost it too. Now the next start gives the notice, until a turn on it has
+  a result that is not an error. A file that an older bridge left there has no
+  record, and gives no notice.
