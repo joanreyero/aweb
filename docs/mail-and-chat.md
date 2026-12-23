@@ -814,8 +814,9 @@ content reaches the program only on its `mail` line:
   a thread with NAME, as `aweb mail send --to`.
 - `{"op":"send","id":"ID","conversation_id":"C","body":"TEXT"}` continues a
   thread. The sync sends plaintext only, so it first asks the service whether
-  the thread is end-to-end encrypted. Unless the thread reads as plaintext, the
-  send is answered `not_sent`, and nothing goes.
+  the thread is end-to-end encrypted. A send into an encrypted thread is
+  answered `encrypted_conversation_needs_key`, one into a thread that cannot be
+  told `not_sent`, and nothing goes.
 - `{"op":"sync"}` asks for a catch-up now, at most one in 10 seconds.
 - A send may have `"message_id":"ID"`: the mail's message ID, chosen by the
   program, as `--message-id` ([A send that never makes a second
@@ -829,13 +830,16 @@ and then the `mail` line of the sent mail (after its `thread` line for a new
 thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`. For a send
 with a `message_id`, the sent line has `result` (`sent`, `sent_before` or
 `sent_before_body_not_compared`), and a `conflict` or an `unknown` is an error
-line with `result`, `message_id` and, when it is known, `conversation_id`.
+line with `result`, `message_id` and, when it is known, `conversation_id`. A
+`not_sent` line may have a `reason`, one word for a program beside the `code`
+(below).
 `id` is always the op's own:
 
 | `code` | Meaning |
 |---|---|
 | `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
 | `not_sent` | The send failed before the mail went to the service. |
+| `encrypted_conversation_needs_key` | The thread is end-to-end encrypted, and the sync sends plaintext only. Nothing was sent. |
 | `refused` | The service refused the mail. |
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
