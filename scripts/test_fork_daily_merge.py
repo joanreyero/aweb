@@ -74,8 +74,9 @@ if words[0] == "api" and "PATCH" in words:
     hub["pulls"][int(words[3].rsplit("/", 1)[1]) - 1] |= json.load(sys.stdin)
     end("{}")
 if words[0] == "api":
-    commit = words[1].split("/")[4]
-    end(json.dumps({"statuses": hub["statuses"].get(commit, [])}))
+    *_, commit, what = words[1].partition("?")[0].split("/")
+    assert what == "statuses", words  # only this answer of GitHub names who wrote a status
+    end(json.dumps(hub["statuses"].get(commit, [])), wrote=False)
 pull = hub["pulls"][int(words[2]) - 1]
 if words[:2] == ["pr", "view"]:
     end(json.dumps({"comments": pull["comments"]}))
