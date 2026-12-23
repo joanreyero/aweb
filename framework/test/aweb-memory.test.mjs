@@ -121,7 +121,7 @@ test("a query holds to the soul of the agent's own record, and only --any-soul l
   };
   assert.deepEqual(given(query), ["sql", query, "--soul", "dev"]);
   assert.deepEqual(given("--json", query, "--match", "a box"), ["sql", query, "--soul", "dev", "--match", "a box", "--json"]);
-  // An example of the reader's own help has `--soul <soul>`: with the agent's soul in it, it runs as it is printed.
+  // An example of the reader's own help has `--soul <soul>`: with the agent's own soul in it, it runs.
   assert.deepEqual(given(query, "--soul", "dev"), ["sql", query, "--soul", "dev"]);
   assert.deepEqual(given(query, "--soul", "dev", "--match", "a box"), ["sql", query, "--soul", "dev", "--match", "a box"]);
   assert.deepEqual(given("--any-soul", query), ["sql", query]);

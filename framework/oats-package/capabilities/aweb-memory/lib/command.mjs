@@ -11,8 +11,9 @@ const USAGE = `usage: memory sql [--any-soul] "<SELECT ...>" [--match "<words>"]
        memory card     the sessions to start from: your soul's, your Task's, your thread's
        memory help     the reader's own help: the tables, their columns, examples`;
 
-/** The command's own line under the reader's help, whose examples name the reader and a `--soul`. */
-export const soulLine = (soul) => `Run an example as \`memory sql\`. It adds \`--soul ${soul}\` (your soul) when you leave it out, takes no other soul, and \`--any-soul\` goes wider.`;
+/** The command's own line under the reader's help, whose examples name the reader and may have `--soul <soul>`: a shell
+ *  reads that placeholder as redirections, so the line says first to leave it out. */
+export const soulLine = (soul) => `Run an example as \`memory sql\`, and leave \`--soul\` out: it adds \`--soul ${soul}\` (your soul) by itself, and takes no other. \`--any-soul\` goes wider.`;
 
 /** Why a query with another soul in `--soul` does not run, and what does. */
 export const otherSoul = (soul) => `memory: sql holds to your own soul: leave --soul out, or write --soul ${soul}. For another soul: --any-soul, and a WHERE on the soul.`;
