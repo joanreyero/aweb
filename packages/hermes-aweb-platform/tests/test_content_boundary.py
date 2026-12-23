@@ -29,8 +29,9 @@ from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
 from tools.approval_context import set_current_session_key, reset_current_session_key  # noqa: E402
 
 # Seconds, for each wait on something that must come. It only ends a test that
-# hangs: a test that passes never waits for it. The first turn runs several git
-# commands of Hermes, and with a quarter of a CPU it takes more than 2 seconds.
+# hangs: a test that passes never waits for it. At the first approval of a
+# process, Hermes loads its plugins before it calls the notifier. With no Python
+# byte cache and a busy machine, that alone takes more than 2 seconds.
 LIMIT = 30
 
 spec = importlib.util.spec_from_file_location(
