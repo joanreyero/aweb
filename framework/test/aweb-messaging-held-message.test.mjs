@@ -5,7 +5,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // (aweb-messaging-stream-bridge.test.mjs), and the stack test with the real one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
+import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedNow, verdictOf } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 
 const MAIL = "11111111-1111-4111-8111-111111111111", THREAD = "22222222-2222-4222-8222-222222222222";
 const PERSON = "did:aw:SeatsOwnPerson", AGENT = "did:aw:AnAgent", LOCAL = "did:key:z6MkLocalAgent";
@@ -64,6 +64,24 @@ test("the turn says of the sender what the seat's channel says, by what the clie
     if (!given) assert.equal(turn.meta.content_withheld, "true", name);
     assert.doesNotMatch(turn.meta.responsibility ?? "", /"kind":"human"/, `${name}: never the person`);
   }
+});
+
+test("only a sender whose proof could not be read is one that another try can mend", () => {
+  const agent = message({ from_stable_id: AGENT }), away = { outcome: "unavailable" };
+  const unchecked = (of, chain = null) => uncheckedNow(of, PERSON, chain);
+  for (const reason of ["stale_issuer_key", "status_expired", "evidence_unavailable"]) assert.equal(unchecked(agent, verdict(AGENT, reason, away)), true, reason);
+  for (const of of [agent, message(), message({ from_stable_id: PERSON })]) assert.equal(unchecked({ ...of, verification_status: "verification_stale" }), true);
+  const said = [
+    ["the person, whose chain nobody checks", message({ from_stable_id: PERSON })],
+    ["a chain that is verified", agent, verdict(AGENT, "verified")],
+    ["a chain that is refused", agent, verdict(AGENT, "certificate_revoked", { identity_valid: false })],
+    ["a verdict on another sender", agent, verdict("did:aw:Another", "evidence_unavailable", away)],
+    ["a local agent: its key goes on without the evidence", message(), verdict(LOCAL, "evidence_unavailable", away)],
+    ["a signature that does not verify", message({ verification_status: "failed" })],
+    ["another identity than the one known", message({ verification_status: "identity_mismatch" })],
+    ["a sender that the client names as not verified", message({ verification_status: "unverified" })],
+  ];
+  for (const [name, of, chain] of said) assert.equal(unchecked(of, chain), false, name);
 });
 
 test("a verdict is read only from an answer of `verify`", () => {

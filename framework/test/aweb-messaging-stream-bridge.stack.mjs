@@ -29,7 +29,8 @@ import { CLAUDE } from "./helpers/stand-in-claude.mjs";
 
 const WORLD = JSON.parse(process.env.AWEB_STREAM_BRIDGE_WORLD || "null");
 if (!WORLD) throw new Error("this file is run by cli/go/aweb/cmd/aweb TestStreamBridgeOnTheRealStack, which sets AWEB_STREAM_BRIDGE_WORLD");
-const CLIENT_ENV = { ...process.env, ...WORLD.env };
+// The session that runs the suite can have the bridge's own settings (an agent behind the bridge does).
+const CLIENT_ENV = Object.fromEntries(Object.entries({ ...process.env, ...WORLD.env }).filter(([name]) => !name.startsWith("AWEB_STREAM_")));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LIMIT_MS = 30_000;
 
@@ -278,7 +279,7 @@ const kept = (home, name) => { const dir = join(home, ".aweb-stream", name); ret
 const RESUMED = [START, text(0, "Resumed.")];
 /** Runs the command that a notice gives, as the agent does: in a shell, with the seat's own client. */
 function asTold(notice) {
-  const [, command] = /send it yourself[^:]*: (.*)\n<\/channel>$/is.exec(notice) ?? [];
+  const [, command] = /send it yourself[^:]*: (.*)\n/i.exec(notice) ?? [];
   assert.ok(command, notice);
   return spawnSync("/bin/sh", ["-c", command.replace(/ If the client answers .*$/, "")], { env: { ...CLIENT_ENV, AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: WORLD.seat }, encoding: "utf8", timeout: 60_000 });
 }

@@ -62,6 +62,14 @@ export function verdictOf(answer) {
 const UNAVAILABLE = new Set(["stale_issuer_key", "status_expired", "evidence_unavailable"]);
 const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"]);
 
+/** Whether what proves the sender cannot be read now, which another try can mend: the client could not
+ *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
+ *  sender's chain. (A local agent's key goes on without it, and a chat message has no such check.) */
+export function uncheckedNow(message, humanId, verdict) {
+  if (message.verification_status === "verification_stale") return true;
+  return Boolean(verdict) && needsVerdict(message, humanId) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
+}
+
 function trustOf(message, humanId, verdict) {
   const status = message.verification_status || "unknown";
   if (!TRUSTED.has(status)) return { trust_status: status, verified: "false" };
