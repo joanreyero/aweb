@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -917,6 +917,35 @@ test("the notice of a reply that was not sent is given again at the next start w
     assert.deepEqual(records(again), [], name);
     assert.equal(readdirSync(unsentDir(again)).length, 1, `${name}: the text stays for the agent`);
   }));
+});
+
+// What the bridge wrote and nobody needs any more goes from the disk.
+test("the text of an unsent reply goes when the agent sends it by command in the notice's turn; a text that nobody sent goes after 30 days", async (t) => {
+  const reply = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  const sent = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, ...reply, START, text(0, "Sent.")]], files: ["fail-reply"] });
+  assert.equal(sent.given.length, 2, sent.shown);
+  assert.deepEqual(records(sent), []);
+  assert.ok(!existsSync(unsentDir(sent)), "the agent sent it");
+
+  // The text that Claude was told of and did not send, then the start's sweep: only an old file of the
+  // bridge's own that no record names.
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, text(0, "Noted.")]], files: ["fail-reply"] });
+  const [told] = readdirSync(unsentDir(r)), old = `${FIRST}.${MAIL}.md`, unnumbered = `${FIRST}.md`, owed = `${SECOND}.${MAIL}.md`;
+  const days = (n) => new Date(Date.now() - n * 86_400_000);
+  for (const [name, age] of [[told, 29], [old, 31], [unnumbered, 31], [owed, 31], ["notes.md", 31], [`${THIRD}.${MAIL}.md.tmp`, 0]]) { writeFileSync(join(unsentDir(r), name), "Yes.\n"); utimesSync(join(unsentDir(r), name), days(age), days(age)); }
+  writeFileSync(join(cutDir(r), `0000000000000001-${SECOND}.json`), "not a record");
+  const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+  assert.deepEqual(readdirSync(unsentDir(again)).sort(), [told, owed, "notes.md"].sort(), again.shown);
+  assert.match(again.shown, new RegExp(`the reply to ${FIRST} that was not sent is older than 30 days: .*${old} is removed`));
+});
+
+test("a thinking line's file goes when the line is sent", async (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-tmp-")));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const files = () => readdirSync(tmp, { recursive: true }).filter((name) => name.endsWith(".md"));
+  await bridge(t, { awakenings: [mail(FROM_PERSON)], env: { TMPDIR: tmp }, turns: [[START, text(0, "thinking: I look\nThe"), { wait: 8000 }]],
+    killWhen: ({ dir }) => has(dir, "client.jsonl", "thinking: I look") && !files().length });
+  assert.deepEqual(files(), []);
 });
 
 test("a reply that a seat with no choice of a message ID could not send is told at the next start with no ID, and with the way to look first", async (t) => {

@@ -605,7 +605,9 @@ Its limits:
   stop of the bridge while a reply waits for its next try keeps it there too,
   with one line on the terminal. The turn's record in `.aweb-stream/cut/`
   (below) stays until the notice's own turn has its result, with no error: so
-  after a stop, the next start tells the agent.
+  after a stop, the next start tells the agent. The text goes when the agent
+  sends the reply by command in the notice's turn. Else it stays for the
+  agent, and a start removes it when it is 30 days old and no record names it.
 - Only the reply and the read line go under a chosen ID. A thinking line and
   the bridge's other `state:` lines are tried once, so the bridge never sends
   them twice.

@@ -194,6 +194,9 @@ const CLIENT_TIMEOUT_MS = 60_000;
  *  failed try; the last delay repeats while the bridge runs. A message that is not marked read
  *  stays unread on the service, and its sender sees that nobody took it. */
 export const ACK_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** How long the bridge keeps the text of a reply that was not sent, after Claude was told of it and
+ *  did not send it by a command that the bridge saw. */
+export const UNSENT_KEEP_MS = 30 * 86_400_000;
 /** How long the bridge waits before it asks Claude, or asks again, for a reply that an error of
  *  Claude's service left without its end (askLater): one delay for each turn that ended in an error;
  *  the last one repeats while the bridge runs. A used-up limit can last hours. */
@@ -1134,7 +1137,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const line of lines.slice(turn.mailed)) {
         if (!turn.thread) { say(`thinking, not mailed (not a thread of the person): ${oneLine(line, 120)}`); continue; }
         say(`thinking: ${oneLine(line, 120)}`);
-        runClient(["mail", "reply", turn.target.messageId, "--body-file", bodyFile(`${randomUUID()}.md`, `${THINKING}${line}\n`)], "sending a thinking line");
+        const file = bodyFile(`${randomUUID()}.md`, `${THINKING}${line}\n`);
+        runClient(["mail", "reply", turn.target.messageId, "--body-file", file], "sending a thinking line").then(() => rmSync(file, { force: true }));
       }
       turn.mailed = lines.length;
     };
@@ -1259,7 +1263,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (turn.cut && result.is_error && !turn.byCommand) {
         say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again, if no try before it ends well`);
         askLater(turn.ask, (turn.ask.attempt ?? 0) + 1);
-      } else if (turn.cut) drop(turn.cut);
+      } else if (turn.cut) {
+        // The text of a reply that went is not needed any more; else it stays for the agent (sweepUnsent).
+        drop(turn.cut, turn.byCommand && turn.file);
+        dropUnsentFolder();
+      }
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve(), answered = false;
       if (holdShort(turn, result)) return;
@@ -1597,7 +1605,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const noticeOf = ({ record, ...cut }) => {
       const whole = cut.why === "unsent" && cut.file;
       return { label: whole ? `the reply to ${cut.mail} was not sent: Claude is told; its text reaches nobody` : `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`,
-        target: null, read: null, cut: record, about: { messageId: cut.mail, conversationId: cut.conversation }, input: whole ? unsentNotice(cut) : cutNotice(cut) };
+        target: null, read: null, cut: record, about: { messageId: cut.mail, conversationId: cut.conversation }, file: cut.file, input: whole ? unsentNotice(cut) : cutNotice(cut) };
     };
     /** The name of the reply's file: `<mail id>.<message id>.md`, or `<mail id>.md` with no message ID. */
     const unsentName = (mail, id) => `${mail}${id ? `.${id}` : ""}.md`;
@@ -1631,7 +1639,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (!turn.owed) return;
       drop(turn.owed.record, turn.owed.file);
       turn.owed = null;
-      try { rmdirSync(unsent); } catch { /* it holds another reply, or there is none */ }
+      dropUnsentFolder();
+    };
+    const dropUnsentFolder = () => { try { rmdirSync(unsent); } catch { /* it holds another reply, or there is none */ } };
+    // At a start: a text that no record names, and that nobody changed for UNSENT_KEEP_MS, goes; so does a
+    // write that a kill cut (`.tmp`). `records`: the names in the folder of the records, so a record that
+    // cannot be read keeps its mail's text too. A file that is not the bridge's own is left in place.
+    const sweepUnsent = (records) => {
+      let names;
+      try { names = readdirSync(unsent); } catch { return; }
+      for (const name of names) {
+        const [, mail, part] = /^([0-9a-f-]{36})(?:\.[0-9a-f-]{36})?\.md(\.tmp)?$/.exec(name) ?? [], file = join(unsent, name);
+        if (!mail || (!part && records.some((record) => record.endsWith(`-${mail}.json`)))) continue;
+        try { if (!part && now() - statSync(file).mtimeMs < UNSENT_KEEP_MS) continue; } catch { continue; }
+        if (!part) say(`the reply to ${mail} that was not sent is older than ${Math.round(UNSENT_KEEP_MS / 86_400_000)} days: ${file} is removed`);
+        drop(file);
+      }
+      dropUnsentFolder();
     };
     // Claude ended in the turn. A turn whose text so far is the no-reply mark answers nothing, and keeps
     // nothing.
@@ -1654,11 +1678,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       else say(read.answer ? `the reply to ${mail} so far is kept in ${turn.owed.file}: the next start tells Claude to finish and send it` : `the turn on the mail ${mail} was cut before any reply: the next start tells Claude to answer it`);
     };
     const loadCuts = () => {
-      let names;
+      let names = [];
       try { names = readdirSync(cutTurns); } catch (error) {
-        if (error.code !== "ENOENT") say(`the cut turns could not be read: ${oneLine(error.message)}`);
-        return;
+        if (error.code !== "ENOENT") return say(`the cut turns could not be read: ${oneLine(error.message)}`);
       }
+      sweepUnsent(names);
       for (const name of names.sort()) {
         const file = join(cutTurns, name);
         if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }

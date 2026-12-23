@@ -31,7 +31,12 @@
   The notice to the agent was only in memory, so a stop before the agent read
   it lost it too. Now the next start gives the notice, until a turn on it has
   a result that is not an error. A file that an older bridge left there has no
-  record, and gives no notice.
+  record, and gives no notice; send it by hand, or let it go (the next point).
+- **The stream bridge removes the texts that nobody needs any more.** The file
+  of a thinking line goes when the line is sent; it stayed in the temporary
+  folder until the bridge ended. The text of an unsent reply goes when the
+  agent sends it by command in the notice's turn, or, with no record, at the
+  first start after 30 days.
 - **The stream bridge asks for no second reply after one by command.** An
   agent can send its reply with the client in the middle of a turn. When a stop
   then cut the turn, the next start said that nothing was sent and asked for
