@@ -4,7 +4,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // stand-ins are real programs: the bridge under test starts them as it starts the real ones.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -343,8 +343,10 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
 // `clientTimeoutMs`: how long a run of the client may take. `again`: what the client says otherwise of
-// a message that it reads again (the stand-in's again.json).
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, launchArgs = ["--model", "opus"] }) {
+// a message that it reads again (the stand-in's again.json). `killWhen`: the bridge runs as a
+// program of its own, and is killed (SIGKILL) as soon as the home and the stand-ins' records say so
+// (`{ dir, home }`), as a machine that ends or the kernel's OOM killer does.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -368,12 +370,33 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   stderr.on("data", (chunk) => { shown += chunk; });
   if (typed) stdin.write(typed);
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
-  const signals = new EventEmitter();
-  const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
-  if (stop) clearTimeout(stop);
+  const argv = [...launchArgs, "--", ...(prompt ? [prompt] : [])];
+  let status = null;
+  if (killWhen) await killedBridge({ argv, env, dir, home, stdout, stderr, killWhen });
+  else {
+    const signals = new EventEmitter();
+    const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
+    status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
+    if (stop) clearTimeout(stop);
+  }
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), reads: lines("reads.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
+}
+
+// The bridge as its own program, in a process group of its own: the group's other programs, the
+// stand-ins, are ended after it, so that none of them writes into the next start's records.
+async function killedBridge({ argv, env, dir, home, stdout, stderr, killWhen }) {
+  const child = spawn(process.execPath, [BRIDGE, ...argv], { cwd: home, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.on("error", () => {});
+  child.stdout.pipe(stdout); child.stderr.pipe(stderr);
+  const closed = new Promise((resolve) => child.once("exit", resolve));
+  const until = Date.now() + 20_000;
+  while (!killWhen({ dir, home }) && child.exitCode === null && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+  const met = killWhen({ dir, home }) && child.exitCode === null;
+  child.kill("SIGKILL");
+  await closed;
+  try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  assert.ok(met, "the bridge ran until the moment of the kill");
 }
 
 test("a mail is answered by the turn's text: drafts while it is written, then one reply under the drafts' ID", async (t) => {
@@ -946,7 +969,7 @@ test("a start that finds two cut turns gives two notices, the first cut first, b
 
 test("a cut turn whose text so far is the no-reply mark keeps nothing", async (t) => {
   const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "[no reply]"), { wait: 5000 }]], stopAfterMs: 800 });
-  assert.ok(!existsSync(cutDir(stopped)));
+  assert.deepEqual(readdirSync(cutDir(stopped)), []);
   assert.ok(!existsSync(unsentDir(stopped)));
   assert.match(stopped.shown, new RegExp(`the turn on the mail ${MAIL} was cut after it wrote \\[no reply\\]: nothing is kept`));
 });
@@ -960,6 +983,59 @@ test("a record of a cut turn that names a file outside the bridge's own is left 
   assert.deepEqual(again.given, ["Go on."]);
   assert.match(again.shown, new RegExp(`the cut turn ${name} could not be read, and is left in place: its text is not a file of the bridge`));
   assert.ok(existsSync(record));
+});
+
+// A bridge that is killed (SIGKILL: the machine ends, or its memory does) can write nothing at its end.
+// The mail was marked read when Claude took it, so no start gave it again, and nobody was told.
+const has = (dir, name, words) => existsSync(join(dir, name)) && readFileSync(join(dir, name), "utf8").includes(words);
+const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
+const SECOND_START = { prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I do it.")], []], stopAfterMs: 3000 };
+
+test("the bridge is killed in the middle of a turn: the next start tells Claude to answer the mail, one time", async (t) => {
+  const killed = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half of the answer."), { wait: 20_000 }]],
+    killWhen: ({ dir }) => has(dir, "drafts.jsonl", "Half of the answer.") && has(dir, "client.jsonl", '"ack"') });
+  assert.deepEqual(replyRuns(killed), [], "nothing was sent");
+  const id = killed.drafts.at(-1).message_id;
+  assert.deepEqual(records(killed), [{ mail_id: MAIL, conversation_id: THREAD, message_id: id, text: "", why: "killed" }], "written when Claude took the mail");
+
+  const again = await bridge(t, { dir: killed.dir, ...SECOND_START });
+  assert.equal(again.given[0], "Go on.");
+  assert.equal(again.given[1], `<channel source="aweb" type="channel" notice="reply_cut">\nThe bridge was killed in your turn on the mail ${MAIL} (conversation ${THREAD}) before your reply was sent: the reader has none of it, also when your own context shows it. Read the mail again (${CLIENT_CMD} mail show --message-id ${MAIL}), and answer it yourself under this message ID: ${CLIENT_CMD} mail reply ${MAIL} --body-file <a new file> --message-id ${id}${UNCHOSEN}\n</channel>`);
+  assert.equal(again.given.length, 2, "the mail is not given again");
+  assert.deepEqual(records(again), []);
+  const third = await bridge(t, { dir: killed.dir, ...SECOND_START });
+  assert.deepEqual(third.given, ["Go on."], "the notice is given once");
+});
+
+test("the bridge is killed while the reply is sent: the next start names the whole reply's file and its message ID, so that no second mail comes", async (t) => {
+  // The service stored the reply, and the client did not say so before the kill.
+  const killed = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "The whole answer.")], []], files: ["hang-after-store-once"], killWhen: ({ dir }) => has(dir, "stored.jsonl", "The whole answer.") });
+  const id = killed.stored[0].id, file = join(unsentDir(killed), `${MAIL}.${id}.md`);
+  assert.deepEqual(records(killed), [{ mail_id: MAIL, conversation_id: THREAD, message_id: id, text: `${MAIL}.${id}.md`, why: "unsent" }]);
+  assert.equal(readFileSync(file, "utf8"), killed.stored[0].body, "the same text: the client answers `sent before` to it");
+  const again = await bridge(t, { dir: killed.dir, ...SECOND_START });
+  assert.equal(again.given.length, 2);
+  assert.match(again.given[1], new RegExp(`^<channel source="aweb" type="channel" notice="reply_not_sent">\\nYour reply to the mail ${MAIL} was not sent: the bridge stopped before the client said that it was sent\\. Its text is in ${file}\\. Send it under the same message ID: if an earlier try arrived, nothing is sent again\\. `));
+  assert.ok(again.given[1].includes(`mail reply ${MAIL} --body-file ${file} --message-id ${id}`), again.given[1]);
+});
+
+test("the record of a turn goes when its reply is sent, or when the turn says that there is none", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }), mail({ message_id: SECOND })], turns: [[START, text(0, "Yes.")], [START, text(0, "[no reply]")]] });
+  assert.deepEqual(r.stored.map((m) => [m.to, m.body]), [[FIRST, "Yes.\n"]]);
+  assert.deepEqual(records(r), []);
+  assert.ok(!existsSync(unsentDir(r)), "nothing is kept");
+});
+
+test("a kill before the mail was marked as taken: the mail is given again, with no notice of a cut turn", async (t) => {
+  // Both records of a kill between the two writes: the mail waits, and its turn owes a reply.
+  const stopped = await stoppedWith(t, [mail()]);
+  mkdirSync(cutDir(stopped), { recursive: true });
+  writeFileSync(join(cutDir(stopped), `0000000000000001-${MAIL}.json`), JSON.stringify({ mail_id: MAIL, conversation_id: THREAD, message_id: SECOND, text: "", why: "killed" }));
+  const again = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "Four.")]], stopAfterMs: 3000 });
+  assert.equal(again.given.length, 2, again.shown);
+  assert.match(again.given[1], /What is 2 \+ 2\?/);
+  assert.deepEqual(again.stored.map((m) => [m.to, m.body]), [[MAIL, "Four.\n"]]);
+  assert.deepEqual(records(again), []);
 });
 
 // The review of the change: a later turn's reply went out while an earlier reply in its conversation

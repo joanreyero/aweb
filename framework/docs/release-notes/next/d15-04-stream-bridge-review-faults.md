@@ -18,3 +18,10 @@
   record of an older bridge loses its text at the first start. An older
   bridge does not read the new records: after a step back, it names them on
   its terminal and leaves them, and the messages stay unread on the service.
+- **A kill of the stream bridge no longer loses the answer to a mail.** A
+  mail is marked read when Claude takes it. A bridge that was killed in that
+  turn, or while it sent the reply, left no trace of it: no start gave the
+  mail again, and nobody was told. Now the bridge writes a record when Claude
+  takes the mail (`.aweb-stream/cut/`), and removes it when the reply is sent.
+  The next start tells the agent to answer the mail, or to send the whole
+  reply again under the same message ID.

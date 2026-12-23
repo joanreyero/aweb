@@ -726,13 +726,23 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
-- **A turn that a stop cuts.** A stop, a refresh or a crash can end Claude
-  after it took a mail and before the turn's result. The mail is not given
-  again, so the bridge keeps the turn instead:
-  - the reply's text so far goes in
+- **A turn that a stop cuts, or a kill.** A stop, a refresh or a crash can
+  end Claude after it took a mail and before the turn's result. The mail is
+  not given again, so the bridge keeps the turn instead:
+  - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600) when Claude
+    takes the mail. It holds the mail's ID, its conversation and the drafts'
+    message ID, and no text. It is removed when the reply is sent, or when the
+    turn ends with no reply;
+  - when Claude ends in the turn, the reply's text so far goes in
     `.aweb-stream/unsent/<mail id>.<message id>.md`, under the drafts'
-    message ID, as a reply that was not sent;
-  - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600).
+    message ID, as a reply that was not sent. The whole reply goes there too
+    while it is sent.
+
+  A bridge that is killed (`SIGKILL`, the kernel's OOM killer, a machine that
+  ends) can write nothing at its end. So its record says only that the turn
+  owes a reply, and what Claude wrote in that turn is lost. When the kill came
+  while the reply was sent, the whole reply is in the file, and the notice
+  (`reply_not_sent`) tells the agent to send it under the same message ID.
 
   The next start gives Claude one notice for each record (`reply_cut`), next
   after the start's own prompt, the first cut first. The notice names the
