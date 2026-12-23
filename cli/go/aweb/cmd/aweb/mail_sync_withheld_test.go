@@ -554,19 +554,22 @@ func TestMailSyncTitlesANewThreadFromItsFirstMail(t *testing.T) {
 }
 
 // An actionable_mail line of the sync leaves out the subject and the
-// sender's address, which nobody checked, and keeps of the raw event only
-// what is no content; from_alias stays, a hint of who wakes. Every other
-// event is printed as it is.
+// sender's address and identity, which nobody checked, and keeps of the raw
+// event only what is no content; from_alias stays, a hint of who wakes. Every
+// other event is printed as it is.
 func TestMailSyncEventLineLeavesOutWhatNobodyChecked(t *testing.T) {
 	raw := `{"type":"actionable_mail","message_id":"m-1","conversation_id":"c-1","from_alias":"bob","from_address":"acme.example/bob",` +
+		`"from_did":"did:key:zClaimed","from_stable_id":"did:aw:claimed",` +
 		`"subject":"Changed in transit","preview":"Tampered in transit","created_at":"` + syncTestTime(1) + `","unread_count":2}`
 	ev := &awid.AgentEvent{Type: awid.AgentEventActionableMail, Raw: json.RawMessage(raw), MessageID: "m-1", ConversationID: "c-1",
-		FromAlias: "bob", FromAddress: "acme.example/bob", Subject: "Changed in transit", UnreadCount: 2}
+		FromAlias: "bob", FromAddress: "acme.example/bob", FromDID: "did:key:zClaimed", FromStableID: "did:aw:claimed",
+		Subject: "Changed in transit", UnreadCount: 2}
 	line, err := json.Marshal(syncEventLine(ev))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unchecked := range []string{"Changed in transit", "Tampered in transit", "acme.example/bob", "from_address", "subject", "preview"} {
+	for _, unchecked := range []string{"Changed in transit", "Tampered in transit", "acme.example/bob", "from_address", "subject", "preview",
+		"did:key:zClaimed", "did:aw:claimed", "from_did", "from_stable_id"} {
 		if bytes.Contains(line, []byte(unchecked)) {
 			t.Fatalf("the line says %q: %s", unchecked, line)
 		}

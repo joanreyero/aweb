@@ -105,7 +105,7 @@ func newMailSyncCmd() *cobra.Command {
 			"verified or read is a withheld line in place of its mail line: its message_id,\n" +
 			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
 			"line has no preview, sender or subject, and a title only when the client\n" +
-			"checked it; an actionable_mail line has no subject or sender address. A\n" +
+			"checked it; an actionable_mail line has no subject, sender address or DID. A\n" +
 			"resolve or reopen of a thread, which no event says, prints its mail line and\n" +
 			"then the thread's line with the thread's state (thread), from the person's\n" +
 			"passive mail changes. A quiet line of a thread (an agent's state, points or\n" +
@@ -1061,24 +1061,26 @@ func (s *mailSync) checkTitle(ctx context.Context, r syncReader, thread awid.Con
 }
 
 // syncEventKeys are the keys of the raw event that an actionable_mail line of
-// the sync keeps: none of them is the mail's content.
+// the sync keeps: none of them is the mail's content, or says who sent it but
+// from_alias.
 var syncEventKeys = map[string]bool{
-	"type": true, "message_id": true, "conversation_id": true, "from_alias": true, "from_did": true,
-	"from_stable_id": true, "priority": true, "content_mode": true, "message_version": true,
-	"encrypted": true, "unread_count": true, "wake_mode": true, "channel": true, "created_at": true,
+	"type": true, "message_id": true, "conversation_id": true, "from_alias": true, "priority": true,
+	"content_mode": true, "message_version": true, "encrypted": true, "unread_count": true,
+	"wake_mode": true, "channel": true, "created_at": true,
 }
 
 // syncEventLine is the line of an event of the sync's stream. An
-// actionable_mail line leaves out the subject and the sender's address, which
-// the service says and nobody checked, and keeps of the raw event only
-// syncEventKeys: the mail's own line, checked, follows. Its from_alias stays,
-// unchecked, as a hint of who wakes, which a program never draws.
+// actionable_mail line leaves out the subject and the sender's address and
+// identity, which the service says and nobody checked, and keeps of the raw
+// event only syncEventKeys: the mail's own line, checked, follows. Its
+// from_alias stays, unchecked, as a hint of who wakes, which a program never
+// draws.
 func syncEventLine(ev *awid.AgentEvent) *awid.AgentEvent {
 	if ev.Type != awid.AgentEventActionableMail {
 		return ev
 	}
 	line := *ev
-	line.Subject, line.FromAddress, line.Raw = "", "", nil
+	line.Subject, line.FromAddress, line.FromDID, line.FromStableID, line.Raw = "", "", "", "", nil
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(ev.Raw, &raw) == nil && raw != nil {
 		maps.DeleteFunc(raw, func(key string, _ json.RawMessage) bool { return !syncEventKeys[key] })

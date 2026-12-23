@@ -800,9 +800,9 @@ content reaches the program only on its `mail` line:
   the title is the subject that the client decrypted. **A `thread` line
   without `title` means that the title is not known: the program keeps the
   one that it has.**
-- An `actionable_mail` line has no `subject` and no `from_address`. Its `raw`
-  keeps only `type`, `message_id`, `conversation_id`, `from_alias`,
-  `from_did`, `from_stable_id`, `priority`, `content_mode`,
+- An `actionable_mail` line has no `subject`, `from_address`, `from_did` or
+  `from_stable_id`. Its `raw` keeps only `type`, `message_id`,
+  `conversation_id`, `from_alias`, `priority`, `content_mode`,
   `message_version`, `encrypted`, `unread_count`, `wake_mode`, `channel` and
   `created_at`. Its `from_alias` is the service's word, not checked: it is a
   hint of who wakes, and a program never shows it. The mail's own line, which
