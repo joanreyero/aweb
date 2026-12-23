@@ -87,6 +87,8 @@ class World(unittest.TestCase):
         (self.root / "gitconfig").write_text(
             f"[user]\n\tname = A Tester\n\temail = tester@example.com\n"
             f'[url "file://{self.root}/origin/"]\n\tinsteadOf = https://github.com/\n'
+            # Else a push leaves a git behind that works in the folder while a test copies it.
+            f"[maintenance]\n\tauto = false\n[receive]\n\tautoGC = false\n"
         )
         self.env = {
             "PATH": f"{self.root}/bin:{os.environ['PATH']}",
@@ -99,11 +101,12 @@ class World(unittest.TestCase):
         }
         self.pulls()
         if not World.ready:
-            World.ready = tempfile.TemporaryDirectory(prefix="fork-daily-merge-")
-            unittest.addModuleCleanup(World.ready.cleanup)
             self.make_repositories()
+            ready = tempfile.TemporaryDirectory(prefix="fork-daily-merge-")
+            unittest.addModuleCleanup(ready.cleanup)
             for part in ("origin", "work"):
-                shutil.copytree(self.root / part, Path(World.ready.name) / part)
+                shutil.copytree(self.root / part, Path(ready.name) / part)
+            World.ready = ready
         else:
             shutil.copytree(World.ready.name, self.root, dirs_exist_ok=True)
 
@@ -246,7 +249,9 @@ class ARun(World):
             "**A clash** (1 file): git cannot merge these files alone.\n\n- `README.md`\n",
             "aweb/pull/86: a merge commit",
             f"the branch `agents/juan-daily-{DAY}`",
-            "each dependency and each contract that their code adds or changes",
+            "each contract that their code changes",
+            "A new or changed dependency needs the person's word",
+            "Your coordinator is a running `kingsley`",
             "check that the hosted service has what the merged client needs",
             "`The way back: pin=<full sha>`",
         ):

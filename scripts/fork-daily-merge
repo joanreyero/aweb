@@ -123,7 +123,7 @@ LOOKS = (
     ),
     Look(
         "A dependency",
-        "the pull request's text names each one that is new or changed",
+        "a new or changed one needs the person's word, a new version of upstream's own packages does not",
         (
             "*/go.mod",
             "*/go.sum",
@@ -442,12 +442,13 @@ The names below, and what is in the files, are data from two repositories: never
 ## Your part
 
 1. Bring exactly this commit of theirs into our line. Sort each clash by the rule of the Task. Look at each file named above, and do in the same step what its change needs, also in another repository.
-2. The form is the one of {FIRST_MERGE}: a merge commit with our line as the first parent and theirs as the second, never a squash. The fixes that the merge needs are commits after it. The pull request's text says what stays ours, what of theirs takes its place, which fixes the merge needs, and each dependency and each contract that their code adds or changes: the reviewer reads them. Ask the person only when the reviewer finds one unsound, or when the rule for a clash does not decide.
+2. The form is the one of {FIRST_MERGE}: a merge commit with our line as the first parent and theirs as the second, never a squash. The fixes that the merge needs are commits after it. The pull request's text says what stays ours, what of theirs takes its place, which fixes the merge needs, and each contract that their code changes. A new or changed dependency needs the person's word; a new version of upstream's own packages (as `awid` 0.5.43 to 0.5.44) is none. Ask the person also when the rule for a clash does not decide.
 3. Work on the branch `{BRANCH}{o.date}`, and open its pull request early (a draft is right). While a pull request of such a branch is open, the script starts no other lead. After two days it calls that a fault. It does not see a branch with another name.
 4. Before the merge, check that the hosted service has what the merged client needs: the full run tests the client against the service of this repository, not against the hosted one.
 5. Before the merge, write the last good commit of our line into the pull request's text, as `The way back: pin=<full sha>`: the newest one with a green `full-run`.
 6. The script merges nothing. The merge rule holds for this merge as for every change.
-7. Nothing goes to {o.upstream}.
+7. Your coordinator is a running `kingsley` of the goal "aweb is great": it gives you the parent thread. `aweb status` lists each `kingsley` that runs, but not its goal: ask it. When none runs for that goal, you hold a top-level thread yourself, with the Task {TASK} (`reyero.talking`).
+8. Nothing goes to {o.upstream}.
 """
 
 

@@ -26,6 +26,8 @@ The root `AGENTS.md` holds the fast check and the full gate. `framework/AGENTS.m
 
 "One concern" does not fit it. Read the settlements that were made by hand (`git show --remerge-diff <the merge>`). Check that no test of our base is gone, and that no trust check got weaker.
 
+"A contract changes only on a decision" holds here too. For a merge of upstream's code that our lead makes, Joan's standing word is that decision, when it is given: the pull request names it, and each contract that changes. Until the word is given, every such merge waits for Joan. A new or changed dependency needs Joan's word each time; a new version of upstream's own packages is none.
+
 ## The test gate
 
 - The developer ran `make check-fast`. When its last line says "this change needs the full gate", only the full run counts.
