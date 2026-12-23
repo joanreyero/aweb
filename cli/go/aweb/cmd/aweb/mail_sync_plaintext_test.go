@@ -62,7 +62,7 @@ func TestMailSyncContinuesOnlyAPlaintextThread(t *testing.T) {
 			if !errors.Is(err, tc.want) || c.encryption != 1 || c.asked != asked {
 				t.Errorf("%s, printed %v: %v, %d reads of the encryption and %d of the thread; want %v, 1 and %d", tc.name, listed, err, c.encryption, c.asked, tc.want, asked)
 			}
-			if reason := syncNotSentReason(err); reason != reasonOf[tc.name] {
+			if reason := syncErrorReason(err); reason != reasonOf[tc.name] {
 				t.Errorf("%s: the error line's reason is %q; want %q", tc.name, reason, reasonOf[tc.name])
 			}
 		}

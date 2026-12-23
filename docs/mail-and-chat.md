@@ -829,19 +829,26 @@ and then the `mail` line of the sent mail (after its `thread` line for a new
 thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`. For a send
 with a `message_id`, the sent line has `result` (`sent`, `sent_before` or
 `sent_before_body_not_compared`), and a `conflict` or an `unknown` is an error
-line with `result`, `message_id` and, when it is known, `conversation_id`. A
-`not_sent` line may have a `reason`, one word for a program beside the `code`
-(below).
-`id` is always the op's own:
+line with `result`, `message_id` and, when it is known, `conversation_id`.
+`id` is always the op's own. An error line may have a `reason`, one word for a
+program beside the `code`:
+
+- `encrypted_conversation_needs_key`: the thread is end-to-end encrypted, and
+  the sync sends plaintext only.
+- `selected_person_mismatch`: another person is selected on this machine now,
+  or the person's membership is not the one of the sync's start: its team, its
+  service, its registries or its certificate. Each act of the sync compares
+  them. It does not go on as another person or with another service: after the
+  line it ends, with exit status 2, and the program starts a new one.
 
 | `code` | Meaning |
 |---|---|
 | `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
-| `not_sent` | The send failed before the mail went to the service. With the `reason` `encrypted_conversation_needs_key`, the thread is end-to-end encrypted, and the sync sends plaintext only; with no `reason`, the `message` says why. |
+| `not_sent` | The send failed before the mail went to the service. The `reason`, or else the `message`, says why. |
 | `refused` | The service refused the mail. |
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
-| `read_failed` | No `id`: a read failed. The command tries again by itself. |
+| `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
 | `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines now come only with a catch-up, and each catch-up looks for them in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
 
 **What it asks the service** (counted in the command's own test, with 2
