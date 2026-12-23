@@ -35,8 +35,9 @@
 //   thinks about them;
 // - a mail or a chat message that comes while Claude is in a turn waits until the turns before it
 //   ended. While it waits, and until it is marked read, it is also a file in the home
-//   (`.aweb-stream/waiting/`), so that a stop of the bridge loses none: the next start gives Claude
-//   the waiting messages after its own prompt (WaitingStore). The messages that wait are given in
+//   (`.aweb-stream/waiting/`), so that a stop of the bridge loses none: the next start reads the
+//   waiting messages again with the seat's client and gives them to Claude after its own prompt
+//   (WaitingStore, held-message.mjs). The messages that wait are given in
 //   the order they were sent (`sent_at`, which the seat's channel adds), a message of the seat's
 //   own person before the others (nextTurn, fromPerson);
 // - Claude also starts turns of its own, when a background task ends: each turn of Claude's starts
@@ -58,6 +59,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, verdictOf } from "./held-message.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
  *  launch runs the bridge, and then passes Claude no channel (isStreamBridge). */
@@ -110,14 +112,13 @@ export const wrapped = (text, tags = "channel") => String(text).replace(new RegE
  *  that holds the text written so far, or "" when the turn wrote none. `two`: the file holds a short
  *  reply that was held, and after it the whole answer as far as it came (shortNotice). */
 export const cutNotice = ({ mail, conversation, messageId, file, two = false }) => {
-  const client = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
   const where = `the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
-  const read = `Read the mail again (${client} mail show --message-id ${mail})`;
+  const read = `Read the mail again (${CLIENT} mail show --message-id ${mail})`;
   // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
   const unchosen = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
   return file
-    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}.${two ? " It holds two texts: first your short reply, and after it the whole answer that you began to write in its place. Make one answer of them." : ""} ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
-    : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${client} mail reply ${mail} --body-file <a new file> --message-id ${messageId}${unchosen}\n</channel>`;
+    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}.${two ? " It holds two texts: first your short reply, and after it the whole answer that you began to write in its place. Make one answer of them." : ""} ${read}, finish the reply in that file, and send it yourself under its message ID: ${CLIENT} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
+    : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${CLIENT} mail reply ${mail} --body-file <a new file> --message-id ${messageId}${unchosen}\n</channel>`;
 };
 /** The name of the notice that asks for the whole reply (shortNotice). */
 export const SHORT_NOTICE = "reply_short";
@@ -186,6 +187,11 @@ const STOP_GRACE_MS = 5_000;
 /** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
  *  the person that waited across a stop goes first. */
 const PERSON_WAIT_MS = 5_000;
+/** How long the start holds every message back until those that waited across a stop are read again,
+ *  so that they keep their place in the order. */
+const READ_AGAIN_WAIT_MS = 30_000;
+/** How the bridge's notices name the seat's client. */
+const CLIENT = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What Claude is told, after its own instructions. */
@@ -616,8 +622,9 @@ function sendTime(turn) {
 /**
  * The bridge's record of each message that the seat's channel handed it and that is not marked
  * read yet: one file each in the agent's home, `.aweb-stream/waiting/<time>-<n>.json`, mode 0600
- * in a folder of mode 0700. It holds the text as the channel handed it over: for an encrypted mail,
- * the decrypted text.
+ * in a folder of mode 0700. It says which message it is (heldMessage), and holds neither its text nor
+ * whether its sender was verified: a start reads the message again with the seat's client, which
+ * checks it again (readAgain). A record of an older bridge held both: load() writes it without them.
  *
  * Why: the seat's channel counts a message as handed over the moment the bridge has its line, and
  * does not present it again (its delivery store, 24 h); the service keeps it unread until the
@@ -659,9 +666,11 @@ export class WaitingStore {
       if (!name.endsWith(".json")) continue;
       try {
         const value = JSON.parse(readFileSync(file, "utf8"));
-        const awakening = readAwakening(JSON.stringify(value?.awakening ?? null));
-        if (!awakening || !heldKey(awakening) || (value.state !== "waiting" && value.state !== "given")) throw new Error("it is not a record of the bridge");
-        records.push({ file, state: value.state, since: Date.parse(value.since) || 0, awakening });
+        const awakening = heldMessage(value?.awakening ?? {});
+        if (!heldKey(awakening) || (value.state !== "waiting" && value.state !== "given")) throw new Error("it is not a record of the bridge");
+        const record = { file, state: value.state, since: Date.parse(value.since) || 0, awakening };
+        if (Object.hasOwn(value.awakening, "content")) this.#write(record);
+        records.push(record);
       } catch (error) {
         this.#say(`the waiting message ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
       }
@@ -671,7 +680,7 @@ export class WaitingStore {
 
   /** A new `waiting` record of a message, at `at` (ms). */
   add(awakening, at) {
-    const record = { file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening };
+    const record = { file: join(this.#dir, `${String(at).padStart(16, "0")}-${String(++this.#seq).padStart(6, "0")}.json`), state: "waiting", since: at, awakening: heldMessage(awakening) };
     this.#write(record);
     return record;
   }
@@ -684,11 +693,11 @@ export class WaitingStore {
   }
 
   #write(record) {
-    const { kind, content, meta } = record.awakening;
+    const { kind, meta } = record.awakening;
     const tmp = `${record.file}.tmp`;
     try {
       mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
-      writeFileSync(tmp, `${JSON.stringify({ state: record.state, since: new Date(record.since).toISOString(), awakening: { kind, content, meta } })}\n`, { mode: 0o600 });
+      writeFileSync(tmp, `${JSON.stringify({ state: record.state, since: new Date(record.since).toISOString(), awakening: { kind, meta } })}\n`, { mode: 0o600 });
       renameSync(tmp, record.file);
     } catch (error) {
       rmSync(tmp, { force: true });
@@ -820,8 +829,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // stops: what waits then stays in the home, for the next start.
       if (current || ended || stopping || claudeTurn || !asked || turns.length === 0) return;
       // The start's own prompt first, then the seat's person's messages, then the others: each
-      // in the order they were sent.
-      const [turn] = turns.splice(nextTurn(turns, humanId), 1);
+      // in the order they were sent. A message waits until those of before a stop are read again.
+      const next = nextTurn(turns, humanId);
+      if (firstReads.size && !turns[next].prompt && !turns[next].cut && !turns[next].short) return;
+      const [turn] = turns.splice(next, 1);
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId);
       if (thread) {
@@ -855,6 +866,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // again from being a second turn. ----
     const held = new Map();
     const retryTimers = new Set();
+    // The messages that waited across a stop and that the client did not answer for yet (readAgain).
+    const firstReads = new Map();
     const release = (record, key) => { if (record) store.remove(record); if (key) held.delete(key); };
     // The message is marked read when Claude takes it. A try that fails is made again, on a timer
     // while the bridge runs, and at the next start from its record.
@@ -996,6 +1009,51 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         target, mark, read: markReadArgs(awakening), input: awakeningTurn(awakening), record, key: heldKey(awakening), awakening };
     };
 
+    // ---- a message that waited across a stop: its record says only which message it is. The client
+    // reads it again, checks its sender again, and the turn is made of that answer. A read that fails is
+    // tried again as the read mark is, and the message waits. While it does, the channel can hand the
+    // message over again: then that is the read. `record.unread` is when this start began to try, and
+    // 0 once the message was read. ----
+    const readAgain = async (record, key, attempt = 0) => {
+      const { kind, meta: { message_id: id } } = record.awakening;
+      const ask = (args, what) => runClient(args, what, { capture: true });
+      const read = await ask(readAgainArgs(record.awakening), `reading ${kind} ${id} again`);
+      let message = read.ok ? messageAgain(record.awakening, read.stdout) : null, verdict = null;
+      if (read.ok && !message) say(`reading ${kind} ${id} again: the client's answer is not that message`);
+      if (message && kind === "mail" && needsVerdict(message, humanId)) {
+        const envelope = await ask(["mail", "show", `--message-id=${id}`, "--envelope"], `reading the envelope of mail ${id}`);
+        if (envelope.ok) {
+          const file = bodyFile(`${randomUUID()}.json`, envelope.stdout);
+          verdict = verdictOf((await ask(["verify", file, "--json"], `checking the sender of mail ${id}`)).stdout);
+          rmSync(file, { force: true });
+        }
+        if (!verdict) message = null;
+      }
+      if (ended || !record.unread) return;
+      if (message) {
+        record.unread = 0;
+        return enqueue(turnOf(awakeningAgain(record.awakening, message, { humanId, verdict, client: CLIENT }), null, record, "waited across a stop: "));
+      }
+      if (now() - record.unread > ACK_GIVE_UP_MS) {
+        say(`${kind} ${id} could not be read again for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);
+        return release(record, key);
+      }
+      later(`reading ${kind} ${id} again`, attempt, () => readAgain(record, key, attempt + 1));
+    };
+    // The start's answer on who the person is came, or the start stopped waiting for it: who a mail is
+    // from is told against it, so the messages of before the stop are read now.
+    const begin = () => {
+      if (asked) return;
+      asked = true;
+      // One after the other: two that were sent at the same time keep the order of their records.
+      [...firstReads].reduce((before, [record, key]) => before.then(() => readAgain(record, key))
+        .catch((error) => say(`${key} could not be read again: ${oneLine(error?.message ?? error)}`))
+        .then(() => { firstReads.delete(record); startNext(); }), Promise.resolve());
+      const open = setTimer(() => { retryTimers.delete(open); firstReads.clear(); startNext(); }, READ_AGAIN_WAIT_MS);
+      retryTimers.add(open);
+      startNext();
+    };
+
     // ---- whether this Claude can say when it takes a message: its help lists the flag. A Claude
     // that does not know the flag ends at once ("unknown option"); this line says why. ----
     const checkEcho = () => {
@@ -1028,7 +1086,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         let who = null;
         if (ok) try { who = JSON.parse(answer); } catch { /* not an answer */ }
         if (who?.outcome === "nearest_human" && who.identity_valid === true && typeof who.human_id === "string" && who.human_id) humanId = who.human_id;
-        if (!asked) { asked = true; startNext(); }
+        begin();
         if (humanId || ended) return;
         const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
         say(`the seat's person is not known (${oneLine(diagnostic) || "the answer names no person"}): messages wait in the order they were sent; asked again in ${Math.max(1, Math.round(wait / 1000))} s`);
@@ -1203,7 +1261,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const how = again ? ` --message-id ${again}` : "";
         if (ended) return say(`the reply to ${turn.target.messageId} is kept in ${keep}: send it with mail reply ${turn.target.messageId} --body-file ${keep}${how}`);
         enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null,
-          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${wrapped(diagnostic || "the aweb client failed")}. Its text is in ${keep}.${why} Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
+          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${wrapped(diagnostic || "the aweb client failed")}. Its text is in ${keep}.${why} Send it yourself: ${CLIENT} mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
       // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
@@ -1412,6 +1470,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
         const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null;
         const key = heldKey(awakening);
+        const waiting = key ? held.get(key) : null;
+        if (waiting?.unread) {
+          // It waited across a stop, and the client did not read it again yet: here it is.
+          waiting.unread = 0;
+          enqueue(turnOf(awakening, mark, waiting, "waited across a stop: "));
+          return;
+        }
         if (key && held.has(key)) {
           // The channel handed it over again (its store lost it, or its mark expired while the
           // message was not marked read): the bridge has it already.
@@ -1574,12 +1639,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     if (launch.dropped.length) say(`not passed to Claude (the bridge is the channel): ${launch.dropped.join(", ")}`);
     learnPerson();
     checkEcho();
-    const askWait = setTimer(() => { retryTimers.delete(askWait); if (!asked) { asked = true; startNext(); } }, PERSON_WAIT_MS);
+    const askWait = setTimer(() => { retryTimers.delete(askWait); begin(); }, PERSON_WAIT_MS);
     retryTimers.add(askWait);
     if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt, prompt: true });
     // What an earlier run of the bridge in this home held when it stopped: the messages that
-    // waited are given to Claude now, after the start's own prompt, with the new ones, in the
-    // order they were sent (the person's first); the messages that Claude took are only marked read.
+    // waited are read again (begin) and given to Claude after the start's own prompt, with the new
+    // ones, in the order they were sent (the person's first); the messages that Claude took are only
+    // marked read.
     for (const record of store.load()) {
       const key = heldKey(record.awakening);
       if (held.has(key)) { store.remove(record); continue; }
@@ -1588,7 +1654,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         say(`${record.awakening.kind} ${record.awakening.meta.message_id} was with Claude before the stop and is not marked read yet: it is marked read now`);
         markRead(markReadArgs(record.awakening), record, key);
       } else {
-        enqueue(turnOf(record.awakening, null, record, "waited across a stop: "));
+        record.unread = now();
+        firstReads.set(record, key);
       }
     }
     loadCuts();

@@ -697,11 +697,24 @@ Its limits:
   unread until the bridge marks it read. So from that moment until it is marked read,
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (folder 0700, file 0600). A record
-  holds the mail's text as the channel handed it over: for an encrypted mail,
-  its decrypted text. It stays in the agent's home until the mail is marked
-  read. After a stop, a refresh or a crash, the next start gives Claude the
-  messages that waited after the start's own prompt, with any new one, in the
-  order they were sent (the person's first): a record keeps the send time. A bridge that is told to stop gives
+  says which message it is: its kind, its IDs, the address that it claims to
+  be from and its send time. It holds neither the message's text nor its
+  subject, nor whether its sender was verified: the text of an encrypted mail
+  does not stay in plain words, and a file is no proof of a sender. After a
+  stop, a refresh or a crash, the next start reads each message that waited
+  again with the seat's client (`mail show --message-id`, `chat history
+  --message-id`), which decrypts it and checks its sender again. For a mail of
+  another sender than the seat's person it also checks the sender's ID chain
+  (`mail show --envelope`, `verify`), as the channel did the first time. A
+  sender that no longer passes comes as from the channel: with no text and no
+  subject. Then Claude gets these messages after the start's own prompt, with
+  any new one, in the order they were sent (the person's first). A new message
+  waits for these reads for at most 30 s. A read that fails is tried again
+  after 5 s, 15 s, 1 min, and then every 5 min, and at the next start, and the
+  message waits, with one line on the terminal; after 7 days of tries in one
+  run the bridge drops the record, and the message stays unread on the
+  service. A record that an older bridge wrote with its text loses the text at
+  the start. A bridge that is told to stop gives
   Claude nothing more: what waits stays for the next start. A message that the
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and

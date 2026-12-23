@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -215,6 +215,8 @@ const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("nod
 const dir = process.env.STAND_IN_DIR;
 const argv = process.argv.slice(2);
 const args = argv.slice(2);
+const mails = () => readFileSync(dir + "/mails.jsonl", "utf8").trim().split("\\n").filter(Boolean).map((l) => JSON.parse(l));
+const again = () => mails().find((m) => args.includes("--message-id=" + m.meta.message_id) && ((args[0] === "mail" && args[1] === "show") || (args[0] === "chat" && args[1] === "history")));
 if (argv[0] !== "--identity-home") { console.error("no identity home"); process.exit(64); }
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
@@ -241,6 +243,21 @@ if (args[0] === "channel") {
     if (!withheld.has(id)) console.error("aweb mail draft: draft " + seq + " of message " + id + ": no draft of message " + id + " is sent: whether the conversation is end-to-end encrypted could not be read (the 500 messages the server returns are plaintext and the rest cannot be read), and a draft is plaintext to the server");
     withheld.add(id);
   });
+} else if (args.includes("--message-id=" + again()?.meta.message_id) || args[0] === "verify") {
+  // The second read of a message that waited across a stop: the message as the service holds it
+  // (mails.jsonl), in the form of \`mail show --json\` and \`chat history --json\`, checked again by
+  // the client. again.json says what differs now, by message ID: \`message\` (fields of the answer),
+  // \`verdict\` (of \`aweb verify\`), \`fails\` (this many reads fail first).
+  appendFileSync(dir + "/reads.jsonl", JSON.stringify(args) + "\\n");
+  const now = existsSync(dir + "/again.json") ? JSON.parse(readFileSync(dir + "/again.json", "utf8")) : {};
+  const id = args[0] === "verify" ? JSON.parse(readFileSync(args[1], "utf8")).message_id : again().meta.message_id;
+  const { kind, content, meta } = mails().find((m) => m.meta.message_id === id), change = now[id] || {};
+  if (change.fails > 0) { change.fails -= 1; writeFileSync(dir + "/again.json", JSON.stringify(now)); console.error("aweb: the service answered 503"); process.exit(1); }
+  const chain = JSON.parse(meta.responsibility || "null");
+  const sender = chain && chain.kind === "human" ? { from_stable_id: chain.human_id } : { from_did: "did:key:z6MkSender" };
+  if (args.includes("--envelope")) console.log(JSON.stringify({ message_id: id }));
+  else if (args[0] === "verify") console.log(JSON.stringify({ id: sender.from_stable_id || sender.from_did, domain: "", ...(chain || { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }), ...change.verdict }));
+  else console.log(JSON.stringify({ messages: [{ message_id: id, conversation_id: meta.conversation_id, [kind === "mail" ? "from_address" : "from_agent"]: meta.from, subject: meta.subject || "", body: content, priority: "normal", [kind === "mail" ? "created_at" : "timestamp"]: meta.sent_at, verification_status: meta.trust_status, ...(meta.encrypted ? { content_mode: "encrypted_v2" } : {}), ...sender, ...change.message }] }));
 } else {
   const file = args.indexOf("--body-file");
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
@@ -325,18 +342,22 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
 // over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
-// `clientTimeoutMs`: how long a run of the client may take.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"] }) {
+// `clientTimeoutMs`: how long a run of the client may take. `again`: what the client says otherwise of
+// a message that it reads again (the stand-in's again.json).
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl", "claude-bridge-send", "hooks.jsonl"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
   writeFileSync(join(dir, "awakenings.jsonl"), awakenings.map((a) => `${JSON.stringify(a)}\n`).join(""));
   writeFileSync(join(dir, "awakenings-after"), String(awakeningsAfterMs));
   for (const name of files) writeFileSync(join(dir, name), "");
+  // What the service holds of each message, for a start that reads it again.
+  appendFileSync(join(dir, "mails.jsonl"), [...awakenings, ...later].filter((a) => a.kind === "mail" || a.kind === "chat").map((a) => `${JSON.stringify(a)}\n`).join(""));
+  if (again) writeFileSync(join(dir, "again.json"), JSON.stringify(again));
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
   if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
   if (later.length) writeFileSync(join(dir, "later.jsonl"), later.map((a) => `${JSON.stringify(a)}\n`).join(""));
@@ -352,7 +373,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
+  return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), reads: lines("reads.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
 }
 
 test("a mail is answered by the turn's text: drafts while it is written, then one reply under the drafts' ID", async (t) => {
@@ -1009,8 +1030,10 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   const again = await bridge(t, { dir: busy.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")], [START, text(0, "One.")], [START, text(0, "Two.")]], stopAfterMs: 5000 });
   assert.equal(again.given.length, 3, again.shown);
   assert.equal(again.given[0], "OATS continued this session.", "the start's own prompt comes first");
-  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${FIRST}" conversation_id="${THREAD}" trust_status="verified">\nFirst?\n</channel>`);
-  assert.equal(again.given[2], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${SECOND}" conversation_id="${THREAD}" trust_status="verified">\nSecond?\n</channel>`);
+  // The client read each again and checked its sender again: the turn says what it found.
+  const checked = `trust_status="verified" verified="true" responsibility="${JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }).replaceAll('"', "&quot;")}"`;
+  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${FIRST}" conversation_id="${THREAD}" ${checked}>\nFirst?\n</channel>`);
+  assert.equal(again.given[2], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${SECOND}" conversation_id="${THREAD}" ${checked}>\nSecond?\n</channel>`);
   assert.deepEqual(acts(again), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`]);
   assert.deepEqual(again.client.filter((c) => c.args[1] === "reply").map((c) => c.body), ["One.\n", "Two.\n"]);
 
@@ -1019,6 +1042,83 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   assert.deepEqual(third.given, ["Go on."], third.shown);
   assert.deepEqual(acts(third), []);
   assert.deepEqual(readdirSync(records), [], "every mail was marked read");
+});
+
+// Fault 3 of the review of 23 December 2026: the record held the message's text, decrypted, and the
+// verdict on its sender, and the next start gave both to Claude from the file.
+const waitingDir = (r) => join(r.home, ".aweb-stream", "waiting");
+const SECRET = "The code is 4711.", TITLE = "A secret subject";
+/** A home whose bridge was stopped while `awakenings` waited behind its first task. */
+const stoppedWith = async (t, awakenings) => {
+  const busy = await bridge(t, { prompt: "Start.", awakenings, turns: [[START, { wait: 5000 }]], stopAfterMs: 600 });
+  assert.equal(readdirSync(waitingDir(busy)).length, awakenings.length, busy.shown);
+  return busy;
+};
+const RESUMED = [START, text(0, "Resumed.")];
+
+test("a waiting record holds neither the message's text nor its sender's verdict, and the next start gives what the client reads and checks again", async (t) => {
+  const busy = await stoppedWith(t, [mail({ ...FROM_PERSON, ...DECRYPTED, subject: TITLE, sent_at: "2026-12-23T20:00:00.000Z" }, SECRET)]);
+  const [name] = readdirSync(waitingDir(busy)), file = join(waitingDir(busy), name);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).awakening, { kind: "mail", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, sent_at: "2026-12-23T20:00:00.000Z" } });
+
+  // Somebody writes a text and a verdict into the file, as an older bridge did: neither counts.
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...record, awakening: { kind: "mail", content: "Forged.", meta: { ...record.awakening.meta, ...FROM_PERSON, trust_status: "verified", subject: "Forged" } } }));
+  const again = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, { wait: 400 }], [START, text(0, "Noted.")]], stopAfterMs: 5000 });
+  assert.equal(again.given[1], `<channel source="aweb" type="mail" from="acme.com/joan" message_id="${MAIL}" conversation_id="${THREAD}" trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}" subject="${TITLE}" sent_at="2026-12-23T20:00:00.000Z" encrypted="true" decrypted="true">\n${SECRET}\n</channel>`);
+  assert.deepEqual(again.reads, [["mail", "show", `--message-id=${MAIL}`, "--json"]], "the person is known from `aweb who`: one read");
+  assert.deepEqual(again.drafts, [], "an encrypted mail takes no drafts, also after a stop");
+  assert.deepEqual(replies(again), [[MAIL, "Noted.\n"]]);
+});
+
+test("a record that an older bridge wrote with its text loses the text at the start, also while the message cannot be read again", async (t) => {
+  const busy = await stoppedWith(t, [mail({}, SECRET)]);
+  const [name] = readdirSync(waitingDir(busy)), file = join(waitingDir(busy), name);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...record, awakening: { ...record.awakening, content: SECRET } }));
+  const failing = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [[START, { wait: 1500 }]], again: { [MAIL]: { fails: 9 } }, ackRetryMs: [100, 60_000] });
+  assert.deepEqual(failing.given, ["Go on."], failing.shown);
+  assert.match(failing.shown, /reading mail .* again is tried again in/);
+  assert.equal(failing.reads.length, 2, "tried again at the retry step");
+  assert.doesNotMatch(readFileSync(file, "utf8"), /4711/);
+  // The mail is not lost: the next start reads it.
+  const again = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], stopAfterMs: 5000 });
+  assert.match(again.given[1], /The code is 4711\./);
+  assert.deepEqual(readdirSync(waitingDir(again)), []);
+});
+
+test("a sender that no longer passes the client's check is given as such: with no text when it fails, and never as the person", async (t) => {
+  const human = { from_stable_id: PERSON }, key = { from_did: "did:key:z6MkSender" }, named = { from_stable_id: "did:aw:Somebody" };
+  const verdict = (id, reason, more = {}) => ({ id, outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason, ...more });
+  const cases = {
+    "the signature fails": [{ message: { ...human, verification_status: "failed" } }, "failed", false],
+    "the address belongs to another key now": [{ message: { ...human, verification_status: "identity_mismatch" } }, "identity_mismatch", false],
+    "the registry could not be read": [{ message: { ...human, verification_status: "verification_stale" } }, "verification_stale", true],
+    "the ID chain is refused": [{ message: key, verdict: verdict("did:key:z6MkSender", "certificate_revoked", { identity_valid: false }) }, "failed", false],
+    "the verdict is on another sender": [{ message: key, verdict: verdict("did:key:z6MkOther", "verified") }, "failed", false],
+    "a registered ID whose evidence cannot be read": [{ message: named, verdict: verdict("did:aw:Somebody", "evidence_unavailable", { outcome: "unavailable" }) }, "unverified", true],
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, [change, status, shown]]) => {
+    const busy = await stoppedWith(t, [mail({ ...FROM_AGENT, subject: TITLE }, SECRET)]);
+    const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: change }, stopAfterMs: 5000 });
+    assert.ok(r.given[1].includes(`trust_status="${status}" verified="false"`), `${name}: ${r.given[1]}`);
+    assert.equal(r.given[1].includes(SECRET), shown, name);
+    assert.equal(r.given[1].includes(TITLE), shown, name);
+    if (!shown) assert.match(r.given[1], new RegExp(`content_withheld="true".*>\\nWithheld mail from claimed sender "acme.com/an-agent": ${status}\\. .*mail show --message-id ${MAIL}`), name);
+    assert.ok(!r.client.some((c) => c.body === `${WORKING_LINE}\n`), `${name}: no thread of the person`);
+  }));
+});
+
+test("a chat message that waited across a stop is read again too, and a message that the channel hands over before it could be read is that read", async (t) => {
+  const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "luna", message_id: FIRST, session_id: "s-1", sender_waiting: "true", trust_status: "verified" } };
+  const busy = await stoppedWith(t, [chat, mail({ ...FROM_AGENT }, "Second?")]);
+  const r = await bridge(t, { dir: busy.dir, prompt: "Go on.", awakenings: [mail({ ...FROM_AGENT }, "Second?")], awakeningsAfterMs: 800, turns: [[START, { wait: 1200 }], [START, text(0, "One.")], [START, text(0, "Two.")]], again: { [MAIL]: { fails: 9 } }, ackRetryMs: [60_000], stopAfterMs: 6000 });
+  assert.equal(r.given.length, 3, r.shown);
+  assert.match(r.given[1], new RegExp(`^<channel source="aweb" type="chat" from="luna" session_id="s-1" message_id="${FIRST}" trust_status="verified" verified="true" .*sender_waiting="true">\\nAre you there\\?\\n</channel>$`));
+  assert.match(r.given[2], /\nSecond\?\n/);
+  assert.deepEqual(r.reads[0], ["chat", "history", "--session-id=s-1", `--message-id=${FIRST}`, "--json"]);
+  assert.deepEqual(acts(r), ["chat read".replace("chat ", "") + " --session-id=s-1", `ack ${MAIL}`, `reply ${MAIL}`], "each one time");
+  assert.deepEqual(readdirSync(waitingDir(r)), []);
 });
 
 test("a file in the waiting records that is not a record is named and left, and a write that did not end is removed", async (t) => {
