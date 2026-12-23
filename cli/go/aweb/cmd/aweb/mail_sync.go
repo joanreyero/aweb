@@ -90,6 +90,9 @@ var (
 	// twice the last wait each time, up to mailSyncRetryMax.
 	mailSyncRetryInitial = time.Second
 	mailSyncRetryMax     = time.Minute
+	// mailSyncSendWait is how long the process, when it ends, waits for the
+	// service's answer to the mail that it is sending.
+	mailSyncSendWait = 2 * time.Second
 )
 
 func newMailSyncCmd() *cobra.Command {
@@ -121,7 +124,9 @@ func newMailSyncCmd() *cobra.Command {
 			"result says what is true (sent, sent_before, sent_before_body_not_compared,\n" +
 			"conflict or unknown).\n\n" +
 			"It marks nothing read, and it sends plaintext only, as a person does. It ends\n" +
-			"when its stdin closes, on SIGTERM, and with the process that started it.",
+			"when its stdin closes, on SIGTERM, and with the process that started it. Each\n" +
+			"send that it took has its line before it ends: for the mail that it is sending\n" +
+			"at a SIGTERM it waits " + mailSyncSendWait.String() + " for the answer, and it sends no other.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runMailSync(cmd, since)
@@ -360,7 +365,9 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
 	}
 	retainSelection(person)
-	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
+	// A signal ends the process in run, which answers the sends first.
+	person.endsItself = true
+	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -430,9 +437,12 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	go s.readLines(ctx, in, sends)
 	go func() {
 		defer close(answered)
-		for op := range sends {
-			s.send(ctx, op)
-		}
+		s.answerSends(ctx, sends)
+	}()
+	// Each send that the process took has its line before it ends.
+	defer func() {
+		s.cancel()
+		<-answered
 	}()
 
 	// The notice follower: an agent's resolve, reopen or quiet line comes on
@@ -1490,6 +1500,7 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 			select {
 			case sends <- op:
 			case <-ctx.Done():
+				s.send(ctx, op)
 			}
 		}
 	default:
@@ -1497,12 +1508,53 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 	}
 }
 
+// answerSends sends the mails that readLines took, one after the other, until
+// stdin has closed or the process ends. At the end it answers those that wait.
+func (s *mailSync) answerSends(ctx context.Context, sends <-chan syncOp) {
+	for {
+		select {
+		case op, more := <-sends:
+			if !more {
+				return
+			}
+			s.send(ctx, op)
+		case <-ctx.Done():
+			if len(sends) == 0 {
+				return
+			}
+		}
+	}
+}
+
+// errSyncEnded is a send that the end of the process came before.
+var errSyncEnded = errors.New("the sync ended before it sent the mail; nothing was sent")
+
+// outlive is ctx for an act that ctx's end does not cut at once: it goes on for
+// wait longer.
+func outlive(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(wait, cancel) })
+	return longer, func() {
+		stop()
+		cancel()
+	}
+}
+
 // send sends one mail and prints its sent line, or its error line. Then it
 // prints the line of the mail as the service holds it, after the line of its
-// thread when the thread is new.
+// thread when the thread is new. When the process ends, a mail that did not go
+// to the service yet is not sent, and one that did has mailSyncSendWait for
+// its answer.
 func (s *mailSync) send(ctx context.Context, op syncOp) {
 	failed := func(code string, err error) {
+		if code == syncNotSent && errors.Is(err, context.Canceled) {
+			err = errSyncEnded
+		}
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
+	}
+	if err := ctx.Err(); err != nil {
+		failed(syncNotSent, err)
+		return
 	}
 	kind, value, err := resolveMailTarget(mailSendFlags{to: op.To, conversationID: op.ConversationID})
 	if err != nil {
@@ -1529,15 +1581,20 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true, byStableTeamID)
 		}
 	}
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		failed(syncNotSent, err)
 		return
 	}
+	sending, stop := outlive(ctx, mailSyncSendWait)
+	defer stop()
 	var resp *awid.SendMessageResponse
 	if kind == "alias" {
-		resp, err = m.SendMessage(ctx, req)
+		resp, err = m.SendMessage(sending, req)
 	} else {
-		resp, err = m.SendMessageByIdentity(ctx, req)
+		resp, err = m.SendMessageByIdentity(sending, req)
 	}
 	if err == nil {
 		err = newThreadAnswered(req, resp)

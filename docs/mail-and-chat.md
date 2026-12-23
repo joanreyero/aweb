@@ -661,9 +661,17 @@ aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--
 It prints JSON lines on stdout and reads JSON lines on stdin. What it says to a
 person goes to stderr, in words. It needs a person who is signed in on the
 machine with a selected custody: it never asks for a passphrase. It ends when
-its stdin closes (exit 0, after it answered every send that it took), on
-SIGTERM, and with the process that started it. It marks nothing read, and it
-sends plaintext only, as a person does.
+its stdin closes, on SIGTERM (or SIGINT, or SIGHUP), and with the process that
+started it, with exit status 0. It marks nothing read, and it sends plaintext
+only, as a person does.
+
+**At its end, each send that it took has its line first.** When stdin closes, it
+still sends what it took. At a signal it sends no other mail: a send that waits
+is answered `not_sent`. For the mail that it is sending at that moment it waits
+2 seconds for the service's answer, and says `unknown_outcome` when none comes.
+So a program gives it more than 2 seconds between SIGTERM and SIGKILL. A send
+with no line at all (the process was killed, or it did not read the op any more)
+may be sent: the next catch-up shows whether it is there.
 
 **The lines out, in their order:**
 
