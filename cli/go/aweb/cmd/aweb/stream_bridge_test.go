@@ -24,7 +24,8 @@ func TestStreamBridgeOnTheRealStack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
 	t.Setenv("HOME", canonicalDir(t))
-	op := newServiceOperatorWith(t, ctx, "/api", "AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true")
+	// The service takes no request above 256 KiB, so that the suite can make it refuse a reply.
+	op := newServiceOperatorWith(t, ctx, "/api", "AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true", "AWEB_MAX_REQUEST_BODY_BYTES=262144")
 	op.register(t, op.base).answer(t, registerKeys...)
 	op.setServer(t, op.base).answer(t, serverKeys...)
 	person := registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)

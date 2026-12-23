@@ -709,9 +709,12 @@ Its limits:
   again with the seat's client (`mail show --message-id`, `chat history
   --message-id`), which decrypts it and checks its sender again. For a mail of
   another sender than the seat's person it also checks the sender's ID chain
-  (`mail show --envelope`, `verify`), as the channel did the first time. A
-  sender that no longer passes comes as from the channel: with no text and no
-  subject. Then Claude gets these messages after the start's own prompt, with
+  (`mail show --envelope`, `verify`), as the channel did the first time.
+  `verify` asks the registry that the domain's `_awid` record names, and knows
+  no other: where the record names none, the chain cannot be checked then, a
+  mail of a registered agent comes as `unverified`, and a mail of a local
+  agent stays verified with its person `unavailable`. A sender that no longer
+  passes comes as from the channel: with no text and no subject. Then Claude gets these messages after the start's own prompt, with
   any new one, in the order they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again
   after 5 s, 15 s, 1 min, and then every 5 min, and at the next start, and the
