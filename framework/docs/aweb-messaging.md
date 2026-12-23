@@ -538,10 +538,14 @@ What the bridge does with each thing that arrives:
 Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A
 text that is not the bridge's own (a message's text, the client's words on a
 send that failed, a held reply) cannot end that tag or begin another: such a
-tag in it is escaped, in any case, and with white space or invisible
-characters in it. A message's metadata are attributes, which are escaped too.
-An app's event whose type is named `mail`, `chat`, `control` or `channel` has
-the type `app`.
+tag in it is escaped, in any case, and with white space or characters that a
+reader does not see (control characters, zero-width characters, variation
+selectors, fillers) anywhere in it, also in the tag's name. A message's
+metadata are attributes, which are escaped too. An app's event keeps the type
+that the app names when it is plain: at most 100 letters `a` to `z` in any
+case, digits and `_ . : / -`, with a letter or a digit first. With another
+name, or with `mail`, `chat`, `control` or `channel` in any case, the event
+has the type `app`.
 
 The agent is told this after its own instructions. The terminal shows each
 turn, the text as Claude writes it, and each mail that was sent.
@@ -604,8 +608,8 @@ Its limits:
   arrived. The agent is told to send it, with that ID (`reply_not_sent`). A
   stop of the bridge while a reply waits for its next try keeps it there too,
   with one line on the terminal. The turn's record in `.aweb-stream/cut/`
-  (below) stays until the notice's own turn has its result, with no error: so
-  after a stop, the next start tells the agent. The text goes when the agent
+  (below) stays until [a turn on the notice ends the matter](#what-ends-a-notice):
+  so after a stop, the next start tells the agent. The text goes when the agent
   sends the reply by command in the notice's turn. Else it stays for the
   agent, and a start removes it when it is 30 days old and no record names it.
 - Only the reply and the read line go under a chosen ID. A thinking line and
@@ -710,12 +714,20 @@ Its limits:
   --message-id`), which decrypts it and checks its sender again. For a mail of
   another sender than the seat's person it also checks the sender's ID chain
   (`mail show --envelope`, `verify`), as the channel did the first time.
-  `verify` asks the registry that the domain's `_awid` record names, and knows
-  no other: where the record names none, the chain cannot be checked then, a
-  mail of a registered agent comes as `unverified`, and a mail of a local
-  agent stays verified with its person `unavailable`. A sender that no longer
-  passes comes as from the channel: with no text and no subject. Then Claude gets these messages after the start's own prompt, with
-  any new one, in the order they were sent (the person's first). A new message
+  A sender that no longer passes comes as from the channel: with no text and no
+  subject. When what proves the sender cannot be read (the registry or the
+  evidence of the chain is away, which a start after an outage can meet), the
+  message waits, and is read and checked again at the steps of a read that
+  fails (below). After 6 checks, about 11 minutes, it is given as
+  `verification_stale` or `unverified`, and never as verified. `verify` asks the
+  registry that the domain's `_awid` record names, and knows no other: where
+  the record names none, a mail of a registered agent that waited always takes
+  these 11 minutes and comes as `unverified`. A mail of a local agent does not
+  wait for the evidence: it stays verified, with its person `unavailable`. The
+  client has no check of the ID chain for a chat message, so one of a
+  registered agent that waited comes as `unverified`, at once. Then Claude gets
+  these messages after the start's own prompt, with any new one, in the order
+  they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again
   after 5 s, 15 s, 1 min, and then every 5 min, and at the next start, and the
   message waits, with one line on the terminal; after 7 days of tries in one
@@ -739,8 +751,8 @@ Its limits:
   - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600) when Claude
     takes the mail. It holds the mail's ID, its conversation and the drafts'
     message ID, and no text. It is removed when the reply is sent, when the
-    turn ends with no reply, or when the agent was told that the reply was
-    not sent;
+    turn ends with no reply, or when a turn on its notice ends the matter
+    (below);
   - when Claude ends in the turn, the reply's text so far goes in
     `.aweb-stream/unsent/<mail id>.<message id>.md`, under the drafts'
     message ID, as a reply that was not sent. The whole reply goes there too
@@ -748,7 +760,10 @@ Its limits:
 
   A bridge that is killed (`SIGKILL`, the kernel's OOM killer, a machine that
   ends) can write nothing at its end. So its record says only that the turn
-  owes a reply, and what Claude wrote in that turn is lost. When the kill came
+  owes a reply, and what Claude wrote in that turn is lost. A reply that the
+  agent sent by command in a way that the bridge does not know (in the
+  background, from a script) is not in the record, so the agent is told to look
+  first whether one arrived. When the kill came
   while the reply was sent, the whole reply is in the file, and the notice
   (`reply_not_sent`) tells the agent to send it under the same message ID.
 
@@ -757,13 +772,22 @@ Its limits:
   mail, its conversation and the file. It tells the agent to read the mail
   again (`mail show --message-id`), finish the reply, and send it under that
   message ID. A turn cut before any text gets the same notice with no file:
-  it says that nothing was sent, and the agent answers the mail. A seat that
-  cannot choose a message ID is told to send it without one. The record goes
-  when the notice's own turn has its result, or when the agent sent the reply
-  by command in it. A stop during that turn, or a result in an error, leaves
-  it, and the next start gives the notice again. After an error the bridge
-  also gives it again while it runs (the next point).
+  it says that nothing was sent, and the agent answers the mail. When the file
+  is gone from the home, the notice says so, and the agent answers the mail
+  too. A seat that cannot choose a message ID is told to send it without one.
   Sent again under the same message ID, a reply is never sent twice.
+
+  <a id="what-ends-a-notice"></a>**What ends a notice** (`reply_cut`,
+  `reply_not_sent`). Its turn's text reaches nobody, as that of every notice.
+  So the record goes only when the agent sent the reply in that turn by
+  command, or wrote exactly `[no reply]`: the mail needs none, or has one. An
+  answer that the agent writes as text there is not sent, and the bridge cannot
+  tell it from a remark. So the record stays, and the agent gets the notice
+  again, with a line that says so: after 5 s and 15 s, three times in all, and
+  again at the next start. A stop during the turn leaves the record too, and
+  the next start gives the notice again; after a result in an error the bridge
+  also gives it again while it runs (the next point). Only a notice that asks
+  for no reply (below) is done when its turn ends with no error.
 
   When the agent sent the reply by command in that turn (what counts as one is
   in [A text before a tool call](#a-text-before-a-tool-call)), the notice asks
