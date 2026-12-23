@@ -269,9 +269,13 @@ class ARun(World):
         self.starts_nothing(says="pull/2 is open, its lead has the work")
         self.assertEqual(self.calls(), [])
 
-    def test_one_that_is_open_too_long_is_a_fault(self):
-        self.pulls(("agents/juan-daily-x", 2.1, False))
-        self.starts_nothing(says="FAULT: https://github.com/our/aweb/pull/1", code=1)
+    def test_one_that_is_open_too_long_is_a_thing_to_do(self):
+        self.pulls(("agents/juan-daily-x", 3.1, False))
+        self.starts_nothing(
+            says="TO DO: the daily merge https://github.com/our/aweb/pull/1 is open for "
+            "3 days and waits: merge it or close it.",
+            code=1,
+        )
 
     def test_a_pull_request_from_a_fork_stops_nothing(self):
         self.pulls(("agents/juan-daily-x", 9, True))

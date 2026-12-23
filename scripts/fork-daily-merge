@@ -7,23 +7,24 @@ One run fetches both lines, compares them, and ends in one of these ways:
 
   1. Our line holds the tip of theirs: nothing to do.
   2. A pull request `agents/juan-daily-*` is open: its lead has the work. Nothing to do, but a fault after two days,
-     because no newer code comes in while it is open.
+     because no newer code comes in while it is open: it waits for a merge or a close.
   3. Else it starts one lead, `dumbledore-juan-daily-<date>`, with the facts of a trial merge as its task. When that name
      is used, the lead of this night was started before: nothing to do.
 
 It merges, pushes and comments nothing: a lead and a reviewer read each merge. The date is the day on which the night
 began (noon to noon), so a night that crosses midnight starts one lead.
 
-It writes one line for each step to standard output, and a line `FAULT:` to standard error.
+It writes one line for each step to standard output. With exit code 1 it writes one line to standard error: `TO DO:` when
+a pull request waits for a merge or a close, else `FAULT:`.
 
 Exit codes: 0 it started the lead, or there was nothing to do; 1 a fault that a person must see (git, GitHub or aweb
 failed, or a daily pull request is open too long); 2 wrong use. The next run starts again from the state of the two lines,
 so one 1 can be a short fault of the network.
 
-What its unit needs: `git`, `gh` for one read (the open pull requests), and the machine's client with a real `node` on
-PATH, not a shim. It writes nothing to GitHub. `KillMode=process`, or the end of the unit can end the lead that it
-started. No time limit below 45 minutes. It takes no secret and prints none. A change of theirs to this file reaches our
-line only through a lead and a reviewer, so the timer can run the copy of our line.
+What its unit needs: `git fetch` from GitHub, one read with `gh` (`gh pr list`, the open pull requests), and the machine's
+client with a real `node` on PATH, not a shim. The script writes nothing to GitHub. `KillMode=process`, or the end of the
+unit can end the lead that it started. No time limit below 45 minutes. It takes no secret and prints none. A change of
+theirs to this file reaches our line only through a lead and a reviewer, so the timer can run the copy of our line.
 
 Its folder (--cache, about 150 MB) holds `repo.git`, a bare clone of its own, and `lock`. Without it, the next run makes
 it again.
@@ -162,6 +163,14 @@ def is_test(path):
 
 class Fault(Exception):
     """What a person or the lead of the machines must see: exit code 1."""
+
+    word = "FAULT"
+
+
+class ToDo(Fault):
+    """Nothing broke: a person or a lead has a thing to do."""
+
+    word = "TO DO"
 
 
 def say(text):
@@ -333,9 +342,9 @@ def step(o):
         since = datetime.fromisoformat(pull["createdAt"].replace("Z", "+00:00"))
         age = datetime.now(timezone.utc) - since
         if age > OPEN_TOO_LONG:
-            raise Fault(
-                f"{pull['url']} is open for {age.days} days, and no newer code of theirs comes in while it is: "
-                "finish it or close it"
+            raise ToDo(
+                f"the daily merge {pull['url']} is open for {age.days} days and waits: merge it or close it. "
+                f"Until then no newer code of {o.upstream} comes into our line."
             )
         return say(f"nothing to do: {pull['url']} is open, its lead has the work")
 
@@ -458,8 +467,8 @@ def main(words):
                 return DONE
             step(options)
     except (Fault, OSError) as wrong:
-        text = " ".join(str(wrong).split())
-        print(f"fork-daily-merge: FAULT: {text}", file=sys.stderr, flush=True)
+        word, text = getattr(wrong, "word", Fault.word), " ".join(str(wrong).split())
+        print(f"fork-daily-merge: {word}: {text}", file=sys.stderr, flush=True)
         return FAULT
     return DONE
 
