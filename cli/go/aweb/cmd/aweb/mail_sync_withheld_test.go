@@ -427,6 +427,75 @@ func TestMailSyncRetriesABatchOfHeldMails(t *testing.T) {
 	}
 }
 
+// A held mail whose read keeps failing keeps no other held mail from the
+// program: the retry ends at it, and the next one starts with the others. So a
+// service that does not answer costs one read for each retry.
+func TestMailSyncRetriesPastAHeldMailThatFails(t *testing.T) {
+	fake := &syncReaderFake{exact: map[string]error{}}
+	for i := range 4 {
+		fake.mails = append(fake.mails, syncMailAt("m-"+strconv.Itoa(i), "c-1", i, awid.VerificationStale))
+	}
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatalf("catch-up: %v", err)
+	}
+	syncLinesOf(t, out)
+	for i := range fake.mails {
+		fake.mails[i].VerificationStatus = awid.Verified
+	}
+
+	gone := errors.New("no answer")
+	for i := range 4 {
+		fake.exact["m-"+strconv.Itoa(i)] = gone
+	}
+	fake.exactReads = 0
+	if progress, err := s.retryHeld(t.Context(), fake); !errors.Is(err, gone) || progress || fake.exactReads != 1 {
+		t.Fatalf("a service that does not answer: progress %v, %v, %d reads; want one", progress, err, fake.exactReads)
+	}
+
+	broken := &awid.APIError{StatusCode: http.StatusInternalServerError, Body: "no"}
+	// None was tried more than another: the first retry begins with m-0.
+	s.held["m-0"] = syncArrival{messageID: "m-0", conversationID: "c-1", createdAt: syncTestTime(0)}
+	fake.exact = map[string]error{"m-0": broken, "m-2": &awid.DecryptionError{Code: "decrypt_failed"}}
+	for range 2 {
+		progress, err := s.retryHeld(t.Context(), fake)
+		if !errors.Is(err, broken) {
+			t.Fatalf("a retry with a mail that fails: progress %v, %v", progress, err)
+		}
+	}
+	lines := syncLinesOf(t, out)
+	if got, want := withheldShape(lines), []string{"mail m-1", "withheld m-2 decrypt_failed", "mail m-3"}; !slices.Equal(got, want) {
+		t.Fatalf("the retries printed\n%v\nwant\n%v", got, want)
+	}
+	if !s.isHeld("m-0") || s.syncedCursor() != syncCursor(s.scope, syncTime(syncTestTime(0))) {
+		t.Fatal("the mail that fails is not held, or the cursor passed it")
+	}
+}
+
+// More held mails than one retry reads, of which the oldest never read, keep
+// no other from the program: a retry reads first what was tried the least.
+func TestMailSyncRetriesEachHeldMailInTurn(t *testing.T) {
+	fake := &syncReaderFake{}
+	for i := range mailSyncHeldBatch + 1 {
+		fake.mails = append(fake.mails, syncMailAt("m-"+strconv.Itoa(100+i), "c-1", i, awid.VerificationStale))
+	}
+	last := "m-" + strconv.Itoa(100+mailSyncHeldBatch)
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), fake); err != nil {
+		t.Fatalf("catch-up: %v", err)
+	}
+	syncLinesOf(t, out)
+	fake.set(last, func(m *awid.InboxMessage) { m.VerificationStatus = awid.Verified })
+	for range 2 {
+		if _, err := s.retryHeld(t.Context(), fake); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := withheldShape(syncLinesOf(t, out)), []string{"mail " + last}; !slices.Equal(got, want) {
+		t.Fatalf("two retries printed %v; want %v", got, want)
+	}
+}
+
 // The waits between two retries of the held mails: one second, twice as long
 // after each retry that printed nothing, at most a minute, and one second
 // again after one that printed a mail.

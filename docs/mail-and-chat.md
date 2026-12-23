@@ -777,8 +777,9 @@ cursor moves. `code` has the words of upstream's sync (the same rule as its
 evidence cannot be read for now (`verification_stale`: the registry was not
 reached) has no line yet. The process holds it and reads it again by itself,
 after 1 second, and after twice the last wait each time that nothing came of
-it, up to 1 minute (upstream's waits for the same mails); at most 20 of them,
-the oldest first, in one retry. Until its line is printed, the cursor of a
+it, up to 1 minute (upstream's waits for the same mails); at most 20 of them
+in one retry, first those that the fewest retries read, and of these the
+oldest. So a mail whose read keeps failing keeps no other back. Until its line is printed, the cursor of a
 `synced` line does not pass its time, so a start with that cursor reads it
 again; when its line is printed, a `synced` line with the cursor that moved
 follows. A mail that the service no longer gives is held no more, and stderr

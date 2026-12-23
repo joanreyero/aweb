@@ -227,6 +227,8 @@ type syncOp struct {
 // are the service's words for it, empty when they are not known.
 type syncArrival struct {
 	messageID, conversationID, createdAt string
+	// tried is how many retries read it (retryHeld).
+	tried int
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -1305,9 +1307,12 @@ func (s *mailSync) holding() bool {
 	return len(s.held) > 0
 }
 
-// retryHeld reads again the oldest held mails, at most mailSyncHeldBatch, and
-// prints the line of each whose evidence it reads now (printMail). A mail
-// that the service no longer gives is held no more, with a word on stderr.
+// retryHeld reads held mails again, at most mailSyncHeldBatch, and prints the
+// line of each whose evidence it reads now (printMail): first the ones that
+// the fewest retries read, and of these the oldest. A read that fails ends the
+// retry, because the service may not answer at all; the next one starts with
+// the others, so no mail that keeps failing, or waiting, keeps them back. A
+// mail that the service no longer gives is held no more, with a word on stderr.
 // progress says whether a mail left the held ones. When one did, and a
 // catch-up has run, it prints a synced line whose cursor has moved.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
@@ -1318,6 +1323,9 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 	}
 	s.mu.Unlock()
 	slices.SortFunc(batch, func(a, b syncArrival) int {
+		if a.tried != b.tried {
+			return a.tried - b.tried
+		}
 		if c := syncTime(a.createdAt).Compare(syncTime(b.createdAt)); c != 0 {
 			return c
 		}
@@ -1327,6 +1335,10 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 		batch = batch[:mailSyncHeldBatch]
 	}
 	for _, held := range batch {
+		if !s.triesHeld(held.messageID) {
+			// Another act printed it meanwhile.
+			continue
+		}
 		err = s.printMail(ctx, r, held)
 		if errors.Is(err, errSyncMailGone) {
 			s.mu.Lock()
@@ -1346,6 +1358,19 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 		return progress, s.failed()
 	}
 	return progress, err
+}
+
+// triesHeld counts one more read of a held mail, and is false for one that is
+// held no more.
+func (s *mailSync) triesHeld(messageID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, still := s.held[messageID]
+	if still {
+		held.tried++
+		s.held[messageID] = held
+	}
+	return still
 }
 
 func (s *mailSync) isHeld(messageID string) bool {
