@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -200,7 +199,7 @@ func readThreadCard(ctx context.Context, c messaging, conversationID string) (th
 	}
 	reads.Go(func() { card.Agents, agents = readCardAgents(ctx, record, recordErr, conversationID) })
 	// The messaging client reads one thing at a time.
-	card.Threads, threads = readCardThreads(ctx, c, conversationID, rows)
+	card.Threads, threads = readThreadsUnder(ctx, c, conversationID, rows)
 	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
 		state.dropLoopParent()
 	}
@@ -330,59 +329,6 @@ func cardAgentsIn(rows []statusRow, conversationID, self string) ([]cardAgent, [
 		agents = append(agents, agent)
 	}
 	return agents, untold
-}
-
-// readCardThreads reads the threads under conversationID that the agent is in,
-// open or resolved. rows is the thread's own mail.
-func readCardThreads(ctx context.Context, c messaging, conversationID string, rows []awid.InboxMessage) ([]cardThread, []untoldThing) {
-	return cardThreadsIn(conversationID, firstMailTime(rows), func(cursor string) (*awid.ConversationsResponse, error) {
-		return listMailThreads(ctx, c, childPageSize, cursor)
-	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
-		return readThreads(ctx, c, page)
-	})
-}
-
-// cardThreadsIn is the threads under conversationID, by the walk of a resolve
-// (walkChildren), which goes on here to an older thread that was put under it
-// later. What may be a thread under it, or an open one, and is not known to be
-// is said: a thread that could not be read, one whose parent line could not be
-// checked, one under it whose state could not be told whole, and what is past
-// the walk's bound.
-func cardThreadsIn(conversationID string, since time.Time, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]cardThread, []untoldThing) {
-	threads, untold := []cardThread{}, []untoldThing(nil)
-	pages, more, unchecked := 0, false, 0
-	_, err := walkChildren(conversationID, since, true, func(cursor string) (*awid.ConversationsResponse, error) {
-		page, err := list(cursor)
-		if err == nil {
-			pages, more = pages+1, page.NextCursor != ""
-		}
-		return page, err
-	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
-		answer, err := read(page)
-		if err != nil {
-			return answer, err
-		}
-		for _, item := range answer.Conversations {
-			state := item.Thread
-			under := state.ParentConversationID == conversationID
-			if under {
-				threads = append(threads, cardThread{ConversationID: item.ConversationID, Title: item.Title, Resolved: state.Resolved})
-			}
-			if state.unread || under && state.Unknown != "" || state.ParentCheck != nil && state.ParentCheck.Status == parentCheckUnavailable {
-				unchecked++
-			}
-		}
-		return answer, nil
-	})
-	if err != nil {
-		untold = append(untold, untoldThing{Kind: owedThread, Why: oneLineError(err)})
-	} else if pages == childPages && more {
-		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("only the %d newest threads were looked at", childPages*childPageSize)})
-	}
-	if unchecked > 0 {
-		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("%d %s could not be read or checked", unchecked, plural(unchecked, "thread", "threads"))})
-	}
-	return threads, untold
 }
 
 func formatThreadCard(v any) string {
