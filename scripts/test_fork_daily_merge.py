@@ -246,6 +246,7 @@ class ARun(World):
             "**A clash** (1 file): git cannot merge these files alone.\n\n- `README.md`\n",
             "aweb/pull/86: a merge commit",
             f"the branch `agents/juan-daily-{DAY}`",
+            "each dependency and each contract that their code adds or changes",
             "check that the hosted service has what the merged client needs",
             "`The way back: pin=<full sha>`",
         ):
@@ -277,6 +278,12 @@ class ARun(World):
             code=1,
         )
 
+    def test_a_young_pull_request_does_not_hide_an_old_one(self):
+        self.pulls(
+            ("agents/juan-daily-y", 0, False), ("agents/juan-daily-x", 12, False)
+        )
+        self.starts_nothing(says="pull/2 is open for 12 days", code=1)
+
     def test_a_pull_request_from_a_fork_stops_nothing(self):
         self.pulls(("agents/juan-daily-x", 9, True))
         self.run_it()
@@ -295,10 +302,27 @@ class ARun(World):
     def test_another_refusal_of_aweb_is_a_fault_and_is_tried_again(self):
         answer = {"ok": False, "error": {"code": "E_ORG_INVALID", "message": "bad"}}
         (self.root / "aweb.answer").write_text(json.dumps(answer))
-        self.starts_nothing(says="did not start " + LEAD + ": E_ORG_INVALID", code=1)
+        self.starts_nothing(says="did not start " + LEAD + ": E_ORG_INVALID", code=3)
         (self.root / "aweb.answer").unlink()
         self.run_it()
         self.assertEqual(self.leads(), [LEAD])
+        self.starts_nothing(says="nothing to do: the name")
+
+    def test_only_the_run_that_saw_a_start_fail_says_so(self):
+        broke = {"code": "E_REQUIRED_HOOK_FAILED", "message": "no service"}
+        (self.root / "aweb.answer").write_text(
+            json.dumps({"ok": False, "error": broke})
+        )
+        self.starts_nothing(says=f"FAULT: aweb did not start {LEAD}", code=3)
+        (self.root / "aweb.answer").unlink()
+        (self.root / "used" / LEAD).touch()  # its home stayed, and nobody works in it
+        self.starts_nothing(says=f"nothing to do: the name {LEAD} is used\n")
+        self.run_it(day=("--date", "2026-01-03"))
+        self.assertEqual(len(self.leads()), 2)
+
+    def test_a_client_that_is_not_there_is_a_failed_start(self):
+        said = self.run_it("--aweb", self.root / "no-aweb", code=3)
+        self.assertIn("FAULT: `aweb spawn` did not start", said)
 
     def test_a_night_that_crosses_midnight_has_one_date(self):
         def date_at(now):

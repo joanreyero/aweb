@@ -52,7 +52,7 @@ not replace the full run.
 
 ## The daily merge of upstream
 
-`scripts/fork-daily-merge`, run by a timer at night, starts one lead when
+`scripts/fork-daily-merge`, made for a timer at night, starts one lead when
 awebai/aweb `one-organisation` has code that our line does not hold. The lead gets
 the facts of a trial merge and brings the code in by a pull request; the script
 merges and pushes nothing. A merge by hand uses a branch `agents/juan-daily-<date>`
