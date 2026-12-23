@@ -112,14 +112,14 @@ const SHOW_MAX_BYTES = 4 * 1024 * 1024;
 export const wrapped = (text, tags = "channel") => String(text).replace(new RegExp(`<([\\s\\p{Cf}]*/?[\\s\\p{Cf}]*(?:${tags}))`, "giu"), "<\\$1");
 /** The notice of a mail that a turn left without its reply (a record of `.aweb-stream/cut/`, owe): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file that
- *  holds the text written so far, or "" when there is none. `why`: a stop `cut` the turn, or the
- *  bridge was `killed` in it, and then it could not keep what the turn wrote. `two`: the file holds a
+ *  holds the text written so far, or "" when there is none. `why`: a stop `cut` the turn, an `error`
+ *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote. `two`: the file holds a
  *  short reply that was held, and after it the whole answer as far as it came (shortNotice).
  *  `replied`: the agent sent a reply by command in that turn ("yes"), and then none is asked for; or such
  *  a command ran and was cut or failed ("maybe": a joined command can fail after its reply went), and the
  *  agent looks first whether it arrived. */
 export const cutNotice = ({ mail, conversation, messageId, file, two = false, why = "cut", replied = "" }) => {
-  const turn = `${why === "killed" ? "The bridge was killed in" : "A stop or a crash cut"} your turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
+  const turn = `${why === "killed" ? "The bridge was killed in" : why === "error" ? "An error ended" : "A stop or a crash cut"} your turn on the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
   const read = `Read the mail again (${CLIENT} mail show --message-id ${mail})`;
   // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
   const unchosen = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
@@ -131,7 +131,7 @@ export const cutNotice = ({ mail, conversation, messageId, file, two = false, wh
   if (replied === "yes") words = `${turn} after you sent a reply to it by command, so it needs no second reply.${file ? ` The text that you wrote in that turn is in ${file}, and was not sent.` : ""} If your work on the mail was not finished, go on with it. Only when the reader needs something that your reply did not say, send that: ${send("<a new file>")}`;
   else if (replied) words = `${turn}. A command of yours that sends a reply to it ran in that turn, and the bridge did not see that it was sent. Look first whether that reply arrived${conversation ? ` (${CLIENT} mail show --conversation-id ${conversation})` : ""}: when it did, the mail needs no second one. When it did not: ${answer}`;
   else if (why === "killed") words = `${turn} before your reply was sent: the reader has none of it, also when your own context shows it. ${answer}`;
-  else words = `${turn} before ${file ? "your reply was sent" : "you wrote any reply: nothing was sent"}. ${answer}`;
+  else words = `${turn} before ${!file ? "you wrote any reply: nothing was sent" : why === "error" ? "your reply was whole, so it was not sent" : "your reply was sent"}. ${answer}`;
   return `<channel source="aweb" type="channel" notice="reply_cut">\n${words}\n</channel>`;
 };
 /** The notice of a whole reply that was not sent, or whose sending was cut (`why: "unsent"`): its file,
@@ -194,6 +194,10 @@ const CLIENT_TIMEOUT_MS = 60_000;
  *  failed try; the last delay repeats while the bridge runs. A message that is not marked read
  *  stays unread on the service, and its sender sees that nobody took it. */
 export const ACK_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** How long the bridge waits before it asks Claude, or asks again, for a reply that an error of
+ *  Claude's service left without its end (askLater): one delay for each turn that ended in an error;
+ *  the last one repeats while the bridge runs. A used-up limit can last hours. */
+export const ASK_RETRY_MS = [5_000, 15_000, 60_000, 300_000, 900_000];
 /** A message that could not be marked read for this long is not tried again. */
 export const ACK_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The client's exit for a send under a chosen message ID whose outcome it cannot tell (`unknown`,
@@ -754,7 +758,7 @@ export class LostTexts {
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, askRetryMs = ASK_RETRY_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS }) {
   const launch = readBridgeArgs(argv);
   // Only the bridge's own state lines carry the mark (runClient's `bridgeLine`).
   env = Object.fromEntries(Object.entries(env).filter(([name]) => name !== BRIDGE_SEND_ENV));
@@ -866,7 +870,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
       }
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, ask: turn, thread, workingTimer: null, uuid: randomUUID(), taken: false, initSeen: false, early: [], text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       messages = 0;
       say(current.label);
       toClaude(current.input, current.uuid);
@@ -898,8 +902,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The message is marked read when Claude takes it. A try that fails is made again, on a timer
     // while the bridge runs, and at the next start from its record.
     // A try that failed is made again after ackRetryMs[attempt], while the bridge runs.
-    const later = (what, attempt, again) => {
-      const wait = ackRetryMs[Math.min(attempt, ackRetryMs.length - 1)];
+    const later = (what, attempt, again, waits = ackRetryMs) => {
+      const wait = waits[Math.min(attempt, waits.length - 1)];
       say(`${what} is tried again in ${Math.max(1, Math.round(wait / 1000))} s`);
       const timer = setTimer(() => { retryTimers.delete(timer); if (!ended) again(); }, wait);
       retryTimers.add(timer);
@@ -1216,20 +1220,31 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       return { none, said: none ? "" : answer };
     };
     // What the extra turn's end sends. Its text takes the held reply's place when it is the whole answer:
-    // at least as long as what is known of the lost text, not cut short itself, and with no error. A
+    // at least as long as what is known of the lost text, and not cut short itself. A
     // shorter text can be a remark or the answer in fewer words, and the bridge cannot tell: both go,
     // the held one first, so that no text for the reader is dropped. When the agent sent the reply by
-    // command in the extra turn, the held one has its answer and is not sent.
-    const wholeReply = (turn, result) => {
-      const { text: held, lost } = turn.short, { said } = saidInstead(turn), mail = turn.target.messageId;
-      if (!held && !said && result.is_error && !turn.byCommand) {
-        say(`the extra turn on the mail ${mail} wrote nothing and ended in an error: the next start tells Claude to answer it`);
-        return "";
-      }
-      const whole = !result.is_error && said.length >= lost && !turn.text.cutShort();
+    // command in the extra turn, the held one has its answer and is not sent. (A text that an error
+    // ended is not sent at all: haltedText.)
+    const wholeReply = (turn) => {
+      const { text: held, lost } = turn.short, { said } = saidInstead(turn);
+      const whole = said.length >= lost && !turn.text.cutShort();
       if (held) say(whole ? "the whole reply takes the place of the short one" : turn.byCommand ? "the reply went by command: the short one is not sent" : said ? "the short reply is sent, and what the extra turn wrote after it" : "the short reply is sent as it is");
       return whole || turn.byCommand ? said : [held, said].filter(Boolean).join("\n\n");
     };
+
+    // ---- a turn on a mail that ended in an error (Claude's service is down, a limit is used up). What it
+    // wrote is not the answer, and nobody can tell how much is missing. So it is not sent: it stays in
+    // the home as the reply of a turn that was cut (owe), and Claude is asked to finish it, after a time
+    // (ASK_RETRY_MS), and again when that turn ends in an error too. The next start asks as well. ----
+    /** The text so far of a turn that an error ended before its reply was whole, "" for none; null when the
+     *  turn says all the same what its end is: `[no reply]`, or a held reply that the extra turn added
+     *  nothing to, which goes as it is. */
+    const haltedText = (turn) => {
+      const held = turn.byCommand ? "" : turn.short?.text ?? "";
+      const { none, said } = turn.short ? saidInstead(turn) : (({ answer, noReply }) => ({ none: noReply, said: answer }))(turn.text.read(true));
+      return none || (turn.short?.text && !said) ? null : [held, said].filter(Boolean).join("\n\n");
+    };
+    const askLater = (ask, attempt = 0) => later(`Claude is asked: ${ask.label}: it`, attempt, () => enqueue({ ...ask, attempt }), askRetryMs);
 
     const finishTurn = (result) => {
       const turn = current;
@@ -1238,23 +1253,35 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       losses.clear();
       io.stdout.write("\n");
       if (result.is_error) say(`the turn ended in an error: ${oneLine(result.result ?? result.subtype ?? "unknown")}`);
-      // A cut turn's notice is done when its own turn has a result. A stop before then, or a result
-      // in an error, leaves the record: the next start gives the notice again.
-      if (turn.cut && result.is_error) say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again`);
-      else if (turn.cut) { try { rmSync(turn.cut, { force: true }); } catch (error) { say(`the record ${turn.cut} could not be removed: ${oneLine(error.message)}`); } }
+      // A cut turn's notice is done when its own turn has a result, or when the agent sent the reply in
+      // it by command. A stop before then leaves the record: the next start gives the notice again. So
+      // does a result in an error, and the notice is given again while the bridge runs too.
+      if (turn.cut && result.is_error && !turn.byCommand) {
+        say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again, if no try before it ends well`);
+        askLater(turn.ask, (turn.ask.attempt ?? 0) + 1);
+      } else if (turn.cut) drop(turn.cut);
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve(), answered = false;
       if (holdShort(turn, result)) return;
-      if (turn.target) {
-        const read = showDraft(turn, true, turn.short ? wholeReply(turn, result) : null);
+      const halted = turn.target && result.is_error ? haltedText(turn) : null;
+      if (halted !== null) {
+        // The drafts end with no text, as those of a turn with no reply: the mail comes later, under their ID.
+        showDraft(turn, true, "");
+        const why = stopping ? "cut" : "error", { messageId } = turn.target;
+        if (owe(turn, { why, text: halted, two: Boolean(turn.short?.text && !turn.byCommand), ...(turn.byCommand ? { replied: "yes" } : {}) })) {
+          say(halted ? `the reply to ${messageId} is not whole, and is not sent: it is kept in ${turn.owed.file}` : "the turn wrote no reply");
+          askLater(noticeOf({ record: turn.owed.record, mail: messageId, conversation: conversationId(turn), messageId: turn.owed.id, file: turn.owed.file, two: turn.owed.two, why, replied: turn.owed.replied }));
+        }
+      } else if (turn.target) {
+        const read = showDraft(turn, true, turn.short ? wholeReply(turn) : null);
         answered = Boolean(read.answer);
         if (answered) {
           // Until the client says that it is sent, the whole reply is in the home (sendReply).
           owe(turn, { why: "unsent", text: read.answer, two: false, replied: "" });
           replied = sendReply(turn, read.answer);
         } else {
-          // The mail has its end: the turn owes nothing. A turn that ended in an error has none.
-          if (!result.is_error || read.noReply) settle(turn);
+          // The mail has its end: the turn owes nothing.
+          settle(turn);
           say(read.noReply ? "no reply" : "the turn wrote no reply");
           // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
           if (!result.is_error && fromPerson(turn.awakening, humanId)) replied = sendReadLine(turn.target.messageId, conversationOf(turn));
@@ -1287,8 +1314,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         rmSync(file, { force: true });
         const { record, file: keep } = turn.owed;
         if (ended) return say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
-        enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null, cut: record,
-          input: unsentNotice({ mail, conversation: UUID.test(turn.awakening?.meta?.conversation_id ?? "") ? turn.awakening.meta.conversation_id : "", messageId: again, file: keep, problem: diagnostic || "the aweb client failed", taken }) });
+        enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: again, file: keep, why: "unsent", problem: diagnostic || "the aweb client failed", taken }));
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
       // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
@@ -1354,7 +1380,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         for (const block of Array.isArray(message.message?.content) ? message.message.content : []) {
           if (message.type === "assistant" && block?.type === "tool_use") {
             stepStarted(turn, block);
-            if (turn.target && block.name === "Bash" && !block.input?.run_in_background && repliesByCommand(block.input?.command, { messageId: turn.target.messageId, conversationId: turn.awakening?.meta?.conversation_id })) {
+            // The mail that the turn answers, or whose reply its notice asks for.
+            const about = turn.target ? { messageId: turn.target.messageId, conversationId: turn.awakening?.meta?.conversation_id } : turn.about;
+            if (about && block.name === "Bash" && !block.input?.run_in_background && repliesByCommand(block.input?.command, about)) {
               turn.replyCalls.add(block.id);
               if (turn.owed && !turn.byCommand) owe(turn, { replied: "maybe" });
             }
@@ -1562,6 +1590,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // during that turn leaves it for the next start. ----
     const writeWhole = (file, data) => { writeFileSync(`${file}.tmp`, data, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
     const drop = (...files) => { for (const file of files) if (file) try { rmSync(file, { force: true }); } catch (error) { say(`${file} could not be removed: ${oneLine(error.message)}`); } };
+    /** The conversation of the turn's mail, "" when it has none, or not one of the service's. */
+    const conversationId = (turn) => { const id = turn.awakening?.meta?.conversation_id ?? ""; return UUID.test(id) ? id : ""; };
+    /** The turn that tells Claude of a record: `record` is its file, and the rest is cutNotice's or
+     *  unsentNotice's. Its text reaches nobody. */
+    const noticeOf = ({ record, ...cut }) => {
+      const whole = cut.why === "unsent" && cut.file;
+      return { label: whole ? `the reply to ${cut.mail} was not sent: Claude is told; its text reaches nobody` : `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`,
+        target: null, read: null, cut: record, about: { messageId: cut.mail, conversationId: cut.conversation }, input: whole ? unsentNotice(cut) : cutNotice(cut) };
+    };
     /** The name of the reply's file: `<mail id>.<message id>.md`, or `<mail id>.md` with no message ID. */
     const unsentName = (mail, id) => `${mail}${id ? `.${id}` : ""}.md`;
     /** Writes the turn's one record: what it says already (turn.owed), with the `changes`. `text`: the reply
@@ -1570,7 +1607,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
      *  command (cutNotice). False when it could not be written: the turn's record before stays. */
     const owe = (turn, changes) => {
       const owed = { why: "cut", text: "", id: turn.draftId, two: false, replied: "", ...turn.owed, ...changes };
-      const mail = turn.target.messageId, conversation = turn.awakening?.meta?.conversation_id ?? "";
+      const mail = turn.target.messageId;
       const name = owed.text ? unsentName(mail, owed.id) : "", before = turn.owed?.file;
       owed.file = name ? join(unsent, name) : "";
       try {
@@ -1580,7 +1617,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         }
         mkdirSync(cutTurns, { recursive: true, mode: 0o700 });
         owed.record ??= join(cutTurns, `${String(now()).padStart(16, "0")}-${mail}.json`);
-        writeWhole(owed.record, `${JSON.stringify({ mail_id: mail, conversation_id: UUID.test(conversation) ? conversation : "", message_id: owed.id, text: name, why: owed.why, ...(owed.two ? { two: true } : {}), ...(owed.replied ? { replied: owed.replied } : {}) })}\n`);
+        writeWhole(owed.record, `${JSON.stringify({ mail_id: mail, conversation_id: conversationId(turn), message_id: owed.id, text: name, why: owed.why, ...(owed.two ? { two: true } : {}), ...(owed.replied ? { replied: owed.replied } : {}) })}\n`);
         turn.owed = owed;
         if (before && before !== owed.file) drop(before);
         return true;
@@ -1637,16 +1674,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (value.text !== "" && value.text !== unsentName(value.mail_id, id)) throw new Error("its text is not a file of the bridge");
           const text = value.text ? join(unsent, value.text) : "";
           if (text && !existsSync(text)) throw new Error(`its text ${text} is gone`);
-          cut = { mail: value.mail_id, conversation, messageId: id, file: text, two: value.two === true, why: value.why, replied: value.replied === "yes" ? "yes" : value.replied ? "maybe" : "" };
+          cut = { record: file, mail: value.mail_id, conversation, messageId: id, file: text, two: value.two === true, why: value.why, replied: value.replied === "yes" ? "yes" : value.replied ? "maybe" : "" };
         } catch (error) {
           say(`the cut turn ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
           continue;
         }
         // The mail itself is given again (took): it needs no notice.
         if (held.get(`mail:${cut.mail}`)?.unread) { drop(file); continue; }
-        const whole = cut.why === "unsent" && cut.file;
-        say(whole ? `the reply to ${cut.mail} was not sent before the last stop: Claude is told` : `the turn on the mail ${cut.mail} was cut at the last stop: Claude is told`);
-        enqueue({ label: whole ? `the reply to ${cut.mail} was not sent: Claude is told; its text reaches nobody` : `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`, target: null, read: null, cut: file, input: whole ? unsentNotice(cut) : cutNotice(cut) });
+        say(cut.why === "unsent" && cut.file ? `the reply to ${cut.mail} was not sent before the last stop: Claude is told` : `the turn on the mail ${cut.mail} was cut at the last stop: Claude is told`);
+enqueue(noticeOf(cut));
       }
     };
 

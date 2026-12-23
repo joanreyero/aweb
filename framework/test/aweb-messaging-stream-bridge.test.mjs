@@ -346,7 +346,7 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // a message that it reads again (the stand-in's again.json). `killWhen`: the bridge runs as a
 // program of its own, and is killed (SIGKILL) as soon as the home and the stand-ins' records say so
 // (`{ dir, home }`), as a machine that ends or the kernel's OOM killer does.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -376,7 +376,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   else {
     const signals = new EventEmitter();
     const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-    status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
+    status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, askRetryMs, workingEveryMs, clientTimeoutMs });
     if (stop) clearTimeout(stop);
   }
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -2001,7 +2001,6 @@ test("the extra turn never loses the held reply: `[no reply]` and nothing send i
     "a remark": [[text(0, remark)], `${short}\n\n${remark}`],
     "a shorter answer": [[text(0, words(404))], `${short}\n\n${words(404)}`],
     "cut short too": [[...summary(0, 405), ...command(1, "toolu_b"), START, text(0, words(80))], `${short}\n\n${words(80)}`],
-    "an error after a text": [[text(0, WHOLE), { fails: true }], `${short}\n\n${WHOLE}`],
     "as long as the summary": [[text(0, words(405))], words(405)],
   };
   await Promise.all(Object.entries(second).map(async ([name, [steps, sent]]) => {
@@ -2058,21 +2057,66 @@ test("a turn that lost a text and wrote none for the reader is asked too, and `[
   nothingKept(whole); nothingKept(none);
 });
 
-test("a turn that lost a text and wrote none, and an extra turn that ends in an error: what it wrote is sent, and with nothing written the record stays for the next start", async (t) => {
-  const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
-  const [wrote, nothing] = await Promise.all([[START, text(0, WHOLE), { fails: true }], [START, { fails: true }]].map((steps) => bridge(t, { awakenings: [mail(FROM_PERSON)], turns: [silent, steps] })));
-  assert.deepEqual(mailed(wrote), [`${WHOLE}\n`]);
-  assert.deepEqual(wrote.drafts.filter((d) => d.final).map((d) => d.text), [WHOLE]);
-  nothingKept(wrote);
-  assert.deepEqual(mailed(nothing), [], "no read line either: nobody read the mail to its end");
-  assert.equal(readdirSync(cutDir(nothing)).length, 1);
-  assert.match(nothing.shown, /wrote nothing and ended in an error: the next start tells Claude to answer it/);
-  const again = await bridge(t, { dir: nothing.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I answer it.")]], stopAfterMs: 3000 });
-  assert.match(again.given[1], /notice="reply_cut">\nA stop or a crash cut your turn on the mail .* before you wrote any reply: nothing was sent\./);
-  assert.deepEqual(readdirSync(cutDir(again)), []);
+// What an error ended is not the whole answer, and nobody can tell how much is missing. It went out as
+// the final reply, and the mail counted as answered.
+const ERROR_NOTICE = (file, two = false) => new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nAn error ended your turn on the mail ${MAIL} \\(conversation ${THREAD}\\) before ${file ? `your reply was whole, so it was not sent\\. The text that you wrote so far is in ${file}\\.${two ? " It holds two texts: first your short reply, and after it the whole answer" : " Read the mail again"}` : "you wrote any reply: nothing was sent\\. Read the mail again"}`);
+
+test("a turn that ends in an error does not send what it wrote so far as the reply: Claude is asked to finish it, and asked again while its turns end in an error", async (t) => {
+  const half = [START, text(0, "Half of the answer."), { fails: true }], fails = [START, { fails: true }];
+  const r = await bridge(t, { awakenings: [mail()], turns: [half, fails, [START, text(0, "I finish it.")], []], askRetryMs: [50, 50], stopAfterMs: 2500 });
+  assert.deepEqual(mailed(r), [], "half an answer is no reply");
+  const id = r.drafts[0].message_id, file = join(unsentDir(r), `${MAIL}.${id}.md`);
+  assert.deepEqual(r.drafts.map((d) => [d.kind, d.text, d.final]), [["text", "Half of the answer.", false], ["text", "", true]], "the drafts end, and the last one is not half an answer");
+  assert.equal(readFileSync(file, "utf8"), "Half of the answer.\n");
+  assert.equal(r.given.length, 3, r.shown);
+  assert.match(r.given[1], ERROR_NOTICE(file));
+  assert.ok(r.given[1].includes(`mail reply ${MAIL} --body-file ${file} --message-id ${id}`), r.given[1]);
+  assert.equal(r.given[2], r.given[1], "the first notice's turn ended in an error, so it is given again");
+  assert.deepEqual(records(r), [], "Claude was asked: the next start asks nothing");
 });
 
-test("no extra turn: a `[no reply]`, a whole answer after the lost text, a reply by command, an error, real reasoning, a turn on no mail, and the thinking summaries that the bridge asked for", async (t) => {
+test("a turn that ended in an error is told at the next start when no notice of it ended well before; and one that wrote nothing is told too", async (t) => {
+  await Promise.all([["Half of the answer.", [text(0, "Half of the answer.")]], ["", []]].map(async ([so, steps]) => {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON)], turns: [[START, ...steps, { fails: true }], []], stopAfterMs: 1500 });
+    assert.equal(r.given.length, 1, "the first try comes after 5 s");
+    assert.deepEqual(mailed(r), [], "no reply, and no read line: nobody read the mail to its end");
+    const [{ message_id: id, ...record }] = records(r), file = join(unsentDir(r), `${MAIL}.${id}.md`);
+    assert.deepEqual(record, { mail_id: MAIL, conversation_id: THREAD, text: so && `${MAIL}.${id}.md`, why: "error" });
+    const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+    assert.match(again.given[1], ERROR_NOTICE(so && file));
+    assert.deepEqual(records(again), []);
+  }));
+});
+
+test("the agent that sent the reply by command is not asked again: not when that turn ended in an error, and not when the notice's turn did", async (t) => {
+  const reply = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  const [own, notice] = await Promise.all([
+    bridge(t, { awakenings: [mail()], turns: [[START, ...reply, START, text(0, "Now the rest"), { fails: true }], [START, text(0, "Fine.")], []], askRetryMs: [50], stopAfterMs: 2000 }),
+    bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, ...reply, { fails: true }], []], askRetryMs: [50], stopAfterMs: 2000 }),
+  ]);
+  assert.deepEqual(mailed(own), []);
+  assert.equal(own.given.length, 2, own.shown);
+  assert.match(own.given[1], new RegExp(`\\nAn error ended your turn on the mail ${MAIL} \\(conversation ${THREAD}\\) after you sent a reply to it by command, so it needs no second reply\\. The text that you wrote in that turn is in `));
+  assert.equal(notice.given.length, 2, `the reply went in the notice's turn: ${notice.shown}`);
+  assert.deepEqual(records(notice), []);
+});
+
+test("an extra turn on a held reply that ends in an error after a text: neither goes as the reply, both are kept, the held one first, and Claude is asked", async (t) => {
+  const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START], short = words(47, "short ");
+  const cases = { held: [FABLE_CASE, [text(0, WHOLE)], `${short}\n\n${WHOLE}`], "nothing held": [silent, [text(0, WHOLE)], WHOLE], "nothing at all": [silent, [], ""] };
+  await Promise.all(Object.entries(cases).map(async ([name, [first, steps, kept]]) => {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON)], turns: [first, [START, ...steps, { fails: true }], [START, text(0, "I make one answer.")], []], askRetryMs: [50], stopAfterMs: 2500 });
+    assert.deepEqual(mailed(r), [], name);
+    assert.deepEqual(r.drafts.filter((d) => d.final).map((d) => d.text), r.drafts.length ? [""] : [], name);
+    assert.equal(r.given.length, 3, `${name}: ${r.shown}`);
+    const file = kept && join(unsentDir(r), `${MAIL}.${r.drafts[0].message_id}.md`);
+    if (kept) assert.equal(readFileSync(file, "utf8"), `${kept}\n`, name);
+    assert.match(r.given[2], ERROR_NOTICE(file, name === "held"), name);
+    assert.deepEqual(records(r), [], name);
+  }));
+});
+
+test("no extra turn: a `[no reply]`, a whole answer after the lost text, a reply by command, real reasoning, a turn on no mail, and the thinking summaries that the bridge asked for", async (t) => {
   const lost = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
   const byCommand = [START, ...summary(0, 405), ...command(1, "toolu_a", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } }), START, text(0, "Sent.")];
   const reasoning = [START, opens(0), NUMBER(0, words(405)), closes(0), ...command(1, "toolu_a"), START, text(0, "Four.")];
@@ -2080,7 +2124,6 @@ test("no extra turn: a `[no reply]`, a whole answer after the lost text, a reply
     [{ turns: [[...lost, text(0, "[no reply]")]] }, []],
     [{ turns: [[...lost, text(0, WHOLE)]] }, [`${WHOLE}\n`]],
     [{ turns: [byCommand] }, ["Sent.\n"]],
-    [{ turns: [[...lost, text(0, "Four."), { fails: true }]] }, ["Four.\n"]],
     [{ turns: [reasoning] }, ["Four.\n"]],
     [{ turns: [FABLE_CASE], env: { AWEB_STREAM_MODEL_THINKING: "on" } }, [`${words(47, "short ")}\n`]],
     [{ turns: [FABLE_CASE], awakenings: [{ kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: MAIL, session_id: "s-1" } }] }, []],
@@ -2092,6 +2135,11 @@ test("no extra turn: a `[no reply]`, a whole answer after the lost text, a reply
     assert.deepEqual(mailed(r), sent, `case ${i}`);
     nothingKept(r);
   }));
+  // An error: no extra turn on a short reply; what it wrote is kept, and asked for later (above).
+  const failed = await bridge(t, { awakenings: [mail()], turns: [[...lost, text(0, "Four."), { fails: true }]] });
+  assert.equal(failed.given.length, 1, failed.shown);
+  assert.deepEqual(mailed(failed), []);
+  assert.equal(records(failed)[0].why, "error");
 });
 
 test("the extra turn comes before every mail that waits, also the person's, and the thread's gate runs one time, after the reply", async (t) => {

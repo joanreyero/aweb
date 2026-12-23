@@ -754,8 +754,10 @@ Its limits:
   message ID. A turn cut before any text gets the same notice with no file:
   it says that nothing was sent, and the agent answers the mail. A seat that
   cannot choose a message ID is told to send it without one. The record goes
-  when the notice's own turn has its result: a stop during that turn, or a
-  result in an error, leaves it, and the next start gives the notice again.
+  when the notice's own turn has its result, or when the agent sent the reply
+  by command in it. A stop during that turn, or a result in an error, leaves
+  it, and the next start gives the notice again. After an error the bridge
+  also gives it again while it runs (the next point).
   Sent again under the same message ID, a reply is never sent twice.
 
   When the agent sent the reply by command in that turn (what counts as one is
@@ -767,6 +769,16 @@ Its limits:
 
   A turn whose text so far is `[no reply]` keeps nothing. A record that names
   a file other than its own is named on the terminal and left in place.
+- **A turn that ends in an error sends no reply.** Claude's service can be
+  down, or a limit used up. What the turn wrote is then not the whole answer,
+  and nobody can tell how much is missing. So it is not sent. The drafts end
+  with no text, and the text so far is kept as that of a cut turn, also in an
+  extra turn on a held reply, with the held reply first. The agent gets the
+  `reply_cut` notice while the bridge runs, also when the turn wrote nothing:
+  after 5 s, and when the notice's own turn ends in an error too, again after
+  15 s, 1 min, 5 min, and then every 15 min. Until then the mail has no
+  answer. The next start gives the notice too. `[no reply]` stays no reply,
+  and a held reply to which the extra turn added nothing goes as it is.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7
@@ -827,7 +839,8 @@ The bridge cannot get the text back, so it does three things:
    ID:
    - **The whole answer,** in place of the held reply: a text that is at least
      as long as the summary, is not cut short again, and whose turn ended with
-     no error.
+     no error. After an error nothing is sent: both texts are kept, and the
+     agent is asked to make one answer of them (below).
    - **The held reply as it is,** when the agent writes `[no reply]` (alone, or
      as the first or last line of a remark), or nothing.
    - **Both, the held reply first,** for every other text. A shorter text can
@@ -850,7 +863,7 @@ The bridge cannot get the text back, so it does three things:
      extra turn, the held reply is sent too.
    - A turn that lost a text and wrote none for the reader gets it too. There
      `[no reply]` sends nothing, and when the extra turn writes nothing and
-     ends in an error, the next start tells the agent to answer the mail.
+     ends in an error, the agent is told to answer the mail (below).
    - While a reply is held, it is also in the home as the reply of a turn that
      a stop cut (`.aweb-stream/unsent/`, `.aweb-stream/cut/`, below). So a
      stop or a crash in the extra turn loses nothing: the held reply stays in

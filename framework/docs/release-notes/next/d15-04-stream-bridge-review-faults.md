@@ -38,3 +38,9 @@
   the reply again, under another message ID: the reader got two. Now the notice
   says that the mail has its reply. When the command was cut or failed, the
   agent is told to look first whether the reply arrived.
+- **The stream bridge does not send half an answer.** When Claude's service
+  failed in the middle of a turn, what the turn wrote so far went out as the
+  final reply, and a turn that wrote nothing left the mail with no answer and
+  told nobody. Now the text is kept in `.aweb-stream/unsent/`, and the bridge
+  asks the agent to finish the reply and send it: after 5 s, and again, at
+  most every 15 min, while Claude's turns end in an error.
