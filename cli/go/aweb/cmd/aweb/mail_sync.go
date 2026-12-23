@@ -227,6 +227,8 @@ type syncOp struct {
 // are the service's words for it, empty when they are not known.
 type syncArrival struct {
 	messageID, conversationID, createdAt string
+	// tried is how many retries read it (retryHeld).
+	tried int
 }
 
 // syncReader is what the process reads mail with: the person's mail client,
@@ -315,8 +317,6 @@ type mailSync struct {
 	// standing is the member standing source of the last client that open
 	// made: its verified statement starts the next client's source.
 	standing *teamStandingSource
-}
-
 	// membership is the person's membership that the process started with:
 	// every act is of this one (sameMembership). otherPerson is the refusal of
 	// an act that is not, which ends the process.
@@ -336,6 +336,8 @@ func membershipOf(m messaging) syncMembership {
 		team: m.Service.Team, base: m.Service.Base, registry: m.Service.Registry,
 		identityRegistry: m.Service.IdentityRegistry, certificateID: m.standing.signed.Certificate.CertificateID,
 	}
+}
+
 // syncTitle is a thread's title as the client checked it: the subject of its
 // first mail, firstMessageID, when the client verified that mail (verified);
 // else the thread has no title, and its first mail is not read again for it.
@@ -357,9 +359,9 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	if person == nil {
 		return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
 	}
+	retainSelection(person)
 	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	retainSelection(person)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -380,8 +382,6 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive, localDrafts)
 }
 
-func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepalive, localDrafts bool) error {
-	m, err := s.open(ctx)
 // retainSelection keeps the machine's selected person in p, when that is who p
 // names: every act of the process opens this custody, and is refused when
 // another is selected (openPersonCustody). Of a p that is not selected, run
@@ -393,6 +393,8 @@ func retainSelection(p *personSelection) {
 	}
 }
 
+func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepalive, localDrafts bool) error {
+	m, err := s.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -536,12 +538,12 @@ func retainSelection(p *personSelection) {
 			return s.failed()
 		case err := <-streamEnded:
 			// Nil when the process that started this one has ended.
-			if failed := s.failed(); failed != nil {
-				return failed
 			if isOtherPerson(err) {
 				s.readError(err)
 				s.endForOtherPerson(err)
 			}
+			if failed := s.failed(); failed != nil {
+				return failed
 			}
 			return err
 		case arrival := <-s.arrived:
@@ -582,15 +584,15 @@ func nextHeldWait(wait time.Duration, progress bool) time.Duration {
 // and the membership that the process started with. The caller closes it.
 func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	m, err := personMessaging(ctx, s.person, s.team, s.operation)
-	if err != nil {
-		return messaging{}, err
 	if err == nil {
 		if err = s.sameMembership(m); err != nil {
 			m.Close()
 		}
 	}
-	}
+	if err != nil {
 		s.endForOtherPerson(err)
+		return messaging{}, err
+	}
 	// A selected custody shows no signature; the process says nothing of its
 	// own on stderr for each act.
 	m.person.told = true
@@ -608,8 +610,6 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	return m, nil
 }
 
-func (s *mailSync) shareConnections(c *awid.Client) {
-	c.SetHTTPClient(s.api)
 // sameMembership refuses a client of another membership than the one that the
 // process started with: what the program holds is of that one, so a read from
 // another service would mix two mailboxes, and a send would go to the other.
@@ -653,6 +653,8 @@ func isOtherPerson(err error) bool {
 		errors.As(err, &ended) && ended.code == otherPersonCode
 }
 
+func (s *mailSync) shareConnections(c *awid.Client) {
+	c.SetHTTPClient(s.api)
 	c.SetSSEClient(s.sse)
 }
 
@@ -678,11 +680,11 @@ func (s *mailSync) failed() error {
 	if s.outErr != nil {
 		return s.outErr
 	}
-	return s.lines.failed()
-}
 	if s.otherPerson != nil {
 		return s.otherPerson
 	}
+	return s.lines.failed()
+}
 
 // readError prints the error line of a read that failed. A read that the end
 // of the process cut is no failure.
@@ -1305,9 +1307,12 @@ func (s *mailSync) holding() bool {
 	return len(s.held) > 0
 }
 
-// retryHeld reads again the oldest held mails, at most mailSyncHeldBatch, and
-// prints the line of each whose evidence it reads now (printMail). A mail
-// that the service no longer gives is held no more, with a word on stderr.
+// retryHeld reads held mails again, at most mailSyncHeldBatch, and prints the
+// line of each whose evidence it reads now (printMail): first the ones that
+// the fewest retries read, and of these the oldest. A read that fails ends the
+// retry, because the service may not answer at all; the next one starts with
+// the others, so no mail that keeps failing, or waiting, keeps them back. A
+// mail that the service no longer gives is held no more, with a word on stderr.
 // progress says whether a mail left the held ones. When one did, and a
 // catch-up has run, it prints a synced line whose cursor has moved.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
@@ -1318,6 +1323,9 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 	}
 	s.mu.Unlock()
 	slices.SortFunc(batch, func(a, b syncArrival) int {
+		if a.tried != b.tried {
+			return a.tried - b.tried
+		}
 		if c := syncTime(a.createdAt).Compare(syncTime(b.createdAt)); c != 0 {
 			return c
 		}
@@ -1327,6 +1335,10 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 		batch = batch[:mailSyncHeldBatch]
 	}
 	for _, held := range batch {
+		if !s.triesHeld(held.messageID) {
+			// Another act printed it meanwhile.
+			continue
+		}
 		err = s.printMail(ctx, r, held)
 		if errors.Is(err, errSyncMailGone) {
 			s.mu.Lock()
@@ -1346,6 +1358,19 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 		return progress, s.failed()
 	}
 	return progress, err
+}
+
+// triesHeld counts one more read of a held mail, and is false for one that is
+// held no more.
+func (s *mailSync) triesHeld(messageID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, still := s.held[messageID]
+	if still {
+		held.tried++
+		s.held[messageID] = held
+	}
+	return still
 }
 
 func (s *mailSync) isHeld(messageID string) bool {
@@ -1583,6 +1608,8 @@ func syncErrorReason(err error) string {
 	switch {
 	case errors.Is(err, errSyncEncrypted):
 		return encryptedNeedsKeyCode
+	case isOtherPerson(err):
+		return otherPersonCode
 	}
 	return ""
 }
@@ -1608,8 +1635,6 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 	if addressErr == nil && !addressed {
 		addressErr = c.AddressMailConversation(ctx, req)
 	}
-	case isOtherPerson(err):
-		return otherPersonCode
 	if err := <-read; err != nil {
 		return err
 	}
