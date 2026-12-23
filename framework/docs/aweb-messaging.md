@@ -756,9 +756,17 @@ Its limits:
   cannot choose a message ID is told to send it without one. The record goes
   when the notice's own turn has its result: a stop during that turn, or a
   result in an error, leaves it, and the next start gives the notice again.
-  Sent again under the same message ID, a reply is never sent twice. A turn
-  whose text so far is `[no reply]` keeps nothing. A record that names a
-  file other than its own is named on the terminal and left in place.
+  Sent again under the same message ID, a reply is never sent twice.
+
+  When the agent sent the reply by command in that turn (what counts as one is
+  in [A text before a tool call](#a-text-before-a-tool-call)), the notice asks
+  for no second reply: it says that the mail has one, names the text that was
+  not sent, and lets the agent go on with work that was not finished. When such
+  a command ran and the stop cut it, or it failed, the agent is told to look
+  first whether that reply arrived.
+
+  A turn whose text so far is `[no reply]` keeps nothing. A record that names
+  a file other than its own is named on the terminal and left in place.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7
@@ -848,8 +856,8 @@ The bridge cannot get the text back, so it does three things:
      stop or a crash in the extra turn loses nothing: the held reply stays in
      the file, what the extra turn wrote so far goes after it, and the next
      start tells the agent to make one answer of them and send it.
-     After a reply by command in the extra turn, a stop keeps nothing, and the
-     next start asks nothing; a crash still leaves the held reply there.
+     After a reply by command in the extra turn, a stop or a kill leaves
+     nothing, and the next start asks nothing.
      A bridge that is told to stop holds nothing: it sends the reply.
    - The gate of the thread runs one time, after the reply.
 

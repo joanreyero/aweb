@@ -2129,10 +2129,43 @@ test("a stop in the extra turn keeps the held text always, and what the extra tu
 test("a stop in the extra turn after the agent sent the reply by command, or said that nothing is owed, keeps nothing", async (t) => {
   const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
   const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  // A kill then leaves nothing too: the held reply's record went when the command had its result.
+  const killed = await bridge(t, { awakenings: [mail()], turns: [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { wait: 20_000 }]], killWhen: ({ dir, home }) => has(dir, "claude-turns.jsonl", "reply_short") && existsSync(cutDir({ home })) && !readdirSync(cutDir({ home })).length });
+  nothingKept(killed);
   await Promise.all([[FABLE_CASE, [START, ...sent, START, { wait: 5000 }]], [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { wait: 5000 }]], [silent, [START, text(0, "[no reply]"), closes(0), { wait: 5000 }]]].map(async (turns, i) => {
     const r = await bridge(t, { awakenings: [mail()], turns, stopAfterMs: 1500 });
     assert.deepEqual(mailed(r), [], `case ${i}`);
     assert.deepEqual(readdirSync(cutDir(r)), [], `case ${i}: ${r.shown}`);
+  }));
+});
+
+// The same in the mail's own turn: the bridge asked for a second reply to a mail that has one.
+test("a turn that was cut or killed after the agent sent the reply by command asks for no second reply; one whose command was cut or failed asks to look first", async (t) => {
+  const reply = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
+  const running = reply.slice(0, -1);
+  const failed = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a && aweb mail resolve ${THREAD}`, description: "Send the answer" } });
+  failed.at(-1).line.message.content[0].is_error = true;
+  const waits = { wait: 20_000 }, killWhen = ({ home }) => records({ home })[0]?.replied === "yes";
+  const cases = {
+    "a stop after it": [{ turns: [[START, ...reply, waits]], stopAfterMs: 1200 }, "yes", "cut", ""],
+    "a stop after it and a text": [{ turns: [[START, ...reply, START, text(0, "Now I look at the rest."), waits]], stopAfterMs: 1200 }, "yes", "cut", "Now I look at the rest."],
+    "a kill after it": [{ turns: [[START, ...reply, waits]], killWhen }, "yes", "killed", ""],
+    "a stop in the command": [{ turns: [[START, ...running, waits]], stopAfterMs: 1200 }, "maybe", "cut", ""],
+    "a stop after a command that failed": [{ turns: [[START, ...failed, waits]], stopAfterMs: 1200 }, "maybe", "cut", ""],
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, [setup, replied, why, so]]) => {
+    const r = await bridge(t, { awakenings: [mail()], ...setup });
+    assert.deepEqual(mailed(r), [], name);
+    const [record] = records(r), id = record.message_id, file = join(unsentDir(r), `${MAIL}.${id}.md`);
+    assert.deepEqual(record, { mail_id: MAIL, conversation_id: THREAD, message_id: id, text: so && `${MAIL}.${id}.md`, why, replied }, name);
+    const again = await bridge(t, { dir: r.dir, ...SECOND_START });
+    assert.equal(again.given.length, 2, `${name}: ${again.shown}`);
+    const turn = `${why === "killed" ? "The bridge was killed in" : "A stop or a crash cut"} your turn on the mail ${MAIL} (conversation ${THREAD})`;
+    const send = `${CLIENT_CMD} mail reply ${MAIL} --body-file <a new file> --message-id ${id}${UNCHOSEN}`;
+    assert.equal(again.given[1], `<channel source="aweb" type="channel" notice="reply_cut">\n${replied === "yes"
+      ? `${turn} after you sent a reply to it by command, so it needs no second reply.${so && ` The text that you wrote in that turn is in ${file}, and was not sent.`} If your work on the mail was not finished, go on with it. Only when the reader needs something that your reply did not say, send that: ${send}`
+      : `${turn}. A command of yours that sends a reply to it ran in that turn, and the bridge did not see that it was sent. Look first whether that reply arrived (${CLIENT_CMD} mail show --conversation-id ${THREAD}): when it did, the mail needs no second one. When it did not: Read the mail again (${CLIENT_CMD} mail show --message-id ${MAIL}), and answer it yourself under this message ID: ${send}`}\n</channel>`, name);
+    assert.deepEqual(records(again), [], name);
   }));
 });
 

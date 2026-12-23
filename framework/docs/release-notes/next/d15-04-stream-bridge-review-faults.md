@@ -32,3 +32,9 @@
   it lost it too. Now the next start gives the notice, until a turn on it has
   a result that is not an error. A file that an older bridge left there has no
   record, and gives no notice.
+- **The stream bridge asks for no second reply after one by command.** An
+  agent can send its reply with the client in the middle of a turn. When a stop
+  then cut the turn, the next start said that nothing was sent and asked for
+  the reply again, under another message ID: the reader got two. Now the notice
+  says that the mail has its reply. When the command was cut or failed, the
+  agent is told to look first whether the reply arrived.
