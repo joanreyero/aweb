@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -147,7 +147,7 @@ func TestChannelStdioRequestsCarryTheirMemberStanding(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-	_, _, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	_, stderr := w.startChannel(seat, frozen, bound.asked)
 	signed, err := standinghome.LoadSignedService(resolvedHome(t, seat), channelTeam)
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +213,22 @@ func newRecordingService(t *testing.T) *recordingService {
 	return service
 }
 
+// asked is true when the service was sent each kind of request that a channel
+// makes of a service that refuses them: the presence heartbeat, the event
+// stream, and the stream again after its first wait.
+func (s *recordingService) asked() bool {
+	streams, heartbeats := 0, 0
+	for _, path := range s.seen() {
+		switch path {
+		case "/mount/v1/events/stream":
+			streams++
+		case "/mount/v1/agents/heartbeat":
+			heartbeats++
+		}
+	}
+	return streams >= 2 && heartbeats >= 1
+}
+
 func (s *recordingService) signedAs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,32 +251,54 @@ func (s *recordingService) seen() []string {
 	return append([]string(nil), s.paths...)
 }
 
+// channelLimit ends a channel in which the event that its test waits for never
+// comes. The test then says what is missing.
+const channelLimit = 2 * time.Minute
+
 // startChannel runs `aweb channel stdio` for a home, with the frozen client's
-// selectors in its environment pointing at frozen, and stops it after wait.
-func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait time.Duration) (int, string) {
+// selectors in its environment pointing at frozen, until it ends by itself or
+// seen is true, and then stops it. A test waits for the event that it is
+// about, never for a time: how long node takes to start depends on the load
+// of the machine.
+func (w *wakeWorld) startChannel(home string, frozen *recordingService, seen func() bool) (int, string) {
 	w.t.Helper()
-	return w.startChannelWithPath(home, frozen, wait, os.Getenv("PATH"))
+	return w.startChannelWithPath(home, frozen, seen, os.Getenv("PATH"))
 }
 
-func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, wait time.Duration, path string) (int, string) {
+func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, seen func() bool, path string) (int, string) {
 	w.t.Helper()
-	exit, _, stderr := w.runChannel(home, frozen, wait, path)
+	exit, _, stderr := w.runChannel(home, frozen, func(_, _ string) bool { return seen() }, path)
 	return exit, stderr
 }
 
 // runChannel is startChannelWithPath that also answers what the channel wrote
-// on stdout.
-func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.Duration, path string, env ...string) (int, string, string) {
+// on stdout, and whose seen reads what the channel wrote until now.
+func (w *wakeWorld) runChannel(home string, frozen *recordingService, seen func(stdout, stderr string) bool, path string, env ...string) (int, string, string) {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
+	ctx, stop := context.WithTimeout(context.Background(), channelLimit)
+	defer stop()
 	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
 	cmd.Dir = w.instance
 	cmd.Env = []string{"HOME=" + w.home, "PATH=" + path,
 		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
 	cmd.Env = append(cmd.Env, env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// Files, because the test reads them while the channel writes them.
+	logs := w.t.TempDir()
+	for name, stream := range map[string]*io.Writer{"stdout": &cmd.Stdout, "stderr": &cmd.Stderr} {
+		file, err := os.Create(filepath.Join(logs, name))
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		defer file.Close()
+		*stream = file
+	}
+	wrote := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(logs, name))
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return string(data)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.t.Fatal(err)
@@ -269,15 +307,28 @@ func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.
 	// The channel's node reads its input, and ends when that does.
 	cmd.Cancel = func() error { return errors.Join(cmd.Process.Signal(os.Interrupt), stdin.Close()) }
 	cmd.WaitDelay = 5 * time.Second
-	exit := 0
-	if err := cmd.Run(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exit = exitErr.ExitCode()
-		} else {
-			w.t.Fatal(err)
+	if err := cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		// Wait's error is no fault of a channel that was stopped. When node
+		// sees its input close before aweb sees the interrupt, aweb ends with
+		// 0, and Wait answers the context's error for that.
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	for {
+		select {
+		case <-ended:
+			return cmd.ProcessState.ExitCode(), wrote("stdout"), wrote("stderr")
+		case <-time.After(20 * time.Millisecond):
+			if seen(wrote("stdout"), wrote("stderr")) {
+				stop()
+				<-ended
+			}
 		}
 	}
-	return exit, stdout.String(), stderr.String()
 }
 
 // Each change of the stream's state is a typed line on stdout, beside the
@@ -288,7 +339,10 @@ func TestChannelStdioWritesTheStreamStateAsATypedLine(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-	_, stdout, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	// The state's line is written before its text on stderr.
+	_, stdout, stderr := w.runChannel(seat, frozen, func(_, stderr string) bool {
+		return strings.Contains(stderr, "aweb: event stream disconnected")
+	}, os.Getenv("PATH"))
 	var states []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		var record map[string]any
@@ -364,7 +418,9 @@ func TestChannelStdioTeachesTheBoundClientInAWithheldNotice(t *testing.T) {
 	w := newWakeWorld(t)
 	base, frozen := newMailService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", base+"/mount", base+"/mount")
-	_, stdout, stderr := w.runChannel(seat, frozen, 10*time.Second, os.Getenv("PATH"))
+	_, stdout, stderr := w.runChannel(seat, frozen, func(stdout, _ string) bool {
+		return strings.Contains(stdout, `"content_withheld":"true"`)
+	}, os.Getenv("PATH"))
 	var notice string
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		var record struct {
@@ -386,8 +442,8 @@ func TestChannelStdioTeachesTheBoundClientInAWithheldNotice(t *testing.T) {
 	}
 }
 
-// newChatService serves one unread chat message to a standing seat, and records
-// the requests that mark it read.
+// newChatService serves two unread messages of one chat to a standing seat, and
+// records the requests that mark the chat read.
 func newChatService(t *testing.T) (string, func() []string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -402,13 +458,14 @@ func newChatService(t *testing.T) (string, func() []string) {
 			rw.Header().Set("Content-Type", "text/event-stream")
 			rw.WriteHeader(http.StatusOK)
 			_, _ = rw.Write([]byte("event: connected\ndata: {\"agent_id\":\"a-1\",\"team_id\":\"" + channelTeam + "\"}\n\n" +
-				"event: actionable_chat\ndata: {\"message_id\":\"chat-1\",\"session_id\":\"sess-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n"))
+				"event: actionable_chat\ndata: {\"message_id\":\"chat-1\",\"session_id\":\"sess-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n" +
+				"event: actionable_chat\ndata: {\"message_id\":\"chat-2\",\"session_id\":\"sess-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n"))
 			rw.(http.Flusher).Flush()
 			<-r.Context().Done()
 		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/agents":
 			_ = json.NewEncoder(rw).Encode(map[string]any{"team_id": channelTeam, "agents": []map[string]any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/chat/sessions/sess-1/messages":
-			_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{{"message_id": "chat-1", "conversation_id": "sess-1",
+			_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{{"message_id": r.URL.Query().Get("message_id"), "conversation_id": "sess-1",
 				"from_agent": "bob", "body": "hello", "timestamp": "2026-01-01T00:00:00Z", "sender_leaving": false}}})
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/mount/v1/chat/"):
 			mu.Lock()
@@ -429,20 +486,23 @@ func newChatService(t *testing.T) (string, func() []string) {
 }
 
 // The channel marks a chat read when it writes it out, unless its reader says
-// it marks chat read itself.
+// it marks chat read itself. It takes the messages of one chat one after the
+// other: when the second is written out, the first is marked, or never will be.
 func TestChannelStdioLeavesChatUnreadForAReaderThatMarksIt(t *testing.T) {
 	for _, c := range []struct {
 		env  []string
 		want []string
 	}{
-		{nil, []string{"/mount/v1/chat/sessions/sess-1/read"}},
+		{nil, []string{"/mount/v1/chat/sessions/sess-1/read", "/mount/v1/chat/sessions/sess-1/read"}},
 		{[]string{"AWEB_CHANNEL_CHAT_READ=manual"}, nil},
 	} {
 		w := newWakeWorld(t)
 		base, read := newChatService(t)
 		seat := w.boundSeat("seat", base+"/mount", base+"/mount")
-		_, stdout, stderr := w.runChannel(seat, newRecordingService(t), 8*time.Second, os.Getenv("PATH"), c.env...)
-		if !strings.Contains(stdout, `"kind":"chat"`) {
+		_, stdout, stderr := w.runChannel(seat, newRecordingService(t), func(stdout, _ string) bool {
+			return strings.Contains(stdout, `"message_id":"chat-2"`) && len(read()) >= len(c.want)
+		}, os.Getenv("PATH"), c.env...)
+		if !strings.Contains(stdout, `"kind":"chat"`) || !strings.Contains(stdout, `"message_id":"chat-2"`) {
 			t.Fatalf("env %v: no chat awakening on stdout: %q (stderr %q)", c.env, stdout, stderr)
 		}
 		if got := read(); !slices.Equal(got, c.want) {
@@ -457,7 +517,7 @@ func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, other, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", other.URL+"/mount")
-	exit, stderr := w.startChannel(seat, frozen, 10*time.Second)
+	exit, stderr := w.startChannel(seat, frozen, func() bool { return len(bound.seen())+len(other.seen())+len(frozen.seen()) > 0 })
 	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "service binding") {
 		t.Fatalf("a crossed binding was not refused before node: exit %d stderr %q", exit, stderr)
 	}
@@ -474,7 +534,7 @@ func TestChannelStdioSendsOnlyToTheVerifiedMount(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-	_, stderr := w.startChannel(seat, frozen, 8*time.Second)
+	_, stderr := w.startChannel(seat, frozen, bound.asked)
 	paths := bound.seen()
 	if len(paths) == 0 {
 		t.Fatalf("the verified service was sent nothing; stderr %q", stderr)
@@ -537,7 +597,7 @@ func TestChannelStdioSignsOnlyAsTheVerifiedTeam(t *testing.T) {
 	const teamB = "other:awebai.org"
 	w.addTeam(seat, teamB, serviceB.URL+"/mount")
 	path := nodeShim(t, filepath.Join(seat, "teams.yaml"), "s/^active_team: .*/active_team: "+teamB+"/")
-	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, path)
+	_, stderr := w.startChannelWithPath(seat, frozen, serviceA.asked, path)
 	state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
 	if err != nil || state.ActiveTeam != teamB {
 		t.Fatalf("fixture: the shim did not switch the active team (%v): %+v", err, state)
@@ -589,7 +649,7 @@ func TestChannelStdioRefusesAMembershipChangedAfterTheCheck(t *testing.T) {
 			w := newWakeWorld(t)
 			bound, frozen := newRecordingService(t), newRecordingService(t)
 			seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-			_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, nodeShim(t, filepath.Join(seat, "teams.yaml"), expression))
+			_, stderr := w.startChannelWithPath(seat, frozen, func() bool { return len(bound.seen())+len(frozen.seen()) > 0 }, nodeShim(t, filepath.Join(seat, "teams.yaml"), expression))
 			for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
 				if paths := service.seen(); len(paths) != 0 {
 					t.Fatalf("the %s service was sent %v after the %s changed; stderr %q", label, paths, name, stderr)
@@ -610,7 +670,7 @@ func TestChannelStdioRefusesAPaddedWorkspaceBaseAfterTheCheck(t *testing.T) {
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	base := bound.URL + "/mount"
 	seat := w.boundSeat("seat", base, base)
-	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, nodeShim(t, filepath.Join(seat, "workspace.yaml"), `s|^aweb_url: .*|aweb_url: "  `+base+`  "|`))
+	_, stderr := w.startChannelWithPath(seat, frozen, func() bool { return len(bound.seen())+len(frozen.seen()) > 0 }, nodeShim(t, filepath.Join(seat, "workspace.yaml"), `s|^aweb_url: .*|aweb_url: "  `+base+`  "|`))
 	for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
 		if paths := service.seen(); len(paths) != 0 {
 			t.Fatalf("the %s service was sent %v after aweb_url was padded; stderr %q", label, paths, stderr)
@@ -635,7 +695,7 @@ func TestChannelStdioKeepsAnEquivalentRegistrySpelling(t *testing.T) {
 	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(seat, "identity.yaml"), identity); err != nil {
 		t.Fatal(err)
 	}
-	_, stderr := w.startChannel(seat, frozen, 8*time.Second)
+	_, stderr := w.startChannel(seat, frozen, bound.asked)
 	if paths := bound.seen(); len(paths) == 0 {
 		t.Fatalf("an equivalent registry spelling was refused; stderr %q", stderr)
 	}
