@@ -681,7 +681,8 @@ may be sent: the next catch-up shows whether it is there.
    without what nobody checked (below), and then
    `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
    the row of `aweb mail show --json` without `signed_payload`, `signature`
-   and `encrypted_envelope`. `conversation_id` is always set; a mail of before
+   and `encrypted_envelope`, and `thread_line` beside it for a mail that signed
+   one (below). `conversation_id` is always set; a mail of before
    conversations is not printed. Without `--since` it reads every thread
    whole. With `--since` it prints a thread line for each row of the list
    that it reads, and the mail lines only of what is newer. The list has the
@@ -748,14 +749,29 @@ may be sent: the next catch-up shows whether it is there.
    no event says on a service that has these lines. Its `mail` line is printed
    as after an event: a `withheld` line in its place when it cannot be
    verified, and the `thread` line first only when the thread was not printed
-   yet. The field itself is not in the `mail` line: the program reads the line
-   in the body, as before. The service goes by the field alone, so a mail
+   yet. The service goes by the field alone, so a mail
    whose body says something else than its field comes here too. On an older
    service the event stream brings the same mail, and the hint is dropped.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
 thread because a catch-up did not print it.
+
+**A mail that signed a thread line** ([Thread lines](#thread-lines)) has it
+beside `mail`, with the keys and the values that its sender signed:
+
+```json
+{"type":"mail","mail":{…},"thread_line":{"key":"state","value":"working"}}
+```
+
+It is there on each `mail` line, of a catch-up and live, when the signed field
+is a line that this client knows and the body says the same. A program that
+finds it reads the fact there and does not split the body. It says what the
+sender signed, and not that the line counts: the program checks the mail's
+sender first, as for a line that only the body says. A mail with no
+`thread_line` has no such field (an older client sent it, or it is
+end-to-end encrypted), or its field and its body disagree: the program reads
+its body, as before. A `withheld` line never has it.
 
 **A mail that cannot be verified or read** has, in the place of its `mail`
 line:

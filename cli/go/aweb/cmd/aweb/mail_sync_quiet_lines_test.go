@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -143,8 +145,8 @@ func TestMailSyncCatchUpFindsQuietLinesOnBothServices(t *testing.T) {
 			t.Fatalf("thread lines %v: the catch-up printed the mails %v; want %v\n%s", threadLines, printed, want, out)
 		}
 		for id, text := range texts {
-			if strings.Contains(text, `"thread_line"`) {
-				t.Errorf("thread lines %v: the mail line of %s says the field: %s", threadLines, id, text)
+			if signed := id != "recent-1"; strings.Contains(text, `},"thread_line":{"key":`) != signed {
+				t.Errorf("thread lines %v: the mail line of %s has the signed field %v: %s", threadLines, id, !signed, text)
 			}
 		}
 		if before != nil && !reflect.DeepEqual(texts, before) {
@@ -270,6 +272,63 @@ func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 	mail := mailOf(t, lines, noticeResolve)
 	if mail["body"] != "state: working" || mail["thread_line"] != nil || mail["signed_payload"] != nil {
 		t.Fatalf("the mail line of a quiet line: %v", mail)
+	}
+	// Beside the mail, the line that it signed.
+	if want := map[string]any{"key": "state", "value": "working"}; !reflect.DeepEqual(lines[0]["thread_line"], want) {
+		t.Fatalf("the mail line has the thread_line %v; want %v", lines[0]["thread_line"], want)
+	}
+}
+
+// A mail line has the signed field thread_line beside its mail, as the sender
+// signed it, and only when it is a line and the body says the same. Without
+// it, a line that only the body says is the program's to read, and so is a
+// mail whose field and body disagree, which is ordinary mail.
+func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
+	waits := quietMailAt("m-waits", quietWaits, "state: waiting for the review\non: task:fix-the-count", 1)
+	parent := quietMailAt("m-parent", quietWaits, "parent: none", 2)
+	points := quietMailAt("m-points", quietWaits, "points: update\n\n- [x] The tests", 3)
+	disagrees := quietMailAt("m-disagrees", quietWaits, "title: One", 4)
+	disagrees.SignedPayload = strings.Replace(disagrees.SignedPayload, `"thread_line":{"key":"title","value":"One"}`, `"thread_line":{"key":"title","value":"Two"}`, 1)
+	if line := disagrees.ThreadLine(); line == nil || *line.Value != "Two" {
+		t.Fatalf("the mail that disagrees signed %+v", line)
+	}
+	old := noticeMailOf("m-old", quietWaits, "state: idle", "", awid.Verified)
+	old.CreatedAt = syncTestTime(5)
+	plain := syncMailAt("m-plain", quietWaits, 6, awid.Verified)
+	withheld := quietMailAt("m-withheld", quietWaits, "state: idle", 7)
+	withheld.VerificationStatus = awid.Failed
+
+	s, out, _ := testSync()
+	if err := s.catchUp(t.Context(), &syncReaderFake{mails: []awid.InboxMessage{waits, parent, points, disagrees, old, plain, withheld}}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, text := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var line struct {
+			Type       string            `json:"type"`
+			Mail       awid.InboxMessage `json:"mail"`
+			MessageID  string            `json:"message_id"`
+			ThreadLine *json.RawMessage  `json:"thread_line"`
+		}
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		if line.Type != "mail" && line.Type != "withheld" {
+			continue
+		}
+		id := line.MessageID + line.Mail.MessageID
+		if got[id] = "none"; line.ThreadLine != nil {
+			got[id] = string(*line.ThreadLine)
+		}
+	}
+	want := map[string]string{
+		"m-waits":     `{"key":"state","note":"for the review","on":"task:fix-the-count","value":"waiting"}`,
+		"m-parent":    `{"key":"parent","value":null}`,
+		"m-points":    `{"key":"points"}`,
+		"m-disagrees": "none", "m-old": "none", "m-plain": "none", "m-withheld": "none",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the thread_line of each mail line:\n%v\nwant\n%v", got, want)
 	}
 }
 
