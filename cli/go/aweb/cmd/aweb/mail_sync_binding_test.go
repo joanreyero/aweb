@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,11 @@ func TestMailSyncEndsWhenItsMembershipNamesAnotherService(t *testing.T) {
 	if answer["type"] != "error" || answer["code"] != syncNotSent || answer["reason"] != "selected_person_mismatch" {
 		t.Errorf("the send was answered %v", answer)
 	}
+	if n := len(slices.DeleteFunc(lines, func(line map[string]any) bool {
+		return line["id"] != nil || line["reason"] != "selected_person_mismatch"
+	})); n != 1 {
+		t.Errorf("the sync said %d times why it ends; want 1", n)
+	}
 	select {
 	case err := <-sync.exit:
 		sync.exit <- err
@@ -95,9 +101,13 @@ func TestMailSyncEndsWhenAnotherPersonIsSelected(t *testing.T) {
 	if !isOtherPerson(err) || !ended || !isOtherPerson(s.failed()) {
 		t.Fatalf("an act with another person selected: %v, ended %v with %v", err, ended, s.failed())
 	}
-	s.readError(err)
+	// The line comes from the act itself, since not every act says its error
+	// (the notice follower), and it comes one time.
 	if lines := syncLinesOf(t, out); len(lines) != 1 || lines[0]["code"] != syncReadFailed || lines[0]["reason"] != otherPersonCode {
 		t.Fatalf("the act printed %v", lines)
+	}
+	if s.readError(err); out.buf.Len() != 0 {
+		t.Fatalf("the act's error printed %v again", syncLinesOf(t, out))
 	}
 }
 

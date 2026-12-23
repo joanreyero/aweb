@@ -548,10 +548,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			return s.failed()
 		case err := <-streamEnded:
 			// Nil when the process that started this one has ended.
-			if isOtherPerson(err) {
-				s.readError(err)
-				s.endForOtherPerson(err)
-			}
+			s.endForOtherPerson(err)
 			if failed := s.failed(); failed != nil {
 				return failed
 			}
@@ -632,17 +629,22 @@ func (s *mailSync) sameMembership(m messaging) error {
 
 // endForOtherPerson ends the process when err says that the selected person
 // or the membership is not the one of its start: no later act can be either.
+// It prints the error line that says so, one time, whichever act met it first.
 func (s *mailSync) endForOtherPerson(err error) {
 	if !isOtherPerson(err) {
 		return
 	}
 	s.mu.Lock()
-	if s.otherPerson == nil {
+	first := s.otherPerson == nil
+	if first {
 		// Not a refusal of the command, which has a line of its own on
-		// stdout: the program has read the act's error line.
+		// stdout: the program reads this error line.
 		s.otherPerson = withErrorCode(otherPersonCode, errors.New(err.Error()))
 	}
 	s.mu.Unlock()
+	if first {
+		s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: otherPersonCode, Message: syncErrorText(err)})
+	}
 	s.cancel()
 }
 
@@ -700,6 +702,10 @@ func (s *mailSync) failed() error {
 // of the process cut is no failure.
 func (s *mailSync) readError(err error) {
 	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if isOtherPerson(err) {
+		s.endForOtherPerson(err)
 		return
 	}
 	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: syncErrorReason(err), Message: syncErrorText(err)})

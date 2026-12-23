@@ -847,8 +847,10 @@ program beside the `code`:
 - `selected_person_mismatch`: another person is selected on this machine now,
   or the person's membership is not the one of the sync's start: its team, its
   service, its registries or its certificate. Each act of the sync compares
-  them. It does not go on as another person or with another service: after the
-  line it ends, with exit status 2, and the program starts a new one.
+  them. It does not go on as another person or with another service: it prints
+  one `read_failed` line with this reason and ends, with exit status 2, and the
+  program starts a new one. A send that met it has its own `not_sent` line with
+  the same reason.
 
 | `code` | Meaning |
 |---|---|
