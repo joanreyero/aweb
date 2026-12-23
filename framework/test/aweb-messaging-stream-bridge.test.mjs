@@ -939,6 +939,28 @@ test("the text of an unsent reply goes when the agent sends it by command in the
   assert.match(again.shown, new RegExp(`the reply to ${FIRST} that was not sent is older than 30 days: .*${old} is removed`));
 });
 
+test("where the home takes no file, Claude is still told of a reply that was not sent, and asked for one that an error ended", async (t) => {
+  const blocked = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "home", ".aweb-stream"), { recursive: true });
+    for (const name of ["cut", "unsent"]) writeFileSync(join(dir, "home", ".aweb-stream", name), "a file where the bridge wants a folder");
+    return dir;
+  };
+  // The stand-in copies the file that the notice names while the bridge runs: the bridge's own folder
+  // is gone after it.
+  const [unsent, error] = await Promise.all([
+    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { copies: true }, text(0, "I send it.")]], files: ["fail-reply"] }),
+    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, text(0, "I answer it.")]], askRetryMs: [50] }),
+  ]);
+  assert.match(unsent.shown, /could not be kept in the home/);
+  assert.match(unsent.given[1], /notice="reply_not_sent">/);
+  assert.equal(readFileSync(join(unsent.dir, "copied"), "utf8"), "Yes.\n", unsent.given[1]);
+  assert.equal(error.given.length, 2, error.shown);
+  assert.match(error.given[1], ERROR_NOTICE(""));
+  assert.deepEqual(mailed(error), []);
+});
+
 test("a thinking line's file goes when the line is sent", async (t) => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-tmp-")));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));

@@ -113,8 +113,9 @@ export const wrapped = (text, tags = "channel") => String(text).replace(new RegE
 /** The notice of a mail that a turn left without its reply (a record of `.aweb-stream/cut/`, owe): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file that
  *  holds the text written so far, or "" when there is none. `why`: a stop `cut` the turn, an `error`
- *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote. `two`: the file holds a
- *  short reply that was held, and after it the whole answer as far as it came (shortNotice).
+ *  ended it, or the bridge was `killed` in it, and then it could not keep what the turn wrote.
+ *  `two`: the file holds a short reply that was held, and after it the whole answer as far as it came
+ *  (shortNotice).
  *  `replied`: the agent sent a reply by command in that turn ("yes"), and then none is asked for; or such
  *  a command ran and was cut or failed ("maybe": a joined command can fail after its reply went), and the
  *  agent looks first whether it arrived. */
@@ -1224,11 +1225,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       return { none, said: none ? "" : answer };
     };
     // What the extra turn's end sends. Its text takes the held reply's place when it is the whole answer:
-    // at least as long as what is known of the lost text, and not cut short itself. A
-    // shorter text can be a remark or the answer in fewer words, and the bridge cannot tell: both go,
-    // the held one first, so that no text for the reader is dropped. When the agent sent the reply by
-    // command in the extra turn, the held one has its answer and is not sent. (A text that an error
-    // ended is not sent at all: haltedText.)
+    // at least as long as what is known of the lost text, and not cut short itself. A shorter text can
+    // be a remark or the answer in fewer words, and the bridge cannot tell: both go, the held one first,
+    // so that no text for the reader is dropped. When the agent sent the reply by command in the extra
+    // turn, the held one has its answer and is not sent. (A text that an error ended is not sent at all:
+    // haltedText.)
     const wholeReply = (turn) => {
       const { text: held, lost } = turn.short, { said } = saidInstead(turn);
       const whole = said.length >= lost && !turn.text.cutShort();
@@ -1276,10 +1277,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         // The drafts end with no text, as those of a turn with no reply: the mail comes later, under their ID.
         showDraft(turn, true, "");
         const why = stopping ? "cut" : "error", { messageId } = turn.target;
-        if (owe(turn, { why, text: halted, two: Boolean(turn.short?.text && !turn.byCommand), ...(turn.byCommand ? { replied: "yes" } : {}) })) {
-          say(halted ? `the reply to ${messageId} is not whole, and is not sent: it is kept in ${turn.owed.file}` : "the turn wrote no reply");
-          askLater(noticeOf({ record: turn.owed.record, mail: messageId, conversation: conversationId(turn), messageId: turn.owed.id, file: turn.owed.file, two: turn.owed.two, why, replied: turn.owed.replied }));
-        }
+        const owed = { text: halted, two: Boolean(turn.short?.text && !turn.byCommand), ...(turn.byCommand ? { replied: "yes" } : {}) };
+        // Where the home takes no file, Claude is asked all the same, and answers the mail anew.
+        const { record = "", file = "", two = false, replied = "" } = owe(turn, { why, ...owed }) ? turn.owed : { record: turn.owed?.record, replied: owed.replied };
+        say(file ? `the reply to ${messageId} is not whole, and is not sent: it is kept in ${file}` : halted ? `the reply to ${messageId} is not whole, and is not sent` : "the turn wrote no reply");
+        askLater(noticeOf({ record, mail: messageId, conversation: conversationId(turn), messageId: turn.draftId, file, two, why, replied }));
       } else if (turn.target) {
         const read = showDraft(turn, true, turn.short ? wholeReply(turn) : null);
         answered = Boolean(read.answer);
@@ -1317,10 +1319,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // notice's own turn has its result, so a stop before then leaves it for the next start.
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
       const kept = (diagnostic, again, taken = "") => {
-        const mail = turn.target.messageId;
-        if (!owe(turn, { why: "unsent", text: answer, id: again })) return;
-        rmSync(file, { force: true });
-        const { record, file: keep } = turn.owed;
+        // Where the home takes no file, the text stays in the bridge's own folder until the bridge ends.
+        const mail = turn.target.messageId, stays = owe(turn, { why: "unsent", text: answer, id: again });
+        const { record = "" } = turn.owed ?? {}, keep = stays ? turn.owed.file : file;
+        if (stays) rmSync(file, { force: true });
         if (ended) return say(`the reply to ${mail} is kept in ${keep}: the next start tells Claude to send it (mail reply ${mail} --body-file ${keep}${again ? ` --message-id ${again}` : ""})`);
         enqueue(noticeOf({ record, mail, conversation: conversationId(turn), messageId: again, file: keep, why: "unsent", problem: diagnostic || "the aweb client failed", taken }));
       };
