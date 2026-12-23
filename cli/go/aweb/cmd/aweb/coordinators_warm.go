@@ -84,11 +84,7 @@ func newCoordinatorsWarmCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if jsonOutput(cmd) {
-					return json.NewEncoder(cmd.OutOrStdout()).Encode(now.answer())
-				}
-				_, err = io.WriteString(cmd.OutOrStdout(), now.said("your team"))
-				return err
+				return now.write(cmd, "your team")
 			}
 			ensured, err := c.ensureWarm(cmd.Context(), false)
 			if err != nil {
@@ -102,13 +98,15 @@ func newCoordinatorsWarmCommand() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVar(&ensure, "ensure", false, "Start one when there is none and the organization's file names its soul")
-	command.Flags().StringVar(&dir, "dir", "", "Read for the --team of the organization in this directory, as no agent")
+	command.Flags().StringVar(&dir, "dir", "", "Read for the --team of the organization in this directory, which you trust, as no agent")
 	return command
 }
 
 // warmOfTeam answers `warm --dir <directory> --team <team>`: who the warm
 // coordinator of that team is, for a caller that is no agent. It reads no
-// identity, and starts and writes nothing.
+// identity, starts no agent, and writes nothing in dir. The caller trusts dir,
+// as for `aweb status`: the framework's status runs the session provider that
+// an agent's home in it records.
 func warmOfTeam(cmd *cobra.Command, dir string, ensure bool) error {
 	if ensure || cmd.Flags().Changed("identity-home") {
 		return usage("--dir reads as no agent: it goes with --team, and not with --ensure or --identity-home, which are an agent's")
@@ -138,11 +136,7 @@ func warmOfTeam(cmd *cobra.Command, dir string, ensure bool) error {
 	if err != nil {
 		return err
 	}
-	if jsonOutput(cmd) {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(now.answer())
-	}
-	_, err = io.WriteString(cmd.OutOrStdout(), now.said("team "+team))
-	return err
+	return now.write(cmd, "team "+team)
 }
 
 func newCoordinatorsTakeCommand() *cobra.Command {
@@ -238,6 +232,16 @@ func (w warmNow) said(team string) string {
 		return fmt.Sprintf("There is no warm coordinator: %s is %s.\n", w.earlier.Agent, stateWord(w.earlier.State))
 	}
 	return "There is no warm coordinator.\n"
+}
+
+// write writes the answer of `warm` as cmd was asked for it; team is how the
+// text names the team.
+func (w warmNow) write(cmd *cobra.Command, team string) error {
+	if jsonOutput(cmd) {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(w.answer())
+	}
+	_, err := io.WriteString(cmd.OutOrStdout(), w.said(team))
+	return err
 }
 
 // warmEnsured is what `warm --ensure` did.

@@ -17,7 +17,7 @@ channel.
 
 Each runs from an agent's home, as that agent, and takes `--json`. One read is
 also for a program that is no agent: `warm --dir <directory> --team <team>`.
-`aweb --help` does not list the group, like the other commands that only an agent
+`aweb --help` does not list the group, like the commands that only an agent
 runs; `aweb coordinators --help` does.
 
 ### `aweb coordinators post "<line>" [--thread <conversation_id>] [--task <slug>] [--done]`
@@ -92,8 +92,14 @@ organization whose directory (the one that holds `aweb-org.yaml`) is given. The
 team is its name in that file, or `<name>:<organization>`. The answer is the one
 that an agent of the team gets from `warm`, with `--json` too.
 
-- It reads no identity, also when one is in the environment, and it starts and
-  writes nothing. So `--dir` is refused with `--ensure` and with
+- **`--dir` is a directory that the caller trusts**, as for `aweb status`. The
+  read asks the framework's `status`, which runs the session provider that an
+  agent's home in that directory records. So a program in the directory can run
+  as the caller, with the caller's environment. A program that uses this read
+  has the directory from its own settings, and never takes it from a request.
+- It reads no identity, also when one is in the environment. It starts no agent,
+  and writes nothing in the organization's directory (the framework keeps its
+  caches in the caller's home). So `--dir` is refused with `--ensure` and with
   `--identity-home`.
 - It says the name, the soul and the state of the warm coordinator, or why there
   is none: what `aweb status` shows to whoever runs it in that directory. It

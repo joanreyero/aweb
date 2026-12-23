@@ -629,8 +629,8 @@ func TestCoordinatorsWarmStartsWithTheLaunchOfItsOwnSoul(t *testing.T) {
 }
 
 // A program that is no agent reads who is warm, for a team of the
-// organisation in a directory. It gets what an agent's own read gives, and
-// starts and writes nothing.
+// organisation in a directory. It gets what an agent's own read gives, starts
+// no agent, and writes nothing in the directory.
 func TestCoordinatorsWarmOfATeamNeedsNoIdentity(t *testing.T) {
 	o := newCoordinatorsOrg(t, "planner")
 	// No identity is found: not one of this process, and none in its directory.

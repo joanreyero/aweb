@@ -37,7 +37,7 @@ func newCoordinatorsCommand() *cobra.Command {
 		Use:   "coordinators",
 		Short: "What each coordinator of the organization took, and the one that is kept warm",
 		Long: "The channel of the organization's coordinators: the agents that hold top-level threads with a person.\n" +
-			"Run each command from an agent's home, as that agent. Each takes --json.\n\n" +
+			"Run each command from an agent's home, as that agent; only warm --dir is also for another program. Each takes --json.\n\n" +
 			"  aweb coordinators post \"<line>\" [--thread <conversation_id>] [--task <slug>] [--done]\n" +
 			"      say in one line what you took, or with --done what you no longer hold\n" +
 			"  aweb coordinators read [--all] [--limit n]\n" +
@@ -47,7 +47,8 @@ func newCoordinatorsCommand() *cobra.Command {
 			"  aweb coordinators warm [--ensure]\n" +
 			"      the coordinator that runs and waits for the person's next new message; --ensure starts one when there is none\n" +
 			"  aweb coordinators warm --dir <organization's directory> --team <team>\n" +
-			"      the same read for a program that is no agent; it starts nothing\n" +
+			"      the same read for a program that is no agent; it starts no agent. A program in the directory can run as you:\n" +
+			"      give one that you trust, as for aweb status, and never one from a request\n" +
 			"  aweb coordinators take \"<line>\" [--thread <conversation_id>] [--task <slug>]\n" +
 			"      post what you took, and start the next warm coordinator",
 	}
