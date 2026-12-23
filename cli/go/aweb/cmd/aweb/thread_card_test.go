@@ -84,6 +84,10 @@ func TestCardThreadsIn(t *testing.T) {
 		"b": {ParentConversationID: "u"},
 		"c": {unread: true},
 		"d": {ParentConversationID: "t", Resolved: true},
+		"e": {threadParentCheck: threadParentCheck{ParentCheck: unavailableParent("m9")}},
+		"f": {ParentConversationID: "t", Resolved: true, Unknown: "message m8 cannot be checked"},
+		"g": {Unknown: "its mail is encrypted"},
+		"h": {threadParentCheck: threadParentCheck{ParentCheck: &parentCheckState{MessageID: "m7", Status: parentCheckCycle}}},
 	}
 	read := func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 		answer := mailThreadsAnswer{}
@@ -98,6 +102,17 @@ func TestCardThreadsIn(t *testing.T) {
 			answer.Conversations = append(answer.Conversations, awid.ConversationItem{ConversationID: id, Title: "Title " + id})
 		}
 		return answer
+	}
+	since := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
+	quiet := func(next string, items ...awid.ConversationItem) *awid.ConversationsResponse {
+		return &awid.ConversationsResponse{Conversations: items, NextCursor: next, QuietLinesExcluded: true}
+	}
+	at := func(id string, last, line time.Duration) awid.ConversationItem {
+		item := awid.ConversationItem{ConversationID: id, Title: "Title " + id, LastMessageAt: since.Add(last).Format(time.RFC3339)}
+		if line != 0 {
+			item.NewestLineAt = since.Add(line).Format(time.RFC3339)
+		}
+		return item
 	}
 	first, both := cardThread{"a", "Title a", false}, []cardThread{{"a", "Title a", false}, {"d", "Title d", true}}
 	for _, c := range []struct {
@@ -117,15 +132,38 @@ func TestCardThreadsIn(t *testing.T) {
 				return page("2", "a", "c"), nil
 			}
 			return nil, errors.New("the service\nis down")
-		}, []cardThread{first}, []untoldThing{{owedThread, "the service is down"}, {owedThread, "1 thread could not be read"}}},
+		}, []cardThread{first}, []untoldThing{{owedThread, "the service is down"}, {owedThread, "1 thread could not be read or checked"}}},
 		{"a list past the walk's bound", func(cursor string) (*awid.ConversationsResponse, error) {
 			if cursor == "" {
 				return page("on", "a"), nil
 			}
 			return page("on", "b"), nil
 		}, []cardThread{first}, []untoldThing{{owedThread, "only the 2000 newest threads were looked at"}}},
+		{"a parent line that could not be checked", func(string) (*awid.ConversationsResponse, error) {
+			return page("", "e"), nil
+		}, []cardThread{}, []untoldThing{{owedThread, "1 thread could not be read or checked"}}},
+		{"a thread under it whose last act could not be checked", func(string) (*awid.ConversationsResponse, error) {
+			return page("", "f"), nil
+		}, []cardThread{{"f", "Title f", true}}, []untoldThing{{owedThread, "1 thread could not be read or checked"}}},
+		{"threads that are known not to be under it", func(string) (*awid.ConversationsResponse, error) {
+			return page("", "g", "h"), nil
+		}, []cardThread{}, nil},
+		{"older threads, two of them put under it later", func(cursor string) (*awid.ConversationsResponse, error) {
+			if cursor == "" {
+				return quiet("2", at("b", time.Hour, 0), at("a", -time.Hour, time.Minute), at("c", -time.Hour, 0)), nil
+			}
+			return quiet("", at("c", -2*time.Hour, -time.Hour), at("d", -72*time.Hour, time.Second)), nil
+		}, both, nil},
+		{"a service that counts each line as activity", func(cursor string) (*awid.ConversationsResponse, error) {
+			if cursor != "" {
+				t.Error("the walk went on past the first older thread")
+			}
+			answer := quiet("2", at("a", time.Hour, 0), at("d", -time.Hour, time.Minute))
+			answer.QuietLinesExcluded = false
+			return answer, nil
+		}, []cardThread{first}, nil},
 	} {
-		threads, untold := cardThreadsIn("t", time.Time{}, c.list, read)
+		threads, untold := cardThreadsIn("t", since, c.list, read)
 		if !reflect.DeepEqual(threads, c.threads) || !reflect.DeepEqual(untold, c.untold) {
 			t.Errorf("%s: threads %+v, cannot tell %+v; want %+v, %+v", c.name, threads, untold, c.threads, c.untold)
 		}
@@ -165,9 +203,16 @@ func TestReadCardTask(t *testing.T) {
 		task, untold := readCardTask(t.Context(), record, err, "task-1")
 		return *task, untold
 	}
-	for name, record := range map[string]*agentRecord{"no agent": nil, "no reader": record} {
-		if task, untold := read(record, nil); !reflect.DeepEqual(task, cardTask{Item: "task-1", Read: taskNoReader}) || untold != nil {
+	if task, untold := read(record, nil); !reflect.DeepEqual(task, cardTask{Item: "task-1", Read: taskNoReader}) || untold != nil {
+		t.Errorf("no reader: %+v, %+v", task, untold)
+	}
+	const noFolder = "no record beside this identity names an organization's folder"
+	for name, record := range map[string]*agentRecord{"no record": nil, "a record with no folder": {}} {
+		if task, untold := read(record, nil); !reflect.DeepEqual(task, cardTask{Item: "task-1", Read: taskReadFails}) || !reflect.DeepEqual(untold, []untoldThing{{owedTask, noFolder}}) {
 			t.Errorf("%s: %+v, %+v", name, task, untold)
+		}
+		if agents, untold := readCardAgents(t.Context(), record, nil, "t"); len(agents) != 0 || !reflect.DeepEqual(untold, []untoldThing{{owedAgent, noFolder}}) {
+			t.Errorf("%s: agents %+v, %+v", name, agents, untold)
 		}
 	}
 	if task, untold := read(nil, errors.New("no record")); task.Read != taskReadFails || !reflect.DeepEqual(untold, []untoldThing{{owedTask, "no record"}}) {
@@ -274,8 +319,11 @@ func TestThreadCardOnTheService(t *testing.T) {
 	writeAgentRecord(t, seat.Root, record)
 	o.nameTaskReader(t, taskReaderScript(t, `echo '{"kind":"task","name":"The count","state":"in_progress","waitsForPerson":false,"reason":null}'`))
 
+	earlier := lead("send", "--to-did", person, "--subject", "The app's part", "--body", "It waits.").thread(t).ConversationID
 	thread := lead("send", "--to-did", person, "--subject", "Fix the count", "--task", "task-1", "--body", "I start.").thread(t).ConversationID
 	child := lead("send", "--to-did", person, "--subject", "The review", "--parent", thread, "--body", "It starts.").thread(t).ConversationID
+	// A parent line alone does not move an older thread's last mail.
+	lead("send", "--conversation-id", earlier, "--parent", thread).thread(t)
 	question := lead("ask", "--conversation-id", thread, "--choice", "Yes", "--body", "Go?").thread(t).MessageID
 	h.person("send", "--conversation-id", thread, "--body", "Good.").thread(t)
 	tied := func(name, state string) map[string]any {
@@ -300,8 +348,8 @@ func TestThreadCardOnTheService(t *testing.T) {
 		Task:     &cardTask{Item: "task-1", Read: taskRead, Name: ptr("The count"), State: ptr("in_progress")},
 		Question: &cardQuestion{MessageID: question, Text: ptr("Go?"), Choices: []string{"Yes"}},
 		Agents:   []cardAgent{{"dev", ptr("working"), ptr(true)}, {"old", ptr("stopped"), ptr(false)}},
-		Threads:  []cardThread{{child, "The review", false}}, OpenPoints: []string{}, CannotTell: []untoldThing{},
-		Owed: []owedThing{{owedQuestion, question, ""}, {owedTask, "task-1", "The count"}, {owedAgent, "dev", ""}, {owedThread, child, "The review"}}}
+		Threads:  []cardThread{{child, "The review", false}, {earlier, "The app's part", false}}, OpenPoints: []string{}, CannotTell: []untoldThing{},
+		Owed: []owedThing{{owedQuestion, question, ""}, {owedTask, "task-1", "The count"}, {owedAgent, "dev", ""}, {owedThread, child, "The review"}, {owedThread, earlier, "The app's part"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the card:\n%+v\nwant:\n%+v", got, want)
 	}
@@ -315,9 +363,10 @@ func TestThreadCardOnTheService(t *testing.T) {
 
 	lead("withdraw", question).thread(t)
 	lead("resolve", child).thread(t)
+	lead("resolve", earlier).thread(t)
 	o.nameTaskReader(t, taskReaderScript(t, `echo '{"kind":"task","name":"The count","state":"done"}'`))
 	o.answer(t, "rows", []any{tied("dev", "stopped")})
-	if got := card(thread); len(got.Owed) != 0 || len(got.CannotTell) != 0 || got.Resolved || !reflect.DeepEqual(got.Threads, []cardThread{{child, "The review", true}}) {
+	if got := card(thread); len(got.Owed) != 0 || len(got.CannotTell) != 0 || got.Resolved || !reflect.DeepEqual(got.Threads, []cardThread{{earlier, "The app's part", true}, {child, "The review", true}}) {
 		t.Fatalf("the card when all is done: %+v; want nothing owed, and the thread still open today", got)
 	}
 }

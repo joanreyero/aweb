@@ -1518,22 +1518,30 @@ a resolve is refused for is above: the card changes neither. `aweb --help` does 
   An agent runs when its `liveState` is `working` or `idle`.
 - **`threads`** are the threads under this one that the caller is in, open or resolved. A
   thread under it between two others is not seen. They are found by the walk of a resolve
-  (`open_children`, above), with its bound, so the card of an old thread with much activity
-  after it takes longer.
+  (`open_children`, above), in at most 20 pages of 100. It does not stop at the first thread
+  whose last mail is older than this thread's first one: `mail send --conversation-id <id>
+  --parent <this thread>` with no body puts such a thread under this one, and a quiet line
+  does not move its last mail ("Thread lines"). So the walk goes through the list to its end,
+  and reads an older thread only when it has a line since this thread's first mail. A card
+  takes longer with the number of the caller's threads, and with the activity since this one
+  began.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
 - **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
   a resolve would look at, `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`,
   or `null`. `holds` is `false` when the person wrote after it, which makes the line stale. It
   changes nothing in `owed`.
-- **`cannot_tell`** has one entry, `{"kind": ..., "why": ...}`, for each kind of debt that could
-  not be read: the question's state, the Task, whether an agent runs, or the threads under this
-  one. A thread with nothing in `owed` and something in `cannot_tell` is not one in which
+- **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
+  question's state, the Task, whether an agent runs, or the threads under this one. For these
+  it counts each thread that could not be read, whose parent line could not be checked now
+  (`parent_check` is `unavailable`), or that is under this one with a state that could not be
+  told whole; and it says when the list was longer than the walk. A thread with nothing in `owed` and something in `cannot_tell` is not one in which
   nothing is owed: a program must not take it as closed.
 
 The exit is 0 also when something could not be told. Only a thread that cannot be read is an
-error. An identity with no record of an organisation folder (`instance.json` beside its seat) has
-no Task reader and no agents.
+error. For an identity with no record of an organisation folder (`instance.json` beside its
+seat), the Task of the thread and its agents cannot be told.
+
 ### Inbox and read state
 
 Read unread mail:

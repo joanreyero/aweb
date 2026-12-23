@@ -254,7 +254,7 @@ func openChildrenOf(ctx context.Context, c messaging, conversationID string, sin
 	read := func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 		return readThreads(ctx, c, page)
 	}
-	children, err := walkChildren(conversationID, since, list, read)
+	children, err := walkChildren(conversationID, since, false, list, read)
 	if err != nil {
 		return nil, fmt.Errorf("reading the threads under this one: %w", err)
 	}
@@ -265,8 +265,11 @@ func openChildrenOf(ctx context.Context, c messaging, conversationID string, sin
 // page (list), reads each page's threads (read), and keeps the open ones whose
 // parent is conversationID. A child starts after its parent, so the walk stops
 // at the first thread whose last mail is older than since (the parent's first
-// mail), when both times can be read, and after childPages pages.
-func walkChildren(conversationID string, since time.Time, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]openChild, error) {
+// mail), when both times can be read, and after childPages pages. An older
+// thread can be put under conversationID later, by a parent line alone: a quiet
+// line, which does not move the thread's last mail. With quietLines the walk
+// goes on past the older threads, and reads those with a line since then.
+func walkChildren(conversationID string, since time.Time, quietLines bool, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]openChild, error) {
 	children := []openChild{}
 	cursor := ""
 	for page := 0; page < childPages; page++ {
@@ -282,7 +285,12 @@ func walkChildren(conversationID string, since time.Time, list func(cursor strin
 			}
 			if last, err := time.Parse(time.RFC3339Nano, item.LastMessageAt); err == nil && !since.IsZero() && last.Before(since) {
 				older = true
-				break
+				if !quietLines || !resp.QuietLinesExcluded {
+					break
+				}
+				if syncTime(item.NewestLineAt).Before(since) {
+					continue
+				}
 			}
 			newer = append(newer, item)
 		}
@@ -293,7 +301,7 @@ func walkChildren(conversationID string, since time.Time, list func(cursor strin
 			}
 			children = append(children, childrenIn(conversationID, answer.Conversations)...)
 		}
-		if older || resp.NextCursor == "" {
+		if older && !(quietLines && resp.QuietLinesExcluded) || resp.NextCursor == "" {
 			return children, nil
 		}
 		cursor = resp.NextCursor

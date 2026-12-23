@@ -24,7 +24,7 @@ func taskReaderScript(t *testing.T, script string) []string {
 // The reader's words come first, then the item and --json; it gets the listed
 // environment only, and an answer with more than the client reads is read.
 func TestReadTask(t *testing.T) {
-	t.Setenv("OATS_INSTANCE", "luna-threads")
+	t.Setenv("OATS_INSTANCE", "builder-1")
 	t.Setenv("TZ", "UTC")
 	said := filepath.Join(t.TempDir(), "said")
 	reader := taskReaderScript(t, `echo "$* $PWD ${OATS_INSTANCE-none} $TZ" > `+said+`
