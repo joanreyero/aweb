@@ -171,6 +171,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | A mail that the agent takes in the middle of a turn of its own is answered by what follows only | the same file: "a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer" |
   | An agent that is told to stop is given no more mail: what waits stays for the next start | the same file: "a bridge that stops gives Claude nothing more: a mail that waits stays in the home" |
   | One time: a mail that the agent read and did not take before a stop is given again; a mail it took is not | the same file: "one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not" |
+
   | Check (scenario 14) | Covered by |
   |---|---|
   | An open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is | `TestThreadCardOnTheService` (`thread_card_test.go`) |
