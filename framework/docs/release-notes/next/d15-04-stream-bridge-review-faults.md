@@ -49,3 +49,7 @@
   told nobody. Now the text is kept in `.aweb-stream/unsent/`, and the bridge
   asks the agent to finish the reply and send it: after 5 s, and again, at
   most every 15 min, while Claude's turns end in an error.
+- **The rule on verified lines names the second lines too.** An app checks
+  the signature and the sender of a mail before it reads `on:` below a waiting
+  line or `task:` below an agent line, as for every first line
+  ([threads](../aweb-threads.md#verified-lines)).
