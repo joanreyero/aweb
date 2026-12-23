@@ -102,6 +102,11 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
         "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
     ),
+    PurePosixPath("packages/channel-core/test/early_sender_reads.test.ts"): _consumer(
+        ("id-certificates-v1.json", "identity-log-v1.json"),
+        '"../../../docs/vectors/id-certificates-v1.json"',
+        '"../../../docs/vectors/identity-log-v1.json"',
+    ),
     PurePosixPath(
         "packages/channel-core/test/received_sender_registry.test.ts"
     ): _consumer(
@@ -895,6 +900,10 @@ NON_CONSUMING_CODE_REFERENCES = {
     # The CI selector's test names the vector as a path that selects suites; it reads no vector.
     PurePosixPath("scripts/test_ci_select.py"): (
         "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    # As the CI selector's: a changed path that selects the fast check's tests.
+    PurePosixPath("scripts/test_check_fast.py"): (
+        "docs/vectors/id-certificates-v1.json",
     ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
