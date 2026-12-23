@@ -481,6 +481,8 @@ class AnAgent(World):
         self.assertEqual(call["mine"], [], "the identity of the agent that runs it")
         for part in (
             "task-d15-10",
+            "The clashes, sorted by the rule",
+            "aweb/pull/86: a merge commit",
             f"Ours: `{line}`",
             f"Theirs: `{self.upstream_was}`",
             "**A clash in 1 file.**\n\n- `README.md`",
@@ -535,7 +537,7 @@ class AnAgent(World):
         self.run_it()
         (call,) = self.calls("aweb")
         self.assertIn(f"pull/1, open, at `{head}`", call["task"])
-        self.assertIn("full-run is red (it is failure)", call["task"])
+        self.assertIn("full-run is red (`it is failure`)", call["task"])
         (comment,) = self.pull()["comments"]
         self.assertIn(AGENT, comment["body"])
         self.assertIn(f"<!-- fork-daily-merge: agent head={head} -->", comment["body"])
@@ -579,8 +581,6 @@ class StopRules(unittest.TestCase):
         for path in (
             "framework/lib/org-definition.mjs",
             "framework/docs/soul.schema.json",
-            "server/src/aweb/migrations/aweb/022_x.sql",
-            "awid/src/awid_service/migrations/002_x.sql",
             "scripts/install-aweb.sh",
             "scripts/build-aweb-dev-pair.sh",
             "cli/go/aweb/cmd/aweb/wake_service_node.go",
@@ -618,8 +618,8 @@ class StopRules(unittest.TestCase):
 
 class StopRulesInARun(World):
     def test_a_rule_that_hits_opens_no_pull_request(self):
-        path = "server/src/aweb/migrations/aweb/022_x.sql"
-        self.theirs({path: "select 1;\n"})
+        path = "framework/lib/org-definition.mjs"
+        self.theirs({path: "export const x = 1;\n"})
         self.run_it()
         self.assertIn(f"- `{path}`", self.calls("aweb")[0]["task"])
         self.assertEqual((self.at(BRANCH), self.hub()["pulls"]), (None, []))
