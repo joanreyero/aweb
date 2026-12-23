@@ -101,6 +101,10 @@ export const BRIDGE_SEND_ENV = "AWEB_STREAM_BRIDGE";
 export const WORKING_EVERY_MS = 120_000;
 /** The longest answer of the gate's read of a thread that the bridge takes. */
 const SHOW_MAX_BYTES = 4 * 1024 * 1024;
+/** An outside text inside one of the bridge's wrappers: every tag of a wrapper in it, one that ends it
+ *  or one that begins it, is written so that it is none. In any case (`</CHANNEL`), and with white
+ *  space or invisible characters in it (`< / channel`): a model reads all of these as the tag. */
+export const wrapped = (text, tags = "channel") => String(text).replace(new RegExp(`<([\\s\\p{Cf}]*/?[\\s\\p{Cf}]*(?:${tags}))`, "giu"), "<\\$1");
 /** The notice of a turn that a stop or a crash cut (`cut`, a record of `.aweb-stream/cut/`): the
  *  mail, its conversation when it has one, the message ID to send the reply under, and the file
  *  that holds the text written so far, or "" when the turn wrote none. `two`: the file holds a short
@@ -122,11 +126,11 @@ export const SHORT_NOTICE = "reply_short";
  *  the turn wrote none. It is asked one time for a mail. The turn's text is the reply: `[no reply]`
  *  sends the held one as it is. */
 export const shortNotice = ({ mail, conversation, text }) => {
-  const where = `the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
+  const where = `the mail ${mail}${UUID.test(conversation) ? ` (conversation ${conversation})` : ""}`;
   const lost = `Before a tool call of your turn on ${where} you wrote a longer text that did not reach the reader.`;
   const how = "The text of this turn is that reply, so write it here, after any tool call, and do not send it with the aweb client.";
   return `<channel source="aweb" type="channel" notice="${SHORT_NOTICE}">\n${text
-    ? `${lost} Your reply is not sent yet. This is all of it:\n<reply>\n${text.replaceAll("</channel", "<\\/channel")}\n</reply>\nWrite the whole answer now. It replaces the short one. If the short one is all of your answer, write exactly ${NO_REPLY}, and it is sent as it is. ${how}`
+    ? `${lost} Your reply is not sent yet. This is all of it:\n<reply>\n${wrapped(text, "channel|reply")}\n</reply>\nWrite the whole answer now. It replaces the short one. If the short one is all of your answer, write exactly ${NO_REPLY}, and it is sent as it is. ${how}`
     : `${lost} The turn ended with no text for the reader, so there is no reply yet. Write the whole answer now. ${how} If the mail needs no reply, write exactly ${NO_REPLY}, and nothing is sent.`}\n</channel>`;
 };
 /** The extra turn of the gate (thread C): what the agent is asked, one time, and nothing else. */
@@ -323,12 +327,17 @@ export function readAwakening(line) {
 
 const attribute = (value) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+/** The types of a turn that mean something to the agent (BRIDGE_RULES). */
+const TURN_TYPES = new Set(["mail", "chat", "control", "channel"]);
+
 /** The turn an awakening is for Claude: its metadata as attributes the sender's text cannot add
- *  to, then the sender's text. */
+ *  to, then the sender's text. An app names the type of its own event (`meta.type`): one that takes
+ *  a type of TURN_TYPES gets its true kind. */
 export function awakeningTurn({ kind, content, meta }) {
-  const attributes = Object.entries({ type: kind, ...meta }).filter(([name]) => /^[a-z_]+$/.test(name))
+  const { type: named, ...rest } = meta;
+  const attributes = Object.entries({ type: !named || TURN_TYPES.has(named) ? kind : named, ...rest }).filter(([name]) => /^[a-z_]+$/.test(name))
     .map(([name, value]) => ` ${name}="${attribute(value)}"`).join("");
-  return `<channel source="aweb"${attributes}>\n${content.replaceAll("</channel", "<\\/channel")}\n</channel>`;
+  return `<channel source="aweb"${attributes}>\n${wrapped(content)}\n</channel>`;
 }
 
 /** What the turn's text answers, or null when it answers nothing: a mail that was read. Drafts
@@ -1194,7 +1203,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const how = again ? ` --message-id ${again}` : "";
         if (ended) return say(`the reply to ${turn.target.messageId} is kept in ${keep}: send it with mail reply ${turn.target.messageId} --body-file ${keep}${how}`);
         enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null,
-          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${diagnostic || "the aweb client failed"}. Its text is in ${keep}.${why} Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
+          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${wrapped(diagnostic || "the aweb client failed")}. Its text is in ${keep}.${why} Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
       // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
