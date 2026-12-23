@@ -230,8 +230,7 @@ func TestThreadCardOnTheService(t *testing.T) {
 		}
 		return card
 	}
-	unread := func() string { return string(lead("inbox", "--json").stdout) }
-	before, mails := unread(), len(lead("show", "--conversation-id", thread).thread(t).Messages)
+	mails := len(lead("show", "--conversation-id", thread).thread(t).Messages)
 	got := card(thread)
 	want := threadCard{ConversationID: thread, Title: "Fix the count",
 		Task:     &cardTask{Item: "task-1", Read: taskRead, Name: ptr("The count"), State: ptr("in_progress")},
@@ -242,8 +241,9 @@ func TestThreadCardOnTheService(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the card:\n%+v\nwant:\n%+v", got, want)
 	}
-	if after := len(lead("show", "--conversation-id", thread).thread(t).Messages); after != mails || unread() != before {
-		t.Fatalf("the card changed the thread: %d mails, before %d; the inbox:\n%s\nbefore:\n%s", after, mails, unread(), before)
+	after := lead("show", "--conversation-id", thread).thread(t).Messages
+	if last := after[len(after)-1]; len(after) != mails || last.Body != "Good." || last.ReadAt != nil {
+		t.Fatalf("the card changed the thread: %d mails, before %d; the person's mail: %+v", len(after), mails, last)
 	}
 	if got := card(child); got.ParentConversationID == nil || *got.ParentConversationID != thread || len(got.Owed) != 0 {
 		t.Fatalf("the child's card: %+v; want its parent %s, and nothing owed", got, thread)
