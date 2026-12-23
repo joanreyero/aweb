@@ -186,6 +186,23 @@ async def _refused(env, certificate_id, **kwargs):
     return caught.value
 
 
+def _list_read_goes_first(env, monkeypatch):
+    """Hold every other admission until the caller with the list slot reads the list.
+
+    The answers of Redis can reach the callers in another order. A caller with a
+    point slot that is told first reads its certificate alone and leaves.
+    """
+    admit = env.registry._admit_team_certificate_read
+
+    async def admit_in_order(window_key, *, allow_point):
+        slot = await admit(window_key, allow_point=allow_point)
+        if slot != -1:
+            await env.entered.wait()
+        return slot
+
+    monkeypatch.setattr(env.registry, "_admit_team_certificate_read", admit_in_order)
+
+
 def _observation_readers_arrived(registry, monkeypatch, count):
     arrived = asyncio.Event()
     read_observation = registry._read_team_certificate_observation
@@ -278,6 +295,7 @@ async def test_concurrent_misses_share_inflight_refresh_past_admission_window(
 ):
     world.release = asyncio.Event()
     world.registered.append("cert-new")
+    _list_read_goes_first(world, monkeypatch)
     all_arrived = _observation_readers_arrived(world.registry, monkeypatch, 24)
     async with scheduled_certificate_readers() as callers:
         calls = [callers.create_task(_verify(world, "cert-new")) for _ in range(12)]
