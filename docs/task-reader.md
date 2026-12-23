@@ -168,8 +168,9 @@ projects of their own may give each item's as `project`, `{"slug": ..., "name":
   `state`, `waitsForPerson` and `reason`.
 - **The app** reads the whole item. The fields are those of its `taskSystem` read
   (the pending contracts of `awebai/aweb-ui`, revisions 56, 71, 72 and 84), with
-  two changes: `waiting` is a state of its own, apart from `todo`, and a
-  `project` has a `state`, `waitsForPerson` and `reason`.
+  two changes: `waiting` and `dropped` are states of their own (that read has
+  `todo` for the first and no word for the second), and a `project` has a
+  `state`, `waitsForPerson` and `reason`.
 
 ## An adapter
 
