@@ -21,8 +21,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/localdrafts"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -176,7 +179,7 @@ type (
 		Code string `json:"code"`
 		// Reason says more than the code, for a program: it is a word of its
 		// own, so a program that knows only the codes reads the line as before
-		// (syncNotSentReason).
+		// (syncErrorReason).
 		Reason  string `json:"reason,omitempty"`
 		Message string `json:"message"`
 		// For a send with a message_id: its result, conflict or unknown,
@@ -314,6 +317,25 @@ type mailSync struct {
 	standing *teamStandingSource
 }
 
+	// membership is the person's membership that the process started with:
+	// every act is of this one (sameMembership). otherPerson is the refusal of
+	// an act that is not, which ends the process.
+	membership  *syncMembership
+	otherPerson error
+}
+
+// syncMembership is what an act of the process must have in common with its
+// start: the team, its service, the two registries and the person's
+// certificate.
+type syncMembership struct {
+	team, base, registry, identityRegistry, certificateID string
+}
+
+func membershipOf(m messaging) syncMembership {
+	return syncMembership{
+		team: m.Service.Team, base: m.Service.Base, registry: m.Service.Registry,
+		identityRegistry: m.Service.IdentityRegistry, certificateID: m.standing.signed.Certificate.CertificateID,
+	}
 // syncTitle is a thread's title as the client checked it: the subject of its
 // first mail, firstMessageID, when the client verified that mail (verified);
 // else the thread has no title, and its first mail is not read again for it.
@@ -337,6 +359,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	}
 	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	retainSelection(person)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -359,6 +382,17 @@ func runMailSync(cmd *cobra.Command, since string) error {
 
 func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepalive, localDrafts bool) error {
 	m, err := s.open(ctx)
+// retainSelection keeps the machine's selected person in p, when that is who p
+// names: every act of the process opens this custody, and is refused when
+// another is selected (openPersonCustody). Of a p that is not selected, run
+// says what is missing.
+func retainSelection(p *personSelection) {
+	selected, err := personlocal.Selected()
+	if err == nil && personlocal.CheckSelection(selected, strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)) == nil {
+		p.retained = &selected
+	}
+}
+
 	if err != nil {
 		return err
 	}
@@ -366,7 +400,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		m.Close()
 		return usage("aweb mail sync needs a person who is signed in on this machine: a key that asks for its passphrase would ask at every read")
 	}
-	s.team = m.Service.Team
+	started := membershipOf(m)
+	s.team, s.membership = started.team, &started
 	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team)
 	if since = strings.TrimSpace(since); since != "" && !s.takeCursor(since) {
 		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
@@ -503,6 +538,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			// Nil when the process that started this one has ended.
 			if failed := s.failed(); failed != nil {
 				return failed
+			if isOtherPerson(err) {
+				s.readError(err)
+				s.endForOtherPerson(err)
+			}
 			}
 			return err
 		case arrival := <-s.arrived:
@@ -539,13 +578,19 @@ func nextHeldWait(wait time.Duration, progress bool) time.Duration {
 	return min(wait*2, mailSyncRetryMax)
 }
 
-// open is the person's mail client for one act of the process. The caller
-// closes it.
+// open is the person's mail client for one act of the process, of the person
+// and the membership that the process started with. The caller closes it.
 func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	m, err := personMessaging(ctx, s.person, s.team, s.operation)
 	if err != nil {
 		return messaging{}, err
+	if err == nil {
+		if err = s.sameMembership(m); err != nil {
+			m.Close()
+		}
 	}
+	}
+		s.endForOtherPerson(err)
 	// A selected custody shows no signature; the process says nothing of its
 	// own on stderr for each act.
 	m.person.told = true
@@ -565,6 +610,49 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 
 func (s *mailSync) shareConnections(c *awid.Client) {
 	c.SetHTTPClient(s.api)
+// sameMembership refuses a client of another membership than the one that the
+// process started with: what the program holds is of that one, so a read from
+// another service would mix two mailboxes, and a send would go to the other.
+func (s *mailSync) sameMembership(m messaging) error {
+	if s.membership != nil && *s.membership != membershipOf(m) {
+		return refuse(otherPersonCode, "the selected membership or its service changed since this sync started; start it again")
+	}
+	return nil
+}
+
+// endForOtherPerson ends the process when err says that the selected person
+// or the membership is not the one of its start: no later act can be either.
+func (s *mailSync) endForOtherPerson(err error) {
+	if !isOtherPerson(err) {
+		return
+	}
+	s.mu.Lock()
+	if s.otherPerson == nil {
+		// Not a refusal of the command, which has a line of its own on
+		// stdout: the program has read the act's error line.
+		s.otherPerson = withErrorCode(otherPersonCode, errors.New(err.Error()))
+	}
+	s.mu.Unlock()
+	s.cancel()
+}
+
+// otherPersonCode is the code of an act that is refused because the selected
+// person or the membership is another one than the command started with.
+const otherPersonCode = "selected_person_mismatch"
+
+// isOtherPerson says whether err is that refusal, by any of the packages that
+// check a selection.
+func isOtherPerson(err error) bool {
+	var command *refusal
+	var selection *personlocal.SelectionError
+	var custody *founderauth.Error
+	var ended *codedError
+	return errors.As(err, &command) && command.code == otherPersonCode ||
+		errors.As(err, &selection) && selection.Code == otherPersonCode ||
+		errors.As(err, &custody) && custody.Code == otherPersonCode ||
+		errors.As(err, &ended) && ended.code == otherPersonCode
+}
+
 	c.SetSSEClient(s.sse)
 }
 
@@ -592,6 +680,9 @@ func (s *mailSync) failed() error {
 	}
 	return s.lines.failed()
 }
+	if s.otherPerson != nil {
+		return s.otherPerson
+	}
 
 // readError prints the error line of a read that failed. A read that the end
 // of the process cut is no failure.
@@ -599,7 +690,7 @@ func (s *mailSync) readError(err error) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Message: syncErrorText(err)})
+	s.emit(syncErrorLine{Type: "error", Code: syncReadFailed, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 }
 
 // syncErrorText is err in one plain line.
@@ -623,7 +714,7 @@ func (s *mailSync) ask() {
 func (s *mailSync) events() *syncEvents {
 	return &syncEvents{sync: s, personEvents: &personEvents{
 		person: s.person, team: s.team, operation: s.operation, startedBy: os.Getppid(),
-		opened: true, prepare: s.shareConnections, noCursor: true,
+		opened: true, prepare: s.shareConnections, same: s.sameMembership, noCursor: true,
 	}}
 }
 
@@ -1386,7 +1477,7 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 // thread when the thread is new.
 func (s *mailSync) send(ctx context.Context, op syncOp) {
 	failed := func(code string, err error) {
-		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Message: syncErrorText(err)})
+		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 	}
 	kind, value, err := resolveMailTarget(mailSendFlags{to: op.To, conversationID: op.ConversationID})
 	if err != nil {
@@ -1414,7 +1505,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	}
 	if err != nil {
-		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: syncNotSent, Reason: syncNotSentReason(err), Message: syncErrorText(err)})
+		failed(syncNotSent, err)
 		return
 	}
 	var resp *awid.SendMessageResponse
@@ -1486,11 +1577,11 @@ var (
 	errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
 )
 
-// syncNotSentReason is the reason of the error line of a send that failed
-// before the mail went to the service, empty for one that only the message
-// says.
-func syncNotSentReason(err error) string {
-	if errors.Is(err, errSyncEncrypted) {
+// syncErrorReason is the reason of the error line of err, empty for one that
+// only the message says.
+func syncErrorReason(err error) string {
+	switch {
+	case errors.Is(err, errSyncEncrypted):
 		return encryptedNeedsKeyCode
 	}
 	return ""
@@ -1517,6 +1608,8 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 	if addressErr == nil && !addressed {
 		addressErr = c.AddressMailConversation(ctx, req)
 	}
+	case isOtherPerson(err):
+		return otherPersonCode
 	if err := <-read; err != nil {
 		return err
 	}
