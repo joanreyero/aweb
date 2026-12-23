@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -327,29 +328,33 @@ func cardAgentsIn(rows []statusRow, conversationID, self string) ([]cardAgent, [
 }
 
 // readCardThreads reads the threads under conversationID that the agent is in,
-// open or resolved, by the walk of a resolve (walkChildren). rows is the
-// thread's own mail.
+// open or resolved. rows is the thread's own mail.
 func readCardThreads(ctx context.Context, c messaging, conversationID string, rows []awid.InboxMessage) ([]cardThread, []untoldThing) {
-	return cardThreadsIn(conversationID, func(read func(mailThreadsAnswer)) error {
-		_, err := walkChildren(conversationID, firstMailTime(rows), func(cursor string) (*awid.ConversationsResponse, error) {
-			return listMailThreads(ctx, c, childPageSize, cursor)
-		}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
-			answer, err := readThreads(ctx, c, page)
-			if err == nil {
-				read(answer)
-			}
-			return answer, err
-		})
-		return err
+	return cardThreadsIn(conversationID, firstMailTime(rows), func(cursor string) (*awid.ConversationsResponse, error) {
+		return listMailThreads(ctx, c, childPageSize, cursor)
+	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+		return readThreads(ctx, c, page)
 	})
 }
 
-// cardThreadsIn is the threads under conversationID in the pages that walk
-// gives. A thread that could not be read may be one of them, so it is said.
-func cardThreadsIn(conversationID string, walk func(read func(mailThreadsAnswer)) error) ([]cardThread, []untoldThing) {
-	threads, untold, unread := []cardThread{}, []untoldThing(nil), 0
-	err := walk(func(page mailThreadsAnswer) {
-		for _, item := range page.Conversations {
+// cardThreadsIn is the threads under conversationID, by the walk of a resolve
+// (walkChildren). A thread that could not be read may be one of them, and so
+// may one past the walk's bound: both are said.
+func cardThreadsIn(conversationID string, since time.Time, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]cardThread, []untoldThing) {
+	threads, untold := []cardThread{}, []untoldThing(nil)
+	pages, more, unread := 0, false, 0
+	_, err := walkChildren(conversationID, since, func(cursor string) (*awid.ConversationsResponse, error) {
+		page, err := list(cursor)
+		if err == nil {
+			pages, more = pages+1, page.NextCursor != ""
+		}
+		return page, err
+	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+		answer, err := read(page)
+		if err != nil {
+			return answer, err
+		}
+		for _, item := range answer.Conversations {
 			switch {
 			case item.Thread.unread:
 				unread++
@@ -357,9 +362,12 @@ func cardThreadsIn(conversationID string, walk func(read func(mailThreadsAnswer)
 				threads = append(threads, cardThread{ConversationID: item.ConversationID, Title: item.Title, Resolved: item.Thread.Resolved})
 			}
 		}
+		return answer, nil
 	})
 	if err != nil {
 		untold = append(untold, untoldThing{Kind: owedThread, Why: oneLineError(err)})
+	} else if pages == childPages && more {
+		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("only the %d newest threads were looked at", childPages*childPageSize)})
 	}
 	if unread > 0 {
 		untold = append(untold, untoldThing{Kind: owedThread, Why: fmt.Sprintf("%d %s could not be read", unread, plural(unread, "thread", "threads"))})

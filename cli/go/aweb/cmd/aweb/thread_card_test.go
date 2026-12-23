@@ -79,19 +79,56 @@ func TestCardAgentsIn(t *testing.T) {
 // The threads under the thread, open and resolved. A thread that could not be
 // read, and a walk that stopped, are said: they may hide an open one.
 func TestCardThreadsIn(t *testing.T) {
-	under := func(id, parent string, resolved, unread bool) mailThreadItem {
-		return mailThreadItem{awid.ConversationItem{ConversationID: id, Title: "Title " + id}, threadState{ParentConversationID: parent, Resolved: resolved, unread: unread}}
+	state := map[string]threadState{
+		"a": {ParentConversationID: "t"},
+		"b": {ParentConversationID: "u"},
+		"c": {unread: true},
+		"d": {ParentConversationID: "t", Resolved: true},
 	}
-	threads, untold := cardThreadsIn("t", func(read func(mailThreadsAnswer)) error {
-		read(mailThreadsAnswer{Conversations: []mailThreadItem{under("a", "t", false, false), under("b", "u", false, false), under("c", "", false, true)}})
-		read(mailThreadsAnswer{Conversations: []mailThreadItem{under("d", "t", true, false)}})
-		return errors.New("the service\nis down")
-	})
-	if want := []cardThread{{"a", "Title a", false}, {"d", "Title d", true}}; !reflect.DeepEqual(threads, want) {
-		t.Errorf("threads %+v; want %+v", threads, want)
+	read := func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+		answer := mailThreadsAnswer{}
+		for _, item := range page.Conversations {
+			answer.Conversations = append(answer.Conversations, mailThreadItem{item, state[item.ConversationID]})
+		}
+		return answer, nil
 	}
-	if want := []untoldThing{{owedThread, "the service is down"}, {owedThread, "1 thread could not be read"}}; !reflect.DeepEqual(untold, want) {
-		t.Errorf("cannot tell %+v; want %+v", untold, want)
+	page := func(next string, ids ...string) *awid.ConversationsResponse {
+		answer := &awid.ConversationsResponse{NextCursor: next}
+		for _, id := range ids {
+			answer.Conversations = append(answer.Conversations, awid.ConversationItem{ConversationID: id, Title: "Title " + id})
+		}
+		return answer
+	}
+	first, both := cardThread{"a", "Title a", false}, []cardThread{{"a", "Title a", false}, {"d", "Title d", true}}
+	for _, c := range []struct {
+		name    string
+		list    func(cursor string) (*awid.ConversationsResponse, error)
+		threads []cardThread
+		untold  []untoldThing
+	}{
+		{"open and resolved, on two pages", func(cursor string) (*awid.ConversationsResponse, error) {
+			if cursor == "" {
+				return page("2", "t", "a", "b"), nil
+			}
+			return page("", "d"), nil
+		}, both, nil},
+		{"a thread that cannot be read, and then the service", func(cursor string) (*awid.ConversationsResponse, error) {
+			if cursor == "" {
+				return page("2", "a", "c"), nil
+			}
+			return nil, errors.New("the service\nis down")
+		}, []cardThread{first}, []untoldThing{{owedThread, "the service is down"}, {owedThread, "1 thread could not be read"}}},
+		{"a list past the walk's bound", func(cursor string) (*awid.ConversationsResponse, error) {
+			if cursor == "" {
+				return page("on", "a"), nil
+			}
+			return page("on", "b"), nil
+		}, []cardThread{first}, []untoldThing{{owedThread, "only the 2000 newest threads were looked at"}}},
+	} {
+		threads, untold := cardThreadsIn("t", time.Time{}, c.list, read)
+		if !reflect.DeepEqual(threads, c.threads) || !reflect.DeepEqual(untold, c.untold) {
+			t.Errorf("%s: threads %+v, cannot tell %+v; want %+v, %+v", c.name, threads, untold, c.threads, c.untold)
+		}
 	}
 }
 
