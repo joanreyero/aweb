@@ -774,7 +774,8 @@ const chosenOf = (c) => c.args[c.args.indexOf("--message-id") + 1];
 const cutDir = (r) => join(r.home, ".aweb-stream", "cut");
 const unsentDir = (r) => join(r.home, ".aweb-stream", "unsent");
 const CLIENT_CMD = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
-const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
+// (A write that is not whole yet has the name `.tmp`: a test that waits for a record can see one.)
+const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).filter((name) => !name.endsWith(".tmp")).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
 const SECOND_START = { prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I do it.")], []], stopAfterMs: 3000 };
 
 test("where the client refuses the chosen ID before it sends, the reply goes without it", async (t) => {
