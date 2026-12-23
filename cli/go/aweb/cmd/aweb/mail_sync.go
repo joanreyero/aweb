@@ -171,9 +171,13 @@ type (
 		Result string `json:"result,omitempty"`
 	}
 	syncErrorLine struct {
-		Type    string `json:"type"`
-		ID      string `json:"id,omitempty"`
-		Code    string `json:"code"`
+		Type string `json:"type"`
+		ID   string `json:"id,omitempty"`
+		Code string `json:"code"`
+		// Reason says more than the code, for a program: it is a word of its
+		// own, so a program that knows only the codes reads the line as before
+		// (syncNotSentReason).
+		Reason  string `json:"reason,omitempty"`
 		Message string `json:"message"`
 		// For a send with a message_id: its result, conflict or unknown,
 		// with its message ID and the conversation when it is known.
@@ -1410,7 +1414,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	}
 	if err != nil {
-		failed(syncNotSent, err)
+		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: syncNotSent, Reason: syncNotSentReason(err), Message: syncErrorText(err)})
 		return
 	}
 	var resp *awid.SendMessageResponse
@@ -1474,9 +1478,23 @@ type syncThreadReader interface {
 	AddressMailConversationFrom(req *awid.SendMessageRequest, thread awid.ConversationItem) (bool, error)
 }
 
-// errSyncNotPlaintext is a send into a thread that is end-to-end encrypted, or
-// that the service does not say is plaintext.
-var errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
+var (
+	// errSyncEncrypted is a send into a thread that is end-to-end encrypted.
+	errSyncEncrypted = refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and aweb mail sync sends server-readable text only; no mail was sent")
+	// errSyncNotPlaintext is a send into a thread that the service does not
+	// say is plaintext.
+	errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
+)
+
+// syncNotSentReason is the reason of the error line of a send that failed
+// before the mail went to the service, empty for one that only the message
+// says.
+func syncNotSentReason(err error) string {
+	if errors.Is(err, errSyncEncrypted) {
+		return encryptedNeedsKeyCode
+	}
+	return ""
+}
 
 // continueThread names whom req, a mail into an existing thread, goes to, and
 // refuses it unless the thread reads as plaintext: the sync sends plaintext
@@ -1502,10 +1520,13 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 	if err := <-read; err != nil {
 		return err
 	}
-	if reading.State != awid.ConversationPlaintext {
-		return errSyncNotPlaintext
+	switch reading.State {
+	case awid.ConversationPlaintext:
+		return addressErr
+	case awid.ConversationEncrypted:
+		return errSyncEncrypted
 	}
-	return addressErr
+	return errSyncNotPlaintext
 }
 
 // syncSendFailure is the code of a send that the client gave to the service
