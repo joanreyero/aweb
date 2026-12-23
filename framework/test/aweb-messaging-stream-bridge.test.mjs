@@ -975,8 +975,8 @@ test("where the home takes no file, Claude is still told of a reply that was not
   // The stand-in copies the file that the notice names while the bridge runs: the bridge's own folder
   // is gone after it.
   const [unsent, error] = await Promise.all([
-    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { copies: true }, text(0, "I send it.")]], files: ["fail-reply"] }),
-    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, text(0, "I answer it.")]], askRetryMs: [50] }),
+    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { copies: true }, ...SENDS_IT()]], files: ["fail-reply"] }),
+    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, text(0, "[no reply]")], []], askRetryMs: [50], stopAfterMs: 2000 }),
   ]);
   assert.match(unsent.shown, /could not be kept in the home/);
   assert.match(unsent.given[1], /notice="reply_not_sent">/);

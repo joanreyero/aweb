@@ -301,11 +301,16 @@ test("a reply that the service refuses is kept in the home, the next start tells
   const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "I make it shorter, and send it.")]] });
   assert.equal(again.given.length, 2, again.shown);
   assert.match(again.given[1], new RegExp(`notice="reply_not_sent">\\nYour reply to the mail ${sent.message_id} was not sent: the bridge stopped before`));
-  assert.deepEqual(kept(again.home, "cut"), [], "told");
+  assert.equal(kept(again.home, "cut").length, 1, "the bridge saw no command that sent the reply");
   writeFileSync(file, "Most of it.\n");
   // Sent two times, as by an agent that is not sure: the service keeps one mail.
   for (const time of ["first", "second"]) { const run = asTold(again.given[1]); assert.equal(run.status, 0, `${time}: ${run.stderr}`); }
   assert.deepEqual(conversation(sent.conversation_id).map((m) => [m.from_alias, m.message_id, m.body]), [["asker", sent.message_id, "Tell me everything."], [WORLD.alias, id, "Most of it."]]);
+  // The bridge did not see that send, so the next start asks again, and the agent says that none is owed.
+  const last = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "[no reply]")]] });
+  assert.equal(last.given[1], again.given[1], last.shown);
+  assert.deepEqual(kept(last.home, "cut"), [], "done");
+  assert.equal(conversation(sent.conversation_id).length, 2);
 });
 
 test("mails that wait across a stop are read again by the client, and Claude gets them as from the channel; the home holds no text of them", async (t) => {
