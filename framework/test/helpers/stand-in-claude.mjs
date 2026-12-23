@@ -23,10 +23,11 @@ const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 const replay = process.argv.includes("--replay-user-messages") && !existsSync(dir + "/no-echo");
 const out = (o) => { if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let chain = Promise.resolve(), taken = 0, term = false, failed = false;
+let chain = Promise.resolve(), last = "", taken = 0, term = false, failed = false;
 const read = [];
 const take = () => {
   const m = JSON.parse(read.shift());
+  last = m.message.content;
   if (replay) out({ type: "user", message: m.message, session_id: "s", parent_tool_use_id: null, uuid: m.uuid, timestamp: "", isReplay: true });
   return turns[taken++] || [];
 };
@@ -34,6 +35,8 @@ const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
     else if (step.fails) failed = true;
+    // The file that the turn's message names (--body-file), as a command of the agent's would read it.
+    else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
     else if (step.hook) {
       const settings = JSON.parse(process.argv[process.argv.lastIndexOf("--settings") + 1]);
       const ran = require("node:child_process").spawnSync("/bin/sh", ["-c", settings.hooks[step.hook.hook_event_name][0].hooks[0].command], { encoding: "utf8", input: JSON.stringify(step.hook) });

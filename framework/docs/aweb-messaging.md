@@ -535,6 +535,14 @@ What the bridge does with each thing that arrives:
   a turn whose text reaches nobody: the agent answers with the aweb client,
   as on every harness.
 
+Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A
+text that is not the bridge's own (a message's text, the client's words on a
+send that failed, a held reply) cannot end that tag or begin another: such a
+tag in it is escaped, in any case, and with white space or invisible
+characters in it. A message's metadata are attributes, which are escaped too.
+An app's event whose type is named `mail`, `chat`, `control` or `channel` has
+the type `app`.
+
 The agent is told this after its own instructions. The terminal shows each
 turn, the text as Claude writes it, and each mail that was sent.
 
@@ -592,10 +600,14 @@ Its limits:
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
   the message ID to send it under (`--message-id`), so that it never comes
   twice; after a `conflict`, a new one. A seat that cannot choose an ID keeps
-  it as `<mail id>.md`, and sends it with none. The agent is told to send it,
-  with that ID. A stop of the bridge while a reply waits for its next try
-  keeps it there too, with one line on the terminal; the agent is not told,
-  and whoever sends it later takes the ID from the file's name.
+  it as `<mail id>.md`, and sends it with none, after a look whether it
+  arrived. The agent is told to send it, with that ID (`reply_not_sent`). A
+  stop of the bridge while a reply waits for its next try keeps it there too,
+  with one line on the terminal. The turn's record in `.aweb-stream/cut/`
+  (below) stays until the notice's own turn has its result, with no error: so
+  after a stop, the next start tells the agent. The text goes when the agent
+  sends the reply by command in the notice's turn. Else it stays for the
+  agent, and a start removes it when it is 30 days old and no record names it.
 - Only the reply and the read line go under a chosen ID. A thinking line and
   the bridge's other `state:` lines are tried once, so the bridge never sends
   them twice.
@@ -689,11 +701,27 @@ Its limits:
   unread until the bridge marks it read. So from that moment until it is marked read,
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (folder 0700, file 0600). A record
-  holds the mail's text as the channel handed it over: for an encrypted mail,
-  its decrypted text. It stays in the agent's home until the mail is marked
-  read. After a stop, a refresh or a crash, the next start gives Claude the
-  messages that waited after the start's own prompt, with any new one, in the
-  order they were sent (the person's first): a record keeps the send time. A bridge that is told to stop gives
+  says which message it is: its kind, its IDs, the address that it claims to
+  be from and its send time. It holds neither the message's text nor its
+  subject, nor whether its sender was verified: the text of an encrypted mail
+  does not stay in plain words, and a file is no proof of a sender. After a
+  stop, a refresh or a crash, the next start reads each message that waited
+  again with the seat's client (`mail show --message-id`, `chat history
+  --message-id`), which decrypts it and checks its sender again. For a mail of
+  another sender than the seat's person it also checks the sender's ID chain
+  (`mail show --envelope`, `verify`), as the channel did the first time.
+  `verify` asks the registry that the domain's `_awid` record names, and knows
+  no other: where the record names none, the chain cannot be checked then, a
+  mail of a registered agent comes as `unverified`, and a mail of a local
+  agent stays verified with its person `unavailable`. A sender that no longer
+  passes comes as from the channel: with no text and no subject. Then Claude gets these messages after the start's own prompt, with
+  any new one, in the order they were sent (the person's first). A new message
+  waits for these reads for at most 30 s. A read that fails is tried again
+  after 5 s, 15 s, 1 min, and then every 5 min, and at the next start, and the
+  message waits, with one line on the terminal; after 7 days of tries in one
+  run the bridge drops the record, and the message stays unread on the
+  service. A record that an older bridge wrote with its text loses the text at
+  the start. A bridge that is told to stop gives
   Claude nothing more: what waits stays for the next start. A message that the
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and
@@ -705,13 +733,24 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
-- **A turn that a stop cuts.** A stop, a refresh or a crash can end Claude
-  after it took a mail and before the turn's result. The mail is not given
-  again, so the bridge keeps the turn instead:
-  - the reply's text so far goes in
+- **A turn that a stop cuts, or a kill.** A stop, a refresh or a crash can
+  end Claude after it took a mail and before the turn's result. The mail is
+  not given again, so the bridge keeps the turn instead:
+  - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600) when Claude
+    takes the mail. It holds the mail's ID, its conversation and the drafts'
+    message ID, and no text. It is removed when the reply is sent, when the
+    turn ends with no reply, or when the agent was told that the reply was
+    not sent;
+  - when Claude ends in the turn, the reply's text so far goes in
     `.aweb-stream/unsent/<mail id>.<message id>.md`, under the drafts'
-    message ID, as a reply that was not sent;
-  - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600).
+    message ID, as a reply that was not sent. The whole reply goes there too
+    while it is sent.
+
+  A bridge that is killed (`SIGKILL`, the kernel's OOM killer, a machine that
+  ends) can write nothing at its end. So its record says only that the turn
+  owes a reply, and what Claude wrote in that turn is lost. When the kill came
+  while the reply was sent, the whole reply is in the file, and the notice
+  (`reply_not_sent`) tells the agent to send it under the same message ID.
 
   The next start gives Claude one notice for each record (`reply_cut`), next
   after the start's own prompt, the first cut first. The notice names the
@@ -720,11 +759,31 @@ Its limits:
   message ID. A turn cut before any text gets the same notice with no file:
   it says that nothing was sent, and the agent answers the mail. A seat that
   cannot choose a message ID is told to send it without one. The record goes
-  when the notice's own turn has its result: a stop during that turn, or a
-  result in an error, leaves it, and the next start gives the notice again.
-  Sent again under the same message ID, a reply is never sent twice. A turn
-  whose text so far is `[no reply]` keeps nothing. A record that names a
-  file other than its own is named on the terminal and left in place.
+  when the notice's own turn has its result, or when the agent sent the reply
+  by command in it. A stop during that turn, or a result in an error, leaves
+  it, and the next start gives the notice again. After an error the bridge
+  also gives it again while it runs (the next point).
+  Sent again under the same message ID, a reply is never sent twice.
+
+  When the agent sent the reply by command in that turn (what counts as one is
+  in [A text before a tool call](#a-text-before-a-tool-call)), the notice asks
+  for no second reply: it says that the mail has one, names the text that was
+  not sent, and lets the agent go on with work that was not finished. When such
+  a command ran and the stop cut it, or it failed, the agent is told to look
+  first whether that reply arrived.
+
+  A turn whose text so far is `[no reply]` keeps nothing. A record that names
+  a file other than its own is named on the terminal and left in place.
+- **A turn that ends in an error sends no reply.** Claude's service can be
+  down, or a limit used up. What the turn wrote is then not the whole answer,
+  and nobody can tell how much is missing. So it is not sent. The drafts end
+  with no text, and the text so far is kept as that of a cut turn, also in an
+  extra turn on a held reply, with the held reply first. The agent gets the
+  `reply_cut` notice while the bridge runs, also when the turn wrote nothing:
+  after 5 s, and when the notice's own turn ends in an error too, again after
+  15 s, 1 min, 5 min, and then every 15 min. Until then the mail has no
+  answer. The next start gives the notice too. `[no reply]` stays no reply,
+  and a held reply to which the extra turn added nothing goes as it is.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7
@@ -785,7 +844,8 @@ The bridge cannot get the text back, so it does three things:
    ID:
    - **The whole answer,** in place of the held reply: a text that is at least
      as long as the summary, is not cut short again, and whose turn ended with
-     no error.
+     no error. After an error nothing is sent: both texts are kept, and the
+     agent is asked to make one answer of them (below).
    - **The held reply as it is,** when the agent writes `[no reply]` (alone, or
      as the first or last line of a remark), or nothing.
    - **Both, the held reply first,** for every other text. A shorter text can
@@ -808,14 +868,14 @@ The bridge cannot get the text back, so it does three things:
      extra turn, the held reply is sent too.
    - A turn that lost a text and wrote none for the reader gets it too. There
      `[no reply]` sends nothing, and when the extra turn writes nothing and
-     ends in an error, the next start tells the agent to answer the mail.
+     ends in an error, the agent is told to answer the mail (below).
    - While a reply is held, it is also in the home as the reply of a turn that
      a stop cut (`.aweb-stream/unsent/`, `.aweb-stream/cut/`, below). So a
      stop or a crash in the extra turn loses nothing: the held reply stays in
      the file, what the extra turn wrote so far goes after it, and the next
      start tells the agent to make one answer of them and send it.
-     After a reply by command in the extra turn, a stop keeps nothing, and the
-     next start asks nothing; a crash still leaves the held reply there.
+     After a reply by command in the extra turn, a stop or a kill leaves
+     nothing, and the next start asks nothing.
      A bridge that is told to stop holds nothing: it sends the reply.
    - The gate of the thread runs one time, after the reply.
 
