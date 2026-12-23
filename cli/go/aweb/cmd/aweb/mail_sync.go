@@ -731,11 +731,11 @@ func (s *mailSync) printMail(ctx context.Context, r syncReader, want syncArrival
 		mail = resp.Messages[0]
 	}
 	if strings.TrimSpace(mail.ConversationID) == "" {
-		mail.ConversationID = want.conversationID
-	}
-	if strings.TrimSpace(mail.ConversationID) == "" {
-		// A legacy mail in no conversation has no thread to be a row of.
-		return nil
+		if want.conversationID == "" {
+			// A legacy mail in no conversation has no thread to be a row of.
+			return nil
+		}
+		mail = rowOfThread(mail, want.conversationID)
 	}
 	if strings.TrimSpace(mail.CreatedAt) == "" {
 		mail.CreatedAt = want.createdAt
@@ -934,7 +934,7 @@ func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.Con
 	conversationID := strings.TrimSpace(thread.ConversationID)
 	var newest time.Time
 	show := func(mail awid.InboxMessage) bool {
-		mail.ConversationID = conversationID
+		mail = rowOfThread(mail, conversationID)
 		if at := syncTime(mail.CreatedAt); at.After(newest) {
 			newest = at
 		}
@@ -1051,8 +1051,7 @@ func (s *mailSync) checkTitle(ctx context.Context, r syncReader, thread awid.Con
 	}
 	for _, mail := range read {
 		if mail.MessageID == first {
-			mail.ConversationID = conversationID
-			learn(mail)
+			learn(rowOfThread(mail, conversationID))
 			return
 		}
 	}
@@ -1093,6 +1092,24 @@ func (s *mailSync) thread(conversationID string) (awid.ConversationItem, bool) {
 	defer s.mu.Unlock()
 	thread, listed := s.threads[conversationID]
 	return thread, listed
+}
+
+// rowOfThread is mail as a row of the thread conversationID, which the service
+// gave it in. The client checked the mail against the thread that its row
+// names, or against none when the row names none
+// (awid.SignedPayloadConversationStatus). So a row that names another thread
+// is not verified in this one, and one that names none is signed for none: the
+// two codes of syncWithheldCode for such a mail.
+func rowOfThread(mail awid.InboxMessage, conversationID string) awid.InboxMessage {
+	switch row := strings.TrimSpace(mail.ConversationID); {
+	case row == conversationID:
+	case row != "":
+		mail.VerificationStatus = awid.Failed
+	case mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial:
+		mail.VerificationStatus = awid.VerifiedLegacy
+	}
+	mail.ConversationID = conversationID
+	return mail
 }
 
 // syncWithheldCode says how a mail that was read is printed. code is empty

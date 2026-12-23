@@ -766,7 +766,7 @@ cursor moves. `code` has the words of upstream's sync (the same rule as its
 
 | `code` | The mail |
 |---|---|
-| `failed` | Its signature or its signed fields do not check: changed after it was signed, or not signed by its sender. |
+| `failed` | Its signature or its signed fields do not check: changed after it was signed, not signed by its sender, or signed for another thread than the one that the service gives it in. |
 | `identity_mismatch` | Its sender's or its recipient's identity conflicts with the registry or with the pinned key ([trust model](trust-model.md)). |
 | `unverified` | No signature or identity to check. |
 | `verified_legacy` | Signed, with no signed conversation, in a thread. |
