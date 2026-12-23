@@ -217,16 +217,18 @@ func newRecordingService(t *testing.T) *recordingService {
 // makes of a service that refuses them: the presence heartbeat, the event
 // stream, and the stream again after its first wait.
 func (s *recordingService) asked() bool {
-	streams, heartbeats := 0, 0
-	for _, path := range s.seen() {
-		switch path {
-		case "/mount/v1/events/stream":
-			streams++
-		case "/mount/v1/agents/heartbeat":
-			heartbeats++
+	return s.sent("/mount/v1/events/stream") >= 2 && s.sent("/mount/v1/agents/heartbeat") >= 1
+}
+
+// sent is how many requests to path the service was sent.
+func (s *recordingService) sent(path string) int {
+	count := 0
+	for _, seen := range s.seen() {
+		if seen == path {
+			count++
 		}
 	}
-	return streams >= 2 && heartbeats >= 1
+	return count
 }
 
 func (s *recordingService) signedAs() []string {
@@ -352,9 +354,10 @@ func TestChannelStdioWritesTheStreamStateAsATypedLine(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-	// The state's line is written before its text on stderr.
-	_, stdout, stderr := w.runChannel(seat, frozen, func(_, stderr string) bool {
-		return strings.Contains(stderr, "aweb: event stream disconnected")
+	// The third request comes only after the channel wrote all that it writes
+	// about the first failure and about a later one.
+	_, stdout, stderr := w.runChannel(seat, frozen, func(_, _ string) bool {
+		return bound.sent("/mount/v1/events/stream") >= 3
 	}, os.Getenv("PATH"))
 	var states []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
