@@ -252,14 +252,14 @@ func (s *recordingService) seen() []string {
 }
 
 // channelLimit ends a channel in which the event that its test waits for never
-// comes. The test then says what is missing.
+// comes. The test then fails.
 const channelLimit = 2 * time.Minute
 
 // startChannel runs `aweb channel stdio` for a home, with the frozen client's
-// selectors in its environment pointing at frozen, until it ends by itself or
-// seen is true, and then stops it. A test waits for the event that it is
-// about, never for a time: how long node takes to start depends on the load
-// of the machine.
+// selectors in its environment pointing at frozen, until seen is true, and
+// then stops it. With no seen, the channel must end by itself. A test waits
+// for the event that it is about, never for a time: how long node takes to
+// start depends on the load of the machine.
 func (w *wakeWorld) startChannel(home string, frozen *recordingService, seen func() bool) (int, string) {
 	w.t.Helper()
 	return w.startChannelWithPath(home, frozen, seen, os.Getenv("PATH"))
@@ -267,7 +267,11 @@ func (w *wakeWorld) startChannel(home string, frozen *recordingService, seen fun
 
 func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, seen func() bool, path string) (int, string) {
 	w.t.Helper()
-	exit, _, stderr := w.runChannel(home, frozen, func(_, _ string) bool { return seen() }, path)
+	var event func(_, _ string) bool
+	if seen != nil {
+		event = func(_, _ string) bool { return seen() }
+	}
+	exit, _, stderr := w.runChannel(home, frozen, event, path)
 	return exit, stderr
 }
 
@@ -318,17 +322,26 @@ func (w *wakeWorld) runChannel(home string, frozen *recordingService, seen func(
 		_ = cmd.Wait()
 		close(ended)
 	}()
-	for {
+	came, running := false, true
+	for running && !came {
 		select {
 		case <-ended:
-			return cmd.ProcessState.ExitCode(), wrote("stdout"), wrote("stderr")
+			running = false
 		case <-time.After(20 * time.Millisecond):
-			if seen(wrote("stdout"), wrote("stderr")) {
-				stop()
-				<-ended
-			}
 		}
+		came = seen != nil && seen(wrote("stdout"), wrote("stderr"))
 	}
+	late := ctx.Err() != nil
+	stop()
+	<-ended
+	exit, stdout, stderr := cmd.ProcessState.ExitCode(), wrote("stdout"), wrote("stderr")
+	switch {
+	case seen == nil && late:
+		w.t.Errorf("the channel did not end by itself in %s: stdout %q, stderr %q", channelLimit, stdout, stderr)
+	case seen != nil && !came:
+		w.t.Errorf("the channel ended with %d, and what the test waits for did not come (limit %s): stdout %q, stderr %q", exit, channelLimit, stdout, stderr)
+	}
+	return exit, stdout, stderr
 }
 
 // Each change of the stream's state is a typed line on stdout, beside the
@@ -517,7 +530,7 @@ func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
 	w := newWakeWorld(t)
 	bound, other, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", other.URL+"/mount")
-	exit, stderr := w.startChannel(seat, frozen, func() bool { return len(bound.seen())+len(other.seen())+len(frozen.seen()) > 0 })
+	exit, stderr := w.startChannel(seat, frozen, nil)
 	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "service binding") {
 		t.Fatalf("a crossed binding was not refused before node: exit %d stderr %q", exit, stderr)
 	}
@@ -649,7 +662,7 @@ func TestChannelStdioRefusesAMembershipChangedAfterTheCheck(t *testing.T) {
 			w := newWakeWorld(t)
 			bound, frozen := newRecordingService(t), newRecordingService(t)
 			seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
-			_, stderr := w.startChannelWithPath(seat, frozen, func() bool { return len(bound.seen())+len(frozen.seen()) > 0 }, nodeShim(t, filepath.Join(seat, "teams.yaml"), expression))
+			_, stderr := w.startChannelWithPath(seat, frozen, nil, nodeShim(t, filepath.Join(seat, "teams.yaml"), expression))
 			for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
 				if paths := service.seen(); len(paths) != 0 {
 					t.Fatalf("the %s service was sent %v after the %s changed; stderr %q", label, paths, name, stderr)
@@ -670,7 +683,7 @@ func TestChannelStdioRefusesAPaddedWorkspaceBaseAfterTheCheck(t *testing.T) {
 	bound, frozen := newRecordingService(t), newRecordingService(t)
 	base := bound.URL + "/mount"
 	seat := w.boundSeat("seat", base, base)
-	_, stderr := w.startChannelWithPath(seat, frozen, func() bool { return len(bound.seen())+len(frozen.seen()) > 0 }, nodeShim(t, filepath.Join(seat, "workspace.yaml"), `s|^aweb_url: .*|aweb_url: "  `+base+`  "|`))
+	_, stderr := w.startChannelWithPath(seat, frozen, nil, nodeShim(t, filepath.Join(seat, "workspace.yaml"), `s|^aweb_url: .*|aweb_url: "  `+base+`  "|`))
 	for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
 		if paths := service.seen(); len(paths) != 0 {
 			t.Fatalf("the %s service was sent %v after aweb_url was padded; stderr %q", label, paths, stderr)
