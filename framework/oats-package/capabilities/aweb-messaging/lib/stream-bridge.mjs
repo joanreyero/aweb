@@ -176,6 +176,20 @@ export const EXIT_OUTCOME_UNKNOWN = 75;
 const ID_TAKEN = /message ID \S+ is taken by another message/;
 // The client's words for a seat that cannot choose a message ID: the send goes with none.
 const ID_NOT_CHOSEN = /a message ID is chosen only for a plain mail this identity signs/;
+/** The client's code for a mail into an end-to-end encrypted conversation from a seat that cannot
+ *  encrypt (docs/mail-and-chat.md, "Wake, fetch, and reply"): exit 2, and nothing was sent. The same
+ *  command is refused each time, until its sender chooses `--plaintext`: the agent's choice, and
+ *  never the bridge's. The code is the client's contract, and its words are not. */
+export const NEEDS_KEY = "encrypted_conversation_needs_key";
+/** What a failed run with `--json` answers on stdout, `{"error":{"code","message"}}`, or null. A
+ *  refusal with a code of its own is there alone: the client's stderr does not have its words. */
+const refusalOf = (stdout) => {
+  try {
+    const { code, message } = JSON.parse(stdout).error;
+    // The message can hold a service's text: no control character of it reaches the terminal.
+    return typeof message === "string" && message ? { code: String(code ?? ""), message: message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ") } : null;
+  } catch { return null; }
+};
 const STOP_GRACE_MS = 5_000;
 /** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
  *  the person that waited across a stop goes first. */
@@ -751,7 +765,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const toClaude = (text, uuid) => claude.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: text }, uuid })}\n`);
 
     // ---- the seat's client: one run at a time, in order, so a thread's mails keep their order ----
-    // `capture`: the run's answer on stdout is kept, up to SHOW_MAX_BYTES (the gate's read).
+    // `capture`: the run's answer on stdout is kept, up to SHOW_MAX_BYTES (the gate's read). A run
+    // with `--json` that fails says why there: `refused` is its code, and `diagnostic` its words.
     // `heldBy`: asked when the run's place in the queue comes; a promise that it returns holds the
     // run, which then gives its place up and answers `held` (a reply behind an earlier reply that
     // waits for its next try, sendReply). `timedOut`: the run was stopped after clientTimeoutMs.
@@ -774,7 +789,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
             clearTimer(timer);
             if (timedOut) return done({ ok: false, code, timedOut, diagnostic: oneLine(`${diagnostic} the client gave no answer in ${Math.max(1, Math.round(clientTimeoutMs / 1000))} s`), stdout: "" });
             if (bytes > SHOW_MAX_BYTES) return done({ ok: false, diagnostic: `its answer is longer than ${SHOW_MAX_BYTES} bytes`, stdout: "" });
-            done({ ok: code === 0, code, diagnostic: oneLine(diagnostic), stdout: Buffer.concat(out).toString("utf8") });
+            const stdout = Buffer.concat(out).toString("utf8"), refusal = code === 0 ? null : refusalOf(stdout);
+            done({ ok: code === 0, code, refused: refusal?.code ?? "", diagnostic: oneLine(refusal?.message ?? diagnostic), stdout });
           });
         });
       });
@@ -872,11 +888,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // it with none. Like a reply, it waits behind an earlier reply in its conversation (`key`) that
     // waits for its next try; it holds no reply back itself.
     const sendReadLine = (messageId, key, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0, chosen = randomUUID()) => {
-      const args = ["mail", "reply", messageId, "--body-file", file, ...(chosen ? ["--message-id", chosen] : [])];
-      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key), bridgeLine: true }).then((result) => {
+      const args = ["mail", "reply", messageId, "--body-file", file, "--json", ...(chosen ? ["--message-id", chosen] : [])];
+      return runClient(args, "sending the read line", { capture: true, heldBy: () => replyHeld(key), bridgeLine: true }).then((result) => {
         if (result.held) return result.held.then(() => sendReadLine(messageId, key, file, since, attempt, chosen));
         if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
         if (ID_TAKEN.test(result.diagnostic)) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again: another message holds its ID`); }
+        if (result.refused === NEEDS_KEY) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again: ${NEEDS_KEY}`); }
         if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) return sendReadLine(messageId, key, file, since, attempt, "");
         if (ended) return;
         if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again`); }
@@ -889,7 +906,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const threadTurns = new Map();
     const sendState = (conversationId, line, what) => {
       const file = bodyFile(`${randomUUID()}.md`, `${line}\n`);
-      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what, { bridgeLine: true }).then((result) => {
+      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file, "--json"], what, { capture: true, bridgeLine: true }).then((result) => {
         rmSync(file, { force: true });
         if (result.ok) say(`${oneLine(line)} went to ${conversationId}`);
         return result;
@@ -913,7 +930,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The gate, after the turn's reply: one read of the thread's state. It passes when the thread
     // is resolved, a question is open in it, or it waits on a thing that it names (that line is
     // said again: the working lines came after it). A wait that names nothing, and a wait whose
-    // send the client refuses (exit 2: say, it waits on the agent itself), are no state. Else the
+    // send the client refuses (exit 2: say, it waits on the agent itself), are no state; a refusal
+    // with the code NEEDS_KEY is not about the wait, which still holds. Else the
     // agent gets one extra turn, and after that one the bridge says `idle`: the bridge never
     // leaves a thread with a wait that names nothing. A read that fails or cannot tell makes no gate. A newer state line that could not be
     // verified now (`state_check`) passes, and nothing is sent: `idle` over it would be a guess.
@@ -942,7 +960,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         };
         if (state.waiting) {
           return sendState(thread, state.waiting, "sending the waiting line again").then((sent) => {
-            if (sent.code !== 2 || state.settled || givesWay()) return;
+            if (sent.code !== 2 || sent.refused === NEEDS_KEY || state.settled || givesWay()) return;
             say(`the client refused the waiting line of ${thread}: it names nothing that the thread may wait for`);
             return noState();
           });
@@ -1177,21 +1195,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const sendReply = (turn, answer) => {
       const id = turn.draftId, key = conversationOf(turn);
       const file = bodyFile(`${id}.md`, `${answer}\n`);
-      const reply = ["mail", "reply", turn.target.messageId, "--body-file", file];
+      const reply = ["mail", "reply", turn.target.messageId, "--body-file", file, "--json"];
       const sent = () => { say(`sent the reply to ${turn.target.messageId}`); rmSync(file, { force: true }); };
       // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
       // The kept file's name holds it: `<mail id>.<message id>.md`, or `<mail id>.md` with none.
-      const kept = (diagnostic, again, taken = false) => {
+      // `refused`: the client's code for the refusal, when the agent has a choice to make (NEEDS_KEY).
+      const kept = (diagnostic, again, { taken = false, refused = "" } = {}) => {
         mkdirSync(unsent, { recursive: true, mode: 0o700 });
         const keep = join(unsent, again ? `${turn.target.messageId}.${again}.md` : `${turn.target.messageId}.md`);
         writeFileSync(keep, `${answer}\n`, { mode: 0o600 });
         rmSync(file, { force: true });
+        const choose = refused ? " The same command is refused again, and the bridge sends it in no other way by itself: choose by the client's words above, or ask the one you answer to." : "";
         const why = taken ? ` Another message holds its message ID ${id}, so send it under a new one.`
           : again ? " Send it under the same message ID: if an earlier try arrived, nothing is sent again." : "";
         const how = again ? ` --message-id ${again}` : "";
         if (ended) return say(`the reply to ${turn.target.messageId} is kept in ${keep}: send it with mail reply ${turn.target.messageId} --body-file ${keep}${how}`);
         enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null,
-          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${diagnostic || "the aweb client failed"}. Its text is in ${keep}.${why} Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
+          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${refused ? `${refused}: ` : ""}${diagnostic || "the aweb client failed"}. Its text is in ${keep}.${choose}${why} ${refused ? "The command that was refused" : "Send it yourself"}: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
       };
       // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
       // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
@@ -1214,7 +1234,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         let chosen = id, waited = false;
         try {
           for (let step = 0; ; step++) {
-            const result = await runClient(args, what, { heldBy: () => replyHeld(key, own) });
+            const result = await runClient(args, what, { capture: true, heldBy: () => replyHeld(key, own) });
             if (result.held) {
               if (!waited) say(`the reply to ${turn.target.messageId} waits for the reply before it in its conversation`);
               waited = true; step--;
@@ -1222,12 +1242,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
               continue;
             }
             if (result.ok) return sent();
-            if (ID_TAKEN.test(result.diagnostic)) { say(`the reply to ${turn.target.messageId} is not tried again: another message holds its ID`); return kept(result.diagnostic, randomUUID(), true); }
+            if (ID_TAKEN.test(result.diagnostic)) { say(`the reply to ${turn.target.messageId} is not tried again: another message holds its ID`); return kept(result.diagnostic, randomUUID(), { taken: true }); }
             if (chosen && (result.code === EXIT_OUTCOME_UNKNOWN || result.timedOut)) {
               hold();
               if (step < ackRetryMs.length && await retryWait(what, step)) continue;
               return kept(result.diagnostic, chosen);
             }
+            if (result.refused === NEEDS_KEY) return kept(result.diagnostic, chosen, { refused: NEEDS_KEY });
             if (args.includes("--draft-message-id") && /Live drafts are plaintext/.test(result.diagnostic)) {
               args = [...reply, "--message-id", id]; what = "sending the reply under its message ID"; step = -1;
             } else if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) {

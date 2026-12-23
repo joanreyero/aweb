@@ -570,20 +570,29 @@ Its limits:
   Each thinking line and each reply takes its encryption from its
   conversation, also when the mail it answers is plaintext
   ([Wake, fetch, and reply](../../docs/mail-and-chat.md)), so the client
-  reads the newest 500 mails of the conversation before each of them. A seat
-  with no encryption key sends plaintext, and so does every seat in a
-  conversation of 500 mails or more with no encrypted one among the newest
-  500. The client's notice of it is not shown on the bridge's terminal.
+  asks the service before each of them: one row, with the conversation's
+  `encrypted` field. A service without that field is read a second time, for
+  the newest 500 mails; when they are 500 and none is encrypted, the mail goes
+  in plaintext, and the client's notice of it is not shown on the bridge's
+  terminal.
+- A seat with no encryption key is refused in an encrypted conversation: the
+  client sends nothing and exits 2 with the code
+  `encrypted_conversation_needs_key`. The bridge reads that code, never the
+  words, and never adds `--plaintext` by itself. It keeps the reply as any
+  other that was not sent (below) and tells the agent the code and the
+  client's words, which say what the agent can choose. A thinking line or a
+  `state:` line that is refused so is not sent again, and only the bridge's
+  terminal says it; a waiting line that is already in the thread still holds.
 - Before the first draft of each reply goes to the service, the client reads
   the conversation's encryption
   ([Live drafts of a mail](../../docs/mail-and-chat.md)), so the `received`
   mark waits for one read. When the conversation does not read as plaintext,
-  the client withholds the reply's drafts: also where the read fails, and in a
-  conversation of 500 mails or more with no encrypted one among the newest
-  500. An encrypted mail that arrives after the first draft makes the service
-  refuse the next one, and the client then withholds the rest. The bridge goes
-  on: its terminal says why, one time for each reply, and the reply still
-  arrives as one mail. A last draft that the service refuses because the reply
+  the client withholds the reply's drafts: also where the read fails, and, on a
+  service without the `encrypted` field, in a conversation of 500 mails or
+  more with no encrypted one among the newest 500. An encrypted mail that
+  arrives after the first draft makes the service refuse the next one, and the
+  client then withholds the rest. The bridge goes on: its terminal says why,
+  one time for each reply, and the reply still arrives as one mail. A last draft that the service refuses because the reply
   was there first is not reported. The local path (below) has no such read.
 - A reply that the client could not send is kept in the home, in
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and

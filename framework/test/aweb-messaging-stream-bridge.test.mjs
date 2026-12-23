@@ -253,6 +253,15 @@ const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("nod
 const dir = process.env.STAND_IN_DIR;
 const argv = process.argv.slice(2);
 const args = argv.slice(2);
+// A command that failed, as the client reports it: its words on stderr, and with --json also as one
+// envelope on stdout. A refusal with a code of its own (code) is with --json on stdout alone
+// (cli/go/aweb/cmd/aweb/errors.go, reportCLIError and reportRefusal).
+const fail = (exit, message, code = "") => {
+  const json = args.includes("--json");
+  if (!json || !code) console.error(message);
+  if (json) process.stdout.write(JSON.stringify({ error: { code: code || "error", message } }) + "\\n");
+  process.exit(exit);
+};
 if (argv[0] !== "--identity-home") { console.error("no identity home"); process.exit(64); }
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
@@ -283,13 +292,17 @@ if (args[0] === "channel") {
   const file = args.indexOf("--body-file");
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
   const drafts = args.includes("--draft-message-id"), chosen = drafts || args.includes("--message-id");
-  if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
+  if (chosen && existsSync(dir + "/refuse-chosen-id")) fail(1, "aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent");
+  // With the file needs-key, this seat has no encryption key and the conversation holds an encrypted
+  // mail: each mail into it is refused (cli/go/aweb/cmd/aweb/mail_reply.go, mailContinuation). With
+  // needs-key-after-first-try, the encrypted mail arrives after the first try was stored.
+  if ((args[1] === "reply" || args[1] === "send") && (existsSync(dir + "/needs-key") || (existsSync(dir + "/needs-key-after-first-try") && existsSync(dir + "/stored.jsonl")))) fail(2, "words of today: \\u001b[31mthis conversation is encrypted, and this seat has no key", "encrypted_conversation_needs_key");
   // The reply command's refusal of the drafts' ID in a conversation that holds an encrypted mail
   // (cli/go/aweb/cmd/aweb/mail_reply.go, draftsWerePlaintext); with encrypted-after-first-try the
   // encrypted mail arrives after the first try was stored.
-  if (drafts && (existsSync(dir + "/refuse-encrypted-reply") || (existsSync(dir + "/encrypted-after-first-try") && existsSync(dir + "/stored.jsonl")))) { console.error("Error: Live drafts are plaintext: the server has read their text, so a reply that replaces them is not encrypted, and this reply is (by --e2ee, or because its conversation is end-to-end encrypted). Send it without --draft-message-id; nothing was sent"); process.exit(1); }
-  if (args[1] === "reply" && existsSync(dir + "/fail-reply")) { console.error("aweb: the service answered 503"); process.exit(1); }
-  if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
+  if (drafts && (existsSync(dir + "/refuse-encrypted-reply") || (existsSync(dir + "/encrypted-after-first-try") && existsSync(dir + "/stored.jsonl")))) fail(1, "Error: Live drafts are plaintext: the server has read their text, so a reply that replaces them is not encrypted, and this reply is (by --e2ee, or because its conversation is end-to-end encrypted). Send it without --draft-message-id; nothing was sent");
+  if (args[1] === "reply" && existsSync(dir + "/fail-reply")) fail(1, "aweb: the service answered 503");
+  if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); fail(1, "aweb: the service answered 503 database_unavailable"); }
   // A reply under a chosen message ID, as the service and the client settle it (stored.jsonl: the
   // mails that the service keeps): the same body again is sent before (exit 0), another body under
   // the ID is a conflict (exit 2). With unknown-after-store-once the first try is stored and its
@@ -299,8 +312,8 @@ if (args[0] === "channel") {
   // holds every ID.
   const id = args.includes("--message-id") ? args[args.indexOf("--message-id") + 1] : "";
   if (args[1] === "reply" && id) {
-    const conflict = () => { console.error("aweb: message ID " + id + " is taken by another message (another body); nothing was sent; send this message under a new message ID"); process.exit(2); };
-    const unknown = () => { console.error("aweb: the outcome of message " + id + " cannot be told now: aweb: http 503: database_unavailable; send it again under the same message ID"); process.exit(75); };
+    const conflict = () => fail(2, "aweb: message ID " + id + " is taken by another message (another body); nothing was sent; send this message under a new message ID", "message_id_conflict");
+    const unknown = () => fail(75, "aweb: the outcome of message " + id + " cannot be told now: aweb: http 503: database_unavailable; send it again under the same message ID", "unknown_outcome");
     if (existsSync(dir + "/conflict-reply")) conflict();
     if (existsSync(dir + "/unknown-always")) unknown();
     if (existsSync(dir + "/unknown-once")) { require("node:fs").rmSync(dir + "/unknown-once"); unknown(); }
@@ -315,7 +328,7 @@ if (args[0] === "channel") {
   }
   // With the file refuse-waiting, the client refuses a waiting line, as it refuses a wait on the
   // agent itself (exit 2).
-  if (args[1] === "send" && existsSync(dir + "/refuse-waiting") && readFileSync(args[file + 1], "utf8").startsWith("state: waiting")) { console.error("aweb: this mail is a waiting line (state: waiting): --on agent:helper is you, the agent that sends it: a wait on yourself never ends; nothing was sent"); process.exit(2); }
+  if (args[1] === "send" && existsSync(dir + "/refuse-waiting") && readFileSync(args[file + 1], "utf8").startsWith("state: waiting")) fail(2, "aweb: this mail is a waiting line (state: waiting): --on agent:helper is you, the agent that sends it: a wait on yourself never ends; nothing was sent", "waiting_on_itself");
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "show") {
@@ -734,7 +747,7 @@ test("a mail that the channel decrypted gets no draft of any kind, and its reply
   assert.deepEqual([r.drafts, r.draftArgs], [[], []], "no draft, and no client that would send one");
   const id = r.client.at(-1).args.at(-1);
   assert.match(id, UUID_RE);
-  assert.deepEqual(r.client.map((c) => c.args.filter((a) => !a.includes("/"))), [["mail", "ack", "--", MAIL], ["mail", "reply", MAIL, "--body-file", "--message-id", id]]);
+  assert.deepEqual(r.client.map((c) => c.args.filter((a) => !a.includes("/"))), [["mail", "ack", "--", MAIL], ["mail", "reply", MAIL, "--body-file", "--json", "--message-id", id]]);
   assert.equal(r.client.at(-1).body, "Yes.\n");
 
   // The same turn on the same mail with no marks: it is a plain mail, and each kind of draft goes.
@@ -815,6 +828,42 @@ test("a reply that is not sent is kept in the home, and Claude is told where it 
   assert.equal(r.given.length, 2);
   assert.match(r.given[1], /^<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail 11111111-1111-4111-8111-111111111111 was not sent: aweb: the service answered 503\./);
   assert.ok(r.given[1].includes(`mail reply ${MAIL} --body-file ${kept} --message-id ${id}`), "the agent sends it under the same message ID");
+});
+
+// The client's refusal in an end-to-end encrypted conversation, for a seat with no encryption key: the
+// bridge knows it by its code, on stdout, and the words here are not the client's.
+const NEEDS_KEY_NOTICE = `Your reply to the mail ${MAIL} was not sent: encrypted_conversation_needs_key: words of today: [31mthis conversation is encrypted, and this seat has no key. Its text is in `;
+
+test("a reply that the client refuses because the seat cannot encrypt goes one time, is kept, and Claude gets the code and the client's words", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, text(0, "I ask my expert.")]], files: ["needs-key"], ackRetryMs: [30] });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(replyRuns(r).length, 1, "the same reply would be refused again");
+  assert.ok(replyRuns(r)[0].args.includes("--json"), "the code is on stdout with --json alone");
+  assert.ok(r.client.every((c) => !c.args.includes("--plaintext")), "the bridge never chooses plaintext");
+  const id = r.drafts[0].message_id, kept = join(r.home, ".aweb-stream", "unsent", `${MAIL}.${id}.md`);
+  assert.equal(readFileSync(kept, "utf8"), "Yes.\n");
+  assert.equal(r.given.length, 2, r.shown);
+  assert.ok(r.given[1].startsWith(`<channel source="aweb" type="channel" notice="reply_not_sent">\n${NEEDS_KEY_NOTICE}${kept}.`), r.given[1]);
+  assert.match(r.given[1], /The same command is refused again, and the bridge sends it in no other way by itself/);
+  assert.doesNotMatch(r.given[1], /Send it yourself|--plaintext/, "the words that name the flag are the client's, and never the bridge's");
+  assert.ok(r.given[1].endsWith(`The command that was refused: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${MAIL} --body-file ${kept} --message-id ${id}\n</channel>`), r.given[1]);
+  assert.ok(!r.shown.includes("\u001b[31m"), "no control character of the client's words reaches the terminal");
+});
+
+test("a reply that arrived with its answer lost, in a conversation that needs a key by its next try, is kept under its message ID", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, text(0, "I look.")]], files: ["unknown-after-store-once", "needs-key-after-first-try"], ackRetryMs: [30] });
+  const id = r.drafts[0].message_id;
+  assert.deepEqual(replyRuns(r).map(chosenOf), [id, id], r.shown);
+  assert.deepEqual(r.stored.map((m) => m.id), [id]);
+  assert.ok(r.given[1].includes(NEEDS_KEY_NOTICE), r.given[1]);
+  assert.ok(r.given[1].includes("Send it under the same message ID: if an earlier try arrived, nothing is sent again."), r.given[1]);
+});
+
+test("a read line that the client refuses because the seat cannot encrypt is not tried again", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, text(0, "[no reply]")], []], files: ["needs-key"], ackRetryMs: [30], stopAfterMs: 1000 });
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]], r.shown);
+  assert.match(r.shown, /the read line to \S+ is not tried again: encrypted_conversation_needs_key/);
+  assert.equal(r.given.length, 1, "no reply is lost, so Claude is told nothing");
 });
 
 test("a reply of a seat that cannot choose a message ID is kept under the mail's ID alone, and sent with none", async (t) => {
@@ -1476,6 +1525,13 @@ test("the gate: a waiting line that the client refuses to send again (exit 2) is
   const open = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Not asked.")]], shows: [asked], files: ["refuse-waiting"], stopAfterMs: 1500 });
   assert.equal(open.given.length, 1, open.shown);
   assert.deepEqual(runs(open), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, again], open.shown);
+});
+
+test("the gate: a waiting line refused because the seat cannot encrypt still holds: no extra turn, and no idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "[no reply]")], [START, text(0, "Not asked.")]], shows: [WAITING_ON], files: ["needs-key"], stopAfterMs: 1500 });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(runs(r).slice(-2), [`show ${THREAD}`, `send ${THREAD} state: waiting for the review\non: agent:moody-review`], r.shown);
+  assert.doesNotMatch(r.shown, /the client refused the waiting line/);
 });
 
 // The expert's case (db0854d3): an open thread that says "idle" is what the gate is for.

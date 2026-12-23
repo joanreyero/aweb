@@ -81,6 +81,8 @@ type idProxy struct {
 	// from a server that does not say whether the conversation holds an
 	// encrypted mail.
 	long bool
+	// hidden refuses each read of a conversation, with a 403.
+	hidden bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 }
@@ -106,7 +108,8 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
-	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
+	conversation := r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
+	long, hidden := p.long && conversation, p.hidden && conversation
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -134,6 +137,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case read && failReads:
 		http.Error(w, `{"detail":"the read failed"}`, http.StatusInternalServerError)
+		return
+	case hidden:
+		http.Error(w, `{"detail":"Forbidden"}`, http.StatusForbidden)
 		return
 	}
 	request, err := http.NewRequestWithContext(r.Context(), r.Method, p.backend+r.URL.RequestURI(), bytes.NewReader(body))
