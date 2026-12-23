@@ -49,3 +49,38 @@ not replace the full run.
 - **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`:
   0 green, 1 red, 2 no merge base, 5 not started for the load, 6 green but the
   change needs the full gate. `make` gives 2 for each of them but 0.
+
+## The daily merge of upstream
+
+`scripts/fork-daily-merge` brings the newest code of awebai/aweb,
+`one-organisation`, into our line. It is made for a timer: a few runs each night,
+on one machine. One run does one step and ends; a second run at the same state
+does nothing new. Its head comment holds the steps, `STOP_RULES` in it holds what
+a script may not merge alone, and `--help` holds the options.
+
+- **A merge with no clash and no stop rule** becomes a merge commit on
+  `agents/juan-daily-<date>` and a pull request, at most one for each date. A
+  later run merges it as a merge commit when its `full-run` is green.
+- **All else starts one agent,** `dumbledore-juan-daily-<date>`, with the facts: a
+  clash, a stop rule, a red run. The script never touches what an agent or a
+  person pushed.
+- **To hold a daily merge,** make its pull request a draft. A merge by hand uses a
+  branch `agents/juan-daily-<date>` too: the script sees no other name.
+- **The way back** is in the text of each merged pull request: `pin=<commit>`, the
+  newest commit of our line with a green `full-run` before the merge.
+- **Command line:** `scripts/fork-daily-merge`, with no argument on our machines.
+  `--dry-run` says the step and writes only in `--cache`. The others have our
+  values as defaults: `--repo`, `--ours`, `--upstream`, `--theirs`, `--max-both`
+  (40), `--aweb`, `--organisation` (the folder with `aweb-org.yaml`), `--cache`,
+  `--date`.
+- **Exit codes:** 0 it did its step, or there was nothing to do (also at a clash,
+  a red run, or when another run holds the lock); 1 a fault that a person must
+  see: git, GitHub or aweb failed, or the runner gave no result; 2 wrong use. The
+  next run starts again from the state, so one 1 can be a short network fault.
+- **It writes** one line for each step to standard output, and a line `FAULT:` to
+  standard error. In `~/.cache/fork-daily-merge/` (about 150 MB): `repo.git`,
+  `lock` and `state.json`, the last agent that it started. Without that folder it
+  starts again from GitHub.
+- **Its unit needs** `git`, `gh` (its login pushes and merges) and a real `node`
+  on `PATH`, not a shim; `KillMode=process`, or the end of the unit can end the
+  agent that it started; and no time limit below 45 minutes.
