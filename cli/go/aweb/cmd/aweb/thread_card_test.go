@@ -150,12 +150,38 @@ func TestReadCardTask(t *testing.T) {
 	}
 }
 
+// The card names the agent's newest dropped or moved line, and says whether
+// the person wrote after it.
+func TestMatterOfNamesItsEscape(t *testing.T) {
+	person, agent, _, _ := stateWorld()
+	const other = "11111111-2222-3333-4444-555555555555"
+	dropped, moved := plainMailOf("d", agent, person, "dropped: Not needed"), plainMailOf("v", agent, person, "moved: "+other)
+	for _, c := range []struct {
+		name string
+		rows []awid.InboxMessage
+		want *threadEscape
+	}{
+		{"none", nil, nil},
+		{"dropped", []awid.InboxMessage{dropped}, &threadEscape{"dropped", "Not needed", "d", true}},
+		{"the newest", []awid.InboxMessage{dropped, moved}, &threadEscape{"moved", other, "v", true}},
+		{"the person wrote after it", []awid.InboxMessage{dropped, plainMailOf("p", person, agent, "I still want it.")}, &threadEscape{"dropped", "Not needed", "d", false}},
+		{"moved to itself", []awid.InboxMessage{plainMailOf("v", agent, person, "moved: thread")}, nil},
+	} {
+		matter := matterOfRows(resolveRows(person, agent, c.rows...))
+		if !reflect.DeepEqual(matter.escape, c.want) || matter.escaped != (c.want != nil && c.want.Holds) || len(matter.openPoints()) != 2 {
+			t.Errorf("%s: %+v, escaped %t; want %+v, and the points still open", c.name, matter.escape, matter.escaped, c.want)
+		}
+	}
+}
+
 func TestFormatThreadCard(t *testing.T) {
 	card := threadCard{ConversationID: "c1", Title: "Fix\x1b the count", ParentConversationID: ptr("c0"),
 		Task:     &cardTask{Item: "task-1", Read: taskRead, Name: ptr("The count"), State: ptr("in_progress")},
 		Question: &cardQuestion{MessageID: "m1"},
 		Agents:   []cardAgent{{"dev", ptr("working"), ptr(true)}, {"new", nil, nil}},
-		Threads:  []cardThread{{"c2", "The review", false}, {"c3", "The plan", true}}}
+		Threads:  []cardThread{{"c2", "The review", false}, {"c3", "The plan", true}},
+
+		DroppedOrMoved: &threadEscape{"dropped", "Not needed", "d1", false}}
 	card.Owed = owedIn(card)
 	card.CannotTell = []untoldThing{{owedAgent, "whether new runs is not known now"}}
 	want := `Fix\x1b the count
@@ -166,6 +192,7 @@ func TestFormatThreadCard(t *testing.T) {
   Agent started for it: new (state not known)
   Thread under it: The review (c2, open)
   Thread under it: The plan (c3, resolved)
+  Its agent said dropped: Not needed (message d1; the person wrote after it)
 Owed now:
   - an answer to the open question m1
   - the Task task-1, which is in progress

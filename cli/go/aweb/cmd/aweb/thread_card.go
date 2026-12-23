@@ -48,6 +48,9 @@ type threadCard struct {
 	Agents     []cardAgent  `json:"agents"`
 	Threads    []cardThread `json:"threads"`
 	Owed       []owedThing  `json:"owed"`
+	// DroppedOrMoved is the agent's newest dropped or moved line, or null. It
+	// changes nothing in Owed.
+	DroppedOrMoved *threadEscape `json:"dropped_or_moved"`
 	// CannotTell is what could not be read: a thread with nothing in Owed and
 	// something here is not a thread in which nothing is owed.
 	CannotTell []untoldThing `json:"cannot_tell"`
@@ -185,6 +188,7 @@ func readThreadCard(ctx context.Context, c messaging, conversationID string) (th
 		ConversationID: conversationID,
 		Title:          threadTitle(rows, threadLines(person, state.partyPair(), c.identity())),
 		OpenPoints:     append([]string{}, matter.openPoints()...),
+		DroppedOrMoved: matter.escape,
 	}
 	var task, agents, threads []untoldThing
 	record, recordErr := agentRecordOf(c.Home)
@@ -389,6 +393,13 @@ func formatThreadCard(v any) string {
 			state = "resolved"
 		}
 		fmt.Fprintf(&sb, "  Thread under it: %s (%s, %s)\n", termtext.Line(thread.Title), termtext.Line(thread.ConversationID), state)
+	}
+	if line := card.DroppedOrMoved; line != nil {
+		fmt.Fprintf(&sb, "  Its agent said %s: %s (message %s", line.Line, termtext.Line(line.Value), termtext.Line(line.MessageID))
+		if !line.Holds {
+			sb.WriteString("; the person wrote after it")
+		}
+		sb.WriteString(")\n")
 	}
 	if card.Resolved {
 		sb.WriteString("  This thread is resolved.\n")
