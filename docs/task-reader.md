@@ -167,8 +167,8 @@ projects of their own may give each item's as `project`, `{"slug": ..., "name":
 - **The client** (`cli/go/aweb/cmd/aweb/task_reader.go`) reads `kind`, `name`,
   `state`, `waitsForPerson` and `reason`.
 - **The app** reads the whole item. The fields are those of its `taskSystem` read
-  (`docs/contracts-pending.md` of `awebai/aweb-ui`, revisions 56, 71, 72 and 84),
-  with two changes: `waiting` and `dropped` are states of their own, and a
+  (the pending contracts of `awebai/aweb-ui`, revisions 56, 71, 72 and 84), with
+  two changes: `waiting` is a state of its own, apart from `todo`, and a
   `project` has a `state`, `waitsForPerson` and `reason`.
 
 ## An adapter
