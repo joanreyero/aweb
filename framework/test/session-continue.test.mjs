@@ -174,9 +174,16 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   oats("launch-config", "set", "stream", "--file", cfgFile, "--dir", fx.dep);
   t.after(() => { spawnSync(process.execPath, [CLI, "stop", "seat"], { cwd: fx.dep, env: fx.env, stdio: "ignore" }); });
   const { home } = oats("spawn", "dev", "--name", "seat", "--launch-config", "stream");
-  const live = (name) => join(home, ".oats", "live", name), wait = () => new Promise((r) => setTimeout(r, 300));
-  const launches = () => readFileSync(logFile, "utf8").trim().split("\n");
-  await wait();
+  const live = (name) => join(home, ".oats", "live", name);
+  const launches = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n") : []);
+  /** Waits until the nth program runs and has said what it does (a start removes what the last one said). */
+  const launched = async (n) => {
+    for (const end = Date.now() + 60_000; launches().length < n || !existsSync(live("runner.json"));) {
+      assert.ok(Date.now() < end, `the program ${n} does not run: ${launches().join("; ")}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await launched(1);
   const sid = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
   writeClaudeTranscript(home, sid);
   assert.deepEqual(oats("instance", "rest", "--running").agents, [{ agent: "seat", needs: false, due: false, reason: "needs no restart" }]);
@@ -199,7 +206,7 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   const again = oats("start", "seat", "--continue", "--no-turn");
   assert.equal(again.resume.sessionId, sid);
   assert.equal(existsSync(live("hold.json")), false, "the start ends the hold");
-  await wait();
+  await launched(2);
   assert.match(launches().at(-1), new RegExp(`--resume ${sid} .*\\[\\]$`), "it starts with no prompt, so with no turn");
   const { text } = JSON.parse(readFileSync(live("notices/waiting.json"), "utf8"));
   assert.match(text, /^Your program was started again at .* with your conversation/);
@@ -208,7 +215,7 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   // Two of them in a row find the same conversation, and still make one notice.
   oats("stop", "seat");
   assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
-  await wait();
+  await launched(3);
   assert.equal(launches().length, 3);
 
   // Somebody's stop is a stop: a hold that a dead restart left does not start the agent again.
