@@ -108,8 +108,8 @@ func newMailSyncCmd() *cobra.Command {
 			"cursor; then every line of `aweb events stream --json`, and the mail line of\n" +
 			"each mail that comes in. With --since CURSOR, the cursor of the newest synced\n" +
 			"line, a catch-up prints only the mails that are newer. A replay line comes\n" +
-			"first when the cursor is not served: what follows, up to the next synced line,\n" +
-			"can be mail that the program has. A mail that cannot be\n" +
+			"first without a cursor, or when it is not served: what follows, up to the next\n" +
+			"synced line, can be mail that the program has. A mail that cannot be\n" +
 			"verified or read is a withheld line in place of its mail line: its message_id,\n" +
 			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
 			"line has no preview, sender or subject, and a title only when the client\n" +
@@ -173,8 +173,8 @@ type (
 		Code           string `json:"code"`
 	}
 	// syncReplayLine says that the lines up to the next synced line can be of
-	// mails that the program has: the cursor that it gave, or the one of the
-	// change stream, is not served.
+	// mails that the program has: it gave no cursor, or the cursor that it
+	// gave, or the one of the change stream, is not served.
 	syncReplayLine struct {
 		Type string `json:"type"`
 	}
@@ -1786,14 +1786,16 @@ const (
 	syncCursorFormBeforeLines = "s1"
 )
 
-// startFrom starts the process from the program's cursor since, or from
-// nothing when there is none. With one that it does not take it starts from
-// nothing too, and that is a replay: the program may have a copy.
+// startFrom starts the process from the program's cursor since. With none, or
+// with one that it does not take, it starts from nothing, and that is a replay.
 func (s *mailSync) startFrom(since string) {
 	since = strings.TrimSpace(since)
-	if taken := s.takeCursor(since); since != "" && !taken {
+	if s.takeCursor(since) {
+		return
+	}
+	s.dueReplay()
+	if since != "" {
 		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
-		s.dueReplay()
 	}
 }
 

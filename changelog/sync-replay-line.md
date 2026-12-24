@@ -1,5 +1,5 @@
-- `aweb mail sync` prints `{"type":"replay"}` before a catch-up that it makes
-  because a cursor is not served: the `--since` is not one of this person and
-  team, or the person's stream of mail changes skipped changes after its own
-  cursor. The lines up to the next `synced` line can be mail that the program
-  has. Before, only stderr said so. A start with no `--since` prints none.
+- `aweb mail sync` prints `{"type":"replay"}` before a catch-up that can repeat
+  mail that the program has: at a start with no `--since`, or with one that is
+  not a cursor of this person and team, and when the person's stream of mail
+  changes skipped changes after its own cursor. The next `synced` line ends it.
+  Before, only stderr said some of this.

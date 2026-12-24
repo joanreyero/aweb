@@ -17,11 +17,10 @@ func kindsOf(t *testing.T, out *syncBuffer) (kinds []string) {
 	return kinds
 }
 
-// A start with a cursor that is not one of this person and team reads every
-// thread whole, and says so before the first of them. A start with a cursor
-// that it takes, or with none, says nothing: the program gave no copy that is
-// read again.
-func TestMailSyncSaysReplayForACursorThatItDoesNotTake(t *testing.T) {
+// A start with no cursor, or with one that is not of this person and team,
+// reads every thread whole, and says so before the first of them. A start with
+// a cursor that it takes says nothing: what follows is newer.
+func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 	mails := []awid.InboxMessage{syncMailAt("m-1", "c-1", 1, awid.Verified)}
 	whole := []string{"thread", "mail", "synced"}
 	s, _, _ := testSync()
@@ -33,7 +32,7 @@ func TestMailSyncSaysReplayForACursorThatItDoesNotTake(t *testing.T) {
 		{"a cursor of upstream's sync", "s2." + s.scope + ".abc", append([]string{"replay"}, whole...)},
 		{"its own cursor", syncCursor(s.scope, syncTime(syncTestTime(1))), whole},
 		{"its own cursor of nothing", syncCursor(s.scope, time.Time{}), whole},
-		{"no cursor", " ", whole},
+		{"no cursor", " ", append([]string{"replay"}, whole...)},
 	} {
 		s, out, errOut := testSync()
 		s.startFrom(c.since)
@@ -49,7 +48,8 @@ func TestMailSyncSaysReplayForACursorThatItDoesNotTake(t *testing.T) {
 				t.Errorf("%s: a later catch-up printed %v", c.name, got)
 			}
 		}
-		if said, want := errOut.String() != "", c.want[0] == "replay"; said != want {
+		// Only a cursor that was given and not taken is a word on stderr.
+		if said, want := errOut.String() != "", c.want[0] == "replay" && c.name != "no cursor"; said != want {
 			t.Errorf("%s: stderr says %q", c.name, errOut)
 		}
 	}

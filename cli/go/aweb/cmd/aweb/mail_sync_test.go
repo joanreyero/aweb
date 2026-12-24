@@ -374,7 +374,7 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	first := startMailSync(t, asFounder...)
 	start := first.until("synced line", lineIs("synced"))
 	first.until("open stream", lineIs("connected"))
-	want := []string{"ready", "thread " + threadA, "mail " + a1, "mail " + a2, "thread " + threadB, "mail " + b1, "synced"}
+	want := []string{"ready", "replay", "thread " + threadA, "mail " + a1, "mail " + a2, "thread " + threadB, "mail " + b1, "synced"}
 	if got := shape(start); !slices.Equal(got, want) {
 		t.Fatalf("the first start printed\n%v\nwant\n%v", got, want)
 	}
