@@ -80,6 +80,10 @@ func TestReadCardTask(t *testing.T) {
 	is("an organisation that cannot be read", readCardTask(t.Context(), func() (*orgDefinition, error) { return nil, errors.New("no\nrecord") }, "task-1"), cardTask{Read: taskReadFails, why: "no record"})
 	o.nameTaskReader(t, taskReaderScript(t, `echo '{"kind":"task","name":"Fix the count","state":"in_progress","waitsForPerson":false,"reason":null,"steps":[{"name":"Find it","state":"done"},{"name":" Mend it ","state":"in_progress"},{"name":"Test it","state":"in_progress"}]}'`))
 	is("the item", read(), cardTask{Read: taskRead, Name: ptr("Fix the count"), State: ptr("in_progress"), Step: ptr("Mend it")})
+	long := strings.Repeat("é", 300)
+	o.nameTaskReader(t, taskReaderScript(t, `echo '{"kind":"task","name":"`+long+`","state":"in_progress","reason":"`+long+`","steps":[{"name":"`+long+`","state":"in_progress"}]}'`))
+	name, step := long[:2*(nameMax-1)]+"…", long[:2*(stepNameMax-1)]+"…"
+	is("long names", read(), cardTask{Read: taskRead, Name: &name, State: ptr("in_progress"), Step: &step, Reason: &name})
 	o.nameTaskReader(t, taskReaderScript(t, "exit 44\n"))
 	is("no such item", read(), cardTask{Read: taskNotFound})
 	o.nameTaskReader(t, taskReaderScript(t, "exit 1\n"))
@@ -115,30 +119,6 @@ func TestStarted(t *testing.T) {
 	}
 	if got, err := ready(); got != "ready" || err != nil {
 		t.Errorf("a read that was ready: %q, %v", got, err)
-	}
-}
-
-// The card names the agent's newest dropped or moved line, and says whether
-// the person wrote after it.
-func TestMatterOfNamesItsEscape(t *testing.T) {
-	person, agent, _, _ := stateWorld()
-	const other = "11111111-2222-3333-4444-555555555555"
-	dropped, moved := plainMailOf("d", agent, person, "dropped: Not needed"), plainMailOf("v", agent, person, "moved: "+other)
-	for _, c := range []struct {
-		name string
-		rows []awid.InboxMessage
-		want *threadEscape
-	}{
-		{"none", nil, nil},
-		{"dropped", []awid.InboxMessage{dropped}, &threadEscape{"dropped", "Not needed", "d", true}},
-		{"the newest", []awid.InboxMessage{dropped, moved}, &threadEscape{"moved", other, "v", true}},
-		{"the person wrote after it", []awid.InboxMessage{dropped, plainMailOf("p", person, agent, "I still want it.")}, &threadEscape{"dropped", "Not needed", "d", false}},
-		{"moved to itself", []awid.InboxMessage{plainMailOf("v", agent, person, "moved: thread")}, nil},
-	} {
-		matter := matterOfRows(resolveRows(person, agent, c.rows...))
-		if !reflect.DeepEqual(matter.escape, c.want) || matter.escaped != (c.want != nil && c.want.Holds) || len(matter.openPoints()) != 2 {
-			t.Errorf("%s: %+v, escaped %t; want %+v, and the points still open", c.name, matter.escape, matter.escaped, c.want)
-		}
 	}
 }
 

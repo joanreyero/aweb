@@ -61,14 +61,18 @@ type threadCard struct {
 	Agents     []cardAgent  `json:"agents"`
 	Threads    []cardThread `json:"threads"`
 	Owed       []owedThing  `json:"owed"`
-	// DroppedOrMoved is the agent's newest dropped or moved line, or null. In a
-	// thread that moved, nothing is owed. A dropped line changes nothing.
+	// DroppedOrMoved is the agent's newest dropped or moved line, or null
+	// (personSide.escape). In a thread that moved, nothing is owed. A dropped
+	// line changes nothing.
 	DroppedOrMoved *threadEscape `json:"dropped_or_moved"`
 	// CannotTell is what could not be read: a thread with nothing in Owed and
 	// something here is not a thread in which nothing is owed.
 	CannotTell []untoldThing `json:"cannot_tell"`
 	// withPerson: the person is in the thread, and is not the reader.
-	withPerson bool
+	// personUnknown: who the person is, was not found.
+	withPerson, personUnknown bool
+	// reopened: Message is the person's reopen.
+	reopened bool
 }
 
 // cardTask is the item that the thread's Task line names. Name, State, Step
@@ -239,7 +243,6 @@ func readThreadCard(ctx context.Context, c messaging, conversationID string) (th
 func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid.InboxMessage, state threadState, reads cardReads) threadCard {
 	known := c.threadPersonID(ctx)
 	person, pair := resolveThreadPersonID(rows, known), state.partyPair()
-	matter := matterOf(conversationID, rows, person, pair, c.identity())
 	root := countedThreadOf(conversationID, threadTitle(rows, threadLines(known, pair, c.identity())), rows, state, person, c.identity(), time.Now())
 	readItem := func(item string) cardTask { return readCardTask(ctx, reads.organisation, item) }
 	// The thread's own Task is most often its own matter: it is read at once.
@@ -280,8 +283,12 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 		ParentCheck:    state.ParentCheck,
 		OpenPoints:     append([]string{}, root.points...),
 		Threads:        []cardThread{},
-		DroppedOrMoved: matter.escape,
 		withPerson:     withPerson,
+		personUnknown:  person == "",
+		reopened:       root.reopened,
+	}
+	if root.escape.Line != "" {
+		card.DroppedOrMoved = &root.escape
 	}
 	if state.ParentConversationID != "" {
 		card.ParentConversationID = &state.ParentConversationID
@@ -300,7 +307,7 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 		card.Threads = append(card.Threads, cardThread{ConversationID: thread.id, Title: thread.title, Open: opens(tree.debts(thread)), Resolved: thread.resolved})
 	}
 	card.Owed, card.CannotTell = tree.debts(root)
-	if root.movedTo == "" && !root.archived {
+	if root.movedTo() == "" && !root.archived {
 		card.CannotTell = append(card.CannotTell, untold...)
 	}
 	card.Open = opens(card.Owed, card.CannotTell)
@@ -309,10 +316,10 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 
 // movedTo is the thread that the card's matter moved to, or "".
 func (c threadCard) movedTo() string {
-	if line := c.DroppedOrMoved; line != nil && line.Line == "moved" && line.Holds {
-		return line.Value
+	if c.DroppedOrMoved == nil {
+		return ""
 	}
-	return ""
+	return c.DroppedOrMoved.movedTo()
 }
 
 // titleMax is the longest title of a title line, in code points: an app cuts
@@ -489,7 +496,7 @@ func (t *cardTask) said() string {
 }
 
 func (o owedThing) said() string {
-	id, name := termtext.Line(o.ID), termtext.Line(o.Name)
+	id, name := termtext.Line(o.ID), cutText(termtext.Line(o.Name), nameMax)
 	switch o.Kind {
 	case owedQuestion:
 		return "an answer to the open question " + id

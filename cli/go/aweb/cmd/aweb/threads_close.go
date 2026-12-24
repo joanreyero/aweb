@@ -227,9 +227,10 @@ func defaultReadSpawnCard(ctx context.Context, conversationID string) *threadCar
 }
 
 // turnCard is the answer of `thread card --turn`: what the stream bridge asks
-// at the start and at the end of an agent's turn on a mail of its thread. Card
-// is there only for a thread with the person, where threads close by
-// themselves. Text is the card in the few lines that an agent gets, and Brief
+// at the start and at the end of an agent's turn on a mail of its thread.
+// ThreadsClose is the organisation's switch, and nothing else. Card is there only
+// for a thread with the person, where threads close by themselves: with the
+// switch on and no Card, what is owed cannot be told. Text is the card in the few lines that an agent gets, and Brief
 // its Task and what is owed in one line, which the bridge keeps from a turn's
 // end: the card of the next turn's start has less time.
 type turnCard struct {
@@ -247,8 +248,13 @@ func turnCardOf(card threadCard, reads cardReads) turnCard {
 	if errors.Is(err, context.DeadlineExceeded) {
 		on = saysThreadsClose(reads.folder)
 	}
-	if !on || !card.withPerson {
+	switch {
+	case !on:
 		return turnCard{}
+	case card.personUnknown:
+		return turnCard{ThreadsClose: true, Text: card.turnText()}
+	case !card.withPerson:
+		return turnCard{ThreadsClose: true}
 	}
 	return turnCard{ThreadsClose: true, Text: card.turnText(), Brief: card.brief(), Card: &card}
 }
@@ -281,7 +287,7 @@ func formatTurnCard(v any) string { return v.(turnCard).Text }
 func (c threadCard) turnText() string {
 	var text strings.Builder
 	line := func(name, value string) { fmt.Fprintf(&text, "%s: %s\n", name, value) }
-	line("Thread", cmp.Or(termtext.Line(c.Title), "(untitled)"))
+	line("Thread", cmp.Or(cutText(termtext.Line(c.Title), nameMax), "(untitled)"))
 	if c.ParentConversationID != nil {
 		line("Under thread", termtext.Line(*c.ParentConversationID))
 	}
@@ -291,13 +297,16 @@ func (c threadCard) turnText() string {
 	line("Owed now, beside your answer", c.owedBeside())
 	var untold []string
 	for _, thing := range c.CannotTell {
-		untold = append(untold, thing.Kind+" ("+termtext.Line(thing.Why)+")")
+		untold = append(untold, thing.Kind+" ("+cutText(termtext.Line(thing.Why), nameMax)+")")
 	}
 	if len(untold) > 0 {
 		line("Not known now", strings.Join(untold, "; "))
 	}
 	if moved := c.movedTo(); moved != "" {
 		line("Its matter moved to thread", termtext.Line(moved))
+	}
+	if c.reopened {
+		text.WriteString("The person reopened this thread, and wrote nothing else.\n")
 	}
 	text.WriteString(threadsCloseRule + "\n")
 	return text.String()
