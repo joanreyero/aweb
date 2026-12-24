@@ -107,7 +107,9 @@ func newMailSyncCmd() *cobra.Command {
 			"that it reads and a mail line for each of its mails; then a synced line with a\n" +
 			"cursor; then every line of `aweb events stream --json`, and the mail line of\n" +
 			"each mail that comes in. With --since CURSOR, the cursor of the newest synced\n" +
-			"line, a catch-up prints only the mails that are newer. A mail that cannot be\n" +
+			"line, a catch-up prints only the mails that are newer. A replay line comes\n" +
+			"first when the cursor is not served: what follows, up to the next synced line,\n" +
+			"can be mail that the program has. A mail that cannot be\n" +
 			"verified or read is a withheld line in place of its mail line: its message_id,\n" +
 			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
 			"line has no preview, sender or subject, and a title only when the client\n" +
@@ -169,6 +171,12 @@ type (
 		ConversationID string `json:"conversation_id"`
 		CreatedAt      string `json:"created_at"`
 		Code           string `json:"code"`
+	}
+	// syncReplayLine says that the lines up to the next synced line can be of
+	// mails that the program has: the cursor that it gave, or the one of the
+	// change stream, is not served.
+	syncReplayLine struct {
+		Type string `json:"type"`
 	}
 	syncSyncedLine struct {
 		Type   string `json:"type"`
@@ -275,6 +283,10 @@ type mailSync struct {
 	// follower may have missed some (askLines). linesAlways, that every
 	// catch-up does: the follower has stopped. Both under mu.
 	linesDue, linesAlways bool
+	// replayDue says that the next catch-up begins with a replay line
+	// (dueReplay). Under mu. replaying says that one has, and that no synced
+	// line has ended it yet.
+	replayDue, replaying bool
 	// beforeLines says that the program's cursor is of a client that did not
 	// know quiet lines, until a catch-up has read them.
 	beforeLines bool
@@ -418,9 +430,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	started := membershipOf(m)
 	s.team, s.membership = started.team, &started
 	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team)
-	if since = strings.TrimSpace(since); since != "" && !s.takeCursor(since) {
-		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
-	}
+	s.startFrom(since)
 	if !s.emit(syncReadyLine{Type: "ready", V: mailSyncVersion, Team: s.team}) {
 		m.Close()
 		return s.failed()
@@ -892,19 +902,43 @@ func (s *mailSync) printThread(ctx context.Context, r syncReader, mail awid.Inbo
 // each row of the list that the process reads, and the mails that are newer
 // than the cursor less the overlap; the list is read until its rows are older
 // than that. It prints the error line of a read that fails, and no synced
-// line then.
+// line then. When a replay is due, its line comes first; a replay whose read
+// fails goes on in the next catch-up, with no second line.
 func (s *mailSync) catchUp(ctx context.Context, r syncReader) error {
 	s.lastCatchUp = time.Now()
+	if s.takeReplay() {
+		s.replaying = true
+		if !s.emit(syncReplayLine{Type: "replay"}) {
+			return s.failed()
+		}
+	}
 	err := s.readThreads(ctx, r)
 	if err != nil {
 		s.readError(err)
 		return err
 	}
-	s.caughtUp = true
+	s.caughtUp, s.replaying = true, false
 	if !s.synced() {
 		return s.failed()
 	}
 	return nil
+}
+
+// dueReplay has the next catch-up begin with a replay line. The line comes
+// with the catch-up, so that the next synced line, which ends the replay for
+// the program, is the one of that catch-up.
+func (s *mailSync) dueReplay() {
+	s.mu.Lock()
+	s.replayDue = true
+	s.mu.Unlock()
+}
+
+func (s *mailSync) takeReplay() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	due := s.replayDue
+	s.replayDue = false
+	return due
 }
 
 // synced prints a synced line (syncedCursor).
@@ -1341,7 +1375,8 @@ func (s *mailSync) holding() bool {
 // the others, so no mail that keeps failing, or waiting, keeps them back. A
 // mail that the service no longer gives is held no more, with a word on stderr.
 // progress says whether a mail left the held ones. When one did, and a
-// catch-up has run, it prints a synced line whose cursor has moved.
+// catch-up has run, it prints a synced line whose cursor has moved, but not
+// in a replay, which ends with its own.
 func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
 	s.mu.Lock()
 	batch := make([]syncArrival, 0, len(s.held))
@@ -1381,7 +1416,7 @@ func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, 
 			progress = true
 		}
 	}
-	if progress && s.caughtUp && s.syncedCursor() != s.cursor && !s.synced() {
+	if progress && s.caughtUp && !s.replaying && s.syncedCursor() != s.cursor && !s.synced() {
 		return progress, s.failed()
 	}
 	return progress, err
@@ -1748,6 +1783,17 @@ const (
 	syncCursorForm            = "s3"
 	syncCursorFormBeforeLines = "s1"
 )
+
+// startFrom starts the process from the program's cursor since, or from
+// nothing when there is none. With one that it does not take it starts from
+// nothing too, and that is a replay: the program may have a copy.
+func (s *mailSync) startFrom(since string) {
+	since = strings.TrimSpace(since)
+	if taken := s.takeCursor(since); since != "" && !taken {
+		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
+		s.dueReplay()
+	}
+}
 
 // takeCursor starts the process from the program's cursor since. It returns
 // false for one that is not of this person and team, and starts from nothing.

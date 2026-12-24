@@ -543,6 +543,9 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	start = fourth.until("synced line", lineIs("synced"))
 	mailOf(t, start, a1)
 	mailOf(t, start, e1)
+	if got := shape(start); !slices.Equal(got[:2], []string{"ready", "replay"}) || countIn(got, "replay") != 1 {
+		t.Fatalf("a start with a cursor of another copy printed %v; want one replay line after the ready line", got)
+	}
 	if said := fourth.stderr.String(); !strings.Contains(said, "cursor") {
 		t.Fatalf("a cursor of another copy was taken in silence: %q", said)
 	}

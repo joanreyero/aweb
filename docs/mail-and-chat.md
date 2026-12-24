@@ -703,6 +703,17 @@ may be sent: the next catch-up shows whether it is there.
    2 minutes before it, so a mail line can come two times. After the cursor
    of a client of before the quiet lines (6), the first catch-up also reads
    each thread that has one whole, because that client printed none of them.
+   **`{"type":"replay"}`** comes first, before the first line of a catch-up,
+   when the cursor is not served: the `--since` that the program gave is not a
+   cursor of this command for this person in this team, or the passive stream
+   (5) skipped changes after its own cursor (the service keeps them for some
+   days). What follows, up to the next `synced` line, can be mail that the
+   program has, so it takes each line by its ID, as always (below). After a
+   `--since` that is not taken, it is every thread, whole. In a process that
+   runs, it is what is newer than the last `synced` cursor and the quiet lines
+   since then, so mail that the program does not have yet comes there too. A
+   replay whose read fails goes on with the next catch-up: it has one line, and
+   no `synced` line comes before its own. A start with no `--since` prints none.
 4. Then it goes on: every line of `aweb events stream --json` as that command
    prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
    …), except what nobody checked of an `actionable_mail` line (below), and
@@ -735,7 +746,8 @@ may be sent: the next catch-up shows whether it is there.
    most: then a notice whose thread's state was not read prints its `mail`
    line alone, and any other mail is left to a catch-up, which the process
    asks for. A mail that this client cannot decrypt is no notice. A stream
-   that skipped changes (a `reset` after a cursor) asks for a catch-up.
+   that skipped changes (a `reset` after a cursor) asks for a catch-up, which
+   is a replay (3).
    That stream renews at each deadline, and one that fails opens again after
    1 s, twice as long each time, up to 1 minute: the rest goes on without it.
    One that ended by itself less than 1 s after it opened is renewed only 1 s
