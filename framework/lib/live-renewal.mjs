@@ -23,7 +23,7 @@ import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-
 import { finishSwap, LIVE_DIR, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
-import { OLD_BRIDGE, readRunner, recordFailure, recordRenewal } from "./renewal-record.mjs";
+import { programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
 
 export const SOURCES_UNREACHABLE = "sources_unreachable";
 
@@ -84,7 +84,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
 }
 
 async function renewHome(ctx, root, { name, home }, opts) {
-  if (providerHomeTrust(home)) return kept(home, name, ["its files are the session provider's"]);
+  if (providerHomeTrust(home)) return kept(home, name, [], ["its files are the session provider's: no renewal reaches them"]);
   if (existsSync(join(home, LIVE_DIR))) holding(name, home, () => finishSwap(home));
   const plan = await prepare(ctx, root, name, opts, { planOnly: true });
   try {
@@ -93,8 +93,8 @@ async function renewHome(ctx, root, { name, home }, opts) {
     const respawn = plan.plan.kept.filter((row) => row.needsRespawn).map((row) => row.reason);
     const moves = modules.length || added.length || removed.length || soul?.moved || topLevelThreads || teamTopLevelThreads;
     // Only a Claude Code agent is told of new rules in its next turn: another keeps the ones it knows.
-    if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return kept(home, name, [...old, "its program is told of no new rules"], respawn);
-    const restart = () => [...new Set([...old, ...(readRunner(home) ? [] : [OLD_BRIDGE])])];
+    if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return kept(home, name, [...old, UNTOLD], respawn);
+    const restart = () => [...new Set([...old, ...programReasons(home)])];
     if (!moves) {
       // The notice is made again from the home: a run that died before it wrote one is mended here.
       const notice = hasNotices(home) ? holding(name, home, () => writeNotice(home)) : null;

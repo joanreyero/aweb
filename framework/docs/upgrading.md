@@ -316,13 +316,18 @@ agent or more: the others are done, and the exit status is 1), with `code:
 "sources_unreachable"` when a repository did not answer. An agent's is
 `renewed`, `current` or `failed`.
 
-Only a Claude Code agent is told of new rules in its next turn. For another
-harness nothing moves, and the agent needs a restart. The files of a home on a
-session provider are the provider's: they do not move here either.
+Only a Claude Code agent behind the stream bridge is told of new rules in its
+next turn. The others:
 
-A program from before the notices (an `old bridge`) gets its new files, and is
-told nothing until its next start. The notice then holds the whole difference
-since that program started.
+- A program from before the notices (an `old bridge`) gets its new files, and is
+  told nothing until its next start. The notice then holds the whole difference
+  since that program started.
+- A Claude that still gives no notices after such a start (one on its own
+  screen) needs a restart each time that its rules changed. It reads its home
+  again as it starts.
+- For another harness nothing moves, and the agent needs a restart.
+- The files of a home on a session provider are the provider's: no renewal
+  reaches them, and the row says so.
 
 ### The quiet restart
 
@@ -337,6 +342,11 @@ The program that runs the agent says what it waits for (`.oats/live/runner.json`
 which the stream bridge writes). For one that says nothing, nobody knows it: that
 agent does not count as quiet, and only the 24 hours make it due.
 
+What an agent needs is what the last renewal recorded, so run `--live` first.
+
+- **A restart that brings nothing is not made.** What only a new agent gets (a
+  module whose upgrade hook refuses the move) is named, and the agent is left
+  as it is.
 - **The conversation goes on, or nothing is stopped.** An agent whose
   conversation cannot be found is left as it is, and named as failed. It never
   starts with an empty one.

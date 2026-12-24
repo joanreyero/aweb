@@ -8362,8 +8362,9 @@ export function resumeConversation(home, meta) {
  *  last one said (runner.json); any other gets the ordinary prompt. */
 function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
   try {
-    const runner = recordStart(home);
-    if (!conversation) { forgetNotices(home); return { turnless: false, runner: false }; }
+    const { runner, mute } = recordStart(home);
+    // (One that gives no notices reads its home again as it starts, and its prompt says so.)
+    if (!conversation || mute) { forgetNotices(home); return { turnless: false, runner: false }; }
     writeNotice(home, { restart: { at: startedAt }, stopped: true });
     return { turnless: noTurn && runner !== null, runner: runner !== null };
   } catch (e) {

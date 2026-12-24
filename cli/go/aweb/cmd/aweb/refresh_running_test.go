@@ -177,7 +177,7 @@ func TestRefreshLiveJSONNamesAnUnreachableSource(t *testing.T) {
 }
 
 func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
-	first, second := dueRow("dev-1", ""), dueRow("dev-2", `,"turn":true`)
+	first, second := dueRow("dev-1", ""), dueRow("dev-2", `,"turn":true,"program":true`)
 	logPath := restingOats(t, map[string]string{
 		"instance rest --running":    restRows(first, `{"agent":"dev-3","needs":true,"due":false,"reason":"a turn of it runs","reasons":["old bridge"]}`, `{"agent":"dev-4","needs":false,"due":false,"reason":"needs no restart"}`, second),
 		"instance rest dev-1 --hold": holdAnswer(first),
@@ -226,6 +226,22 @@ func TestRefreshWhenQuietDoesNotRestartForAnOldRecord(t *testing.T) {
 	}
 }
 
+func TestRefreshWhenQuietDoesNotRestartWhenARestartBringsNothing(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance rest dev-1":           restRows(dueRow("dev-1", "")),
+		"instance rest dev-1 --hold":    holdAnswer(dueRow("dev-1", "")),
+		"instance rest dev-1 --release": `{"ok":true,"result":{}}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 1 || doc.Agents[0].Status != "failed" || !strings.HasPrefix(doc.Agents[0].Reason, "a restart does not bring what is old of it (old client)") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	want := []string{"instance rest dev-1", "instance upgrade dev-1 --members --plan", "instance renew dev-1", "instance rest dev-1 --hold", "instance rest dev-1 --release"}
+	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls %q", got)
+	}
+}
+
 func TestRefreshWhenQuietLeavesTheAgentWhoseMomentPassed(t *testing.T) {
 	logPath := restingOats(t, map[string]string{
 		"instance rest dev-1":        restRows(dueRow("dev-1", "")),
@@ -243,7 +259,7 @@ func TestRefreshWhenQuietLeavesTheAgentWhoseMomentPassed(t *testing.T) {
 }
 
 func TestRefreshWhenQuietNeverStartsAnEmptyConversation(t *testing.T) {
-	row := dueRow("dev-1", "")
+	row := dueRow("dev-1", `,"program":true`)
 	for _, tc := range []struct {
 		name, second, status string
 		code                 int

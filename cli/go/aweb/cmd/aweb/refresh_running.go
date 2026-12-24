@@ -30,6 +30,7 @@ const liveRulesEnv = "AWEB_LIVE_RULES"
 const (
 	codeSourcesUnreachable    = "sources_unreachable"
 	codeRefreshContinueFailed = "refresh_continue_failed"
+	codeRefreshNothingMoves   = "refresh_nothing_moves"
 	frameworkNoDeployment     = "E_NO_DEPLOYMENT"
 	// frameworkOldBridge is the restart's reason of a program from before the
 	// notices (framework/lib/renewal-record.mjs OLD_BRIDGE).
@@ -118,6 +119,9 @@ type restRow struct {
 	Failed bool   `json:"failed"`
 	Why    string `json:"why"`
 	Reason string `json:"reason"`
+	// Program: the program itself is old, so a restart helps also when no file
+	// of its home moves.
+	Program bool `json:"program"`
 	// Turn: it may wait for something that the restart ends, so it gets a turn.
 	Turn    bool     `json:"turn"`
 	Reasons []string `json:"reasons"`
@@ -305,22 +309,22 @@ func (e *notDueError) Error() string { return e.reason }
 
 // holdForRestart holds the agent's next turn back, or says why now is not the
 // moment.
-func holdForRestart(runFW func(...string) (json.RawMessage, error), agent string, scope []string) error {
+func holdForRestart(runFW func(...string) (json.RawMessage, error), agent string, scope []string) (restRow, error) {
+	var row restRow
 	raw, err := runFW(append([]string{"instance", "rest", agent, "--hold", "--json"}, scope...)...)
 	if err != nil {
-		return err
+		return row, err
 	}
-	var row restRow
 	if err := json.Unmarshal(raw, &row); err != nil {
-		return fmt.Errorf("parse the hold's answer: %w", err)
+		return row, fmt.Errorf("parse the hold's answer: %w", err)
 	}
 	if row.Failed {
-		return errors.New(row.Reason)
+		return row, errors.New(row.Reason)
 	}
 	if !row.Due {
-		return &notDueError{reason: row.Reason, needs: row.Needs}
+		return row, &notDueError{reason: row.Reason, needs: row.Needs}
 	}
-	return nil
+	return row, nil
 }
 
 // releaseHold lets the agent's turns go on after a stop that did not come. A

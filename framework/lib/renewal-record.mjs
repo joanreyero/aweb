@@ -23,8 +23,12 @@ export const OVERDUE_MS = 24 * 60 * 60_000;
 /** How long a runner starts no turn for a restart; a restart that takes longer cuts nothing that a
  *  stop would not cut. */
 export const HOLD_MS = 2 * 60_000;
-/** The reason of a program that started before its bridge could give notices: only a start ends it. */
+/** The reasons that are the program's alone, so a restart brings them with no file that moves: it started
+ *  before its bridge could give notices; or it is one that gives none (Claude on its own screen, another
+ *  harness), and its rules changed since it started. */
 export const OLD_BRIDGE = "old bridge";
+export const UNTOLD = "its program is told of no new rules";
+export const ofProgram = (reasons) => reasons.includes(OLD_BRIDGE) || reasons.includes(UNTOLD);
 
 const read = (home, name) => {
   try {
@@ -38,10 +42,17 @@ export const readRenewal = (home) => read(home, "renewal.json");
 export const readRunner = (home) => { const r = read(home, "runner.json"); return r?.notices === true ? r : null; };
 
 const restartOf = (old, reasons, at) => (reasons.length ? { since: old?.restart?.since ?? at, reasons } : null);
+/** What the program itself is old in, for a renewal → its reasons. `mute`: a start did not bring a runner
+ *  that gives notices, so no further one will: such a program is restarted only for rules it was not told. */
+export function programReasons(home) {
+  if (readRunner(home)) return [];
+  if (!readRenewal(home)?.mute) return [OLD_BRIDGE];
+  return noticeOf(home) ? [UNTOLD] : [];
+}
 /** Records one renewal: `restart`, what only a restart brings; `respawn`, what only a new agent gets. */
 export function recordRenewal(home, { restart = [], respawn = [], at = new Date().toISOString() }) {
   const old = readRenewal(home);
-  const next = { at, restart: restartOf(old, restart, at), ...(respawn.length ? { respawn } : {}) };
+  const next = { at, restart: restartOf(old, restart, at), ...(respawn.length ? { respawn } : {}), ...(old?.mute && !readRunner(home) ? { mute: true } : {}) };
   write(home, "renewal.json", next);
   return next;
 }
@@ -52,14 +63,19 @@ export function recordFailure(home, reason, at = new Date().toISOString()) {
 /** An upgrade of the stopped home brought its files up: what is left for a start is the program itself. */
 export function recordUpgraded(home) {
   const old = readRenewal(home);
-  if (old) recordRenewal(home, { restart: (old.restart?.reasons ?? []).filter((reason) => reason === OLD_BRIDGE), respawn: old.respawn });
+  if (old) recordRenewal(home, { restart: (old.restart?.reasons ?? []).filter((reason) => ofProgram([reason])), respawn: old.respawn });
 }
-/** A start of the home's program → what the last one said of itself (runner.json), or null. */
+/** A start of the home's program → `{ runner, mute }`: what the last one said of itself (runner.json), or
+ *  null; and whether the program is one that gives no notices, as its last start showed. */
 export function recordStart(home) {
-  const runner = readRunner(home), old = readRenewal(home);
+  const runner = readRunner(home), old = readRenewal(home), reasons = old?.restart?.reasons ?? [];
   rmSync(join(home, LIVE_DIR, "runner.json"), { force: true });
-  if (old?.restart?.reasons.includes(OLD_BRIDGE)) write(home, "renewal.json", { ...old, restart: restartOf(old, old.restart.reasons.filter((reason) => reason !== OLD_BRIDGE), old.at) });
-  return runner;
+  const mute = !runner && Boolean(old?.mute);
+  if (ofProgram(reasons) || old?.mute) {
+    const { mute: _, ...rest } = old;
+    write(home, "renewal.json", { ...rest, restart: restartOf(old, reasons.filter((reason) => !ofProgram([reason])), old.at), ...(runner ? {} : { mute: true }) });
+  }
+  return { runner, mute };
 }
 
 export function hold(home, now = Date.now()) { write(home, "hold.json", { at: new Date(now).toISOString(), until: new Date(now + HOLD_MS).toISOString() }); }

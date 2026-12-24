@@ -16,7 +16,7 @@ import { renewRunning, SOURCES_UNREACHABLE } from "../lib/live-renewal.mjs";
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
 import { holdForRestart, restRow } from "../lib/quiet-restart.mjs";
-import { OLD_BRIDGE, readRenewal, recordStart, rulesLine, rulesRow } from "../lib/renewal-record.mjs";
+import { OLD_BRIDGE, readRenewal, recordStart, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const io = { exec: (bin, args) => (bin === "tmux" && args.includes("list-panes") ? "%1\t0\tfixture-agent\t999999\t80\t24\n" : "") };
@@ -159,6 +159,23 @@ test("renew: an old bridge gives no notices: the files are new, the notice waits
   // A program that starts with no conversation reads its home itself.
   forgetNotices(home);
   assert.equal(noticeOf(home), null);
+});
+
+test("renew: a program that gives no notices needs a restart only for rules it was not told, never again and again", async (t) => {
+  const { fx, home, renew } = await running(t);
+  assert.deepEqual((await renew()).agents[0].restart, [OLD_BRIDGE], "it is not known yet: the first start shows it");
+  assert.equal(recordStart(home).mute, false);
+  assert.equal((await renew()).agents[0].restart, undefined, "it started again, and still gives none: a restart would bring nothing");
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  assert.deepEqual((await renew()).agents[0].restart, [UNTOLD]);
+  assert.equal(restRow({ name: "seat", home }).program, true);
+  assert.equal(recordStart(home).mute, true, "its start reads the home, and drops the notice");
+  forgetNotices(home);
+  assert.equal((await renew()).agents[0].restart, undefined);
+  // It gives notices from its next start on (another launch configuration).
+  runner(home);
+  await renew();
+  assert.equal(readRenewal(home).mute, undefined);
 });
 
 test("renew: a notice that a stop cut is told again, from what the agent knew before it", async (t) => {

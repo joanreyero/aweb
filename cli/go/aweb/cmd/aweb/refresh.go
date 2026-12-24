@@ -506,10 +506,16 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		return nil
 	}
 
-	stopAgent := func() error {
+	// moves: the plan brings files, so the restart brings more than the program.
+	stopAgent := func(moves bool) error {
 		if opts.quiet != nil {
-			if err := holdForRestart(runFW, agent, scopeArgs()); err != nil {
+			row, err := holdForRestart(runFW, agent, scopeArgs())
+			if err != nil {
 				return err
+			}
+			if !moves && !row.Program {
+				releaseHold(runFW, agent, scopeArgs())
+				return refuse(codeRefreshNothingMoves, "a restart does not bring what is old of it (%s): only a new agent gets it", strings.Join(row.Reasons, ", "))
 			}
 		}
 		if _, stopErr := runFW(stopArgs()...); stopErr != nil {
@@ -539,7 +545,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil, refuse(fwErr.Code, "%s", fwErr.Message)
 		}
 		// Step 1: agent is running and framework requires a stopped home to plan.
-		if err := stopAgent(); err != nil {
+		if err := stopAgent(true); err != nil {
 			return nil, err
 		}
 
@@ -583,12 +589,13 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	if !plan.hasChanges() {
 		recordStep("plan", "already current", "")
 		if opts.quiet != nil && !stopped {
-			// What is old of it can be its program alone (a bridge from before the notices), which only
-			// the restart brings; or its record is, and then it needs none. The renewal reads which.
+			// What is old of it can be its program alone (a bridge from before the notices), which the
+			// restart brings; its record, and then it needs none; or a module that cannot move. The
+			// renewal reads which.
 			if _, err := runFW(append([]string{"instance", "renew", agent, "--json"}, scopeArgs()...)...); err != nil {
 				return nil, err
 			}
-			if err := stopAgent(); err != nil {
+			if err := stopAgent(false); err != nil {
 				return nil, err
 			}
 		}
@@ -622,7 +629,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil, statusErr
 		}
 		if running {
-			if err := stopAgent(); err != nil {
+			if err := stopAgent(true); err != nil {
 				return nil, err
 			}
 		}

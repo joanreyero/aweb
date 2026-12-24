@@ -134,7 +134,7 @@ test("while the kernel holds the next turn none starts, and a turn that runs is 
   // program's first turn not.
   hold(dir, now);
   now += 1_000;
-  assert.equal(recordStart(dir).notices, true);
+  assert.equal(recordStart(dir).runner.notices, true);
   assert.equal(readRunner(dir), null);
   assert.equal(new RunnerRecord(dir, say, () => now).begin(), 0);
 });

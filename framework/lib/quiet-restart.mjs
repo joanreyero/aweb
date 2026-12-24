@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { runningHomes } from "./live-renewal.mjs";
-import { hold, holdOver, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
+import { hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
@@ -35,12 +35,13 @@ function doing(home, meta, now) {
 
 /** Whether `home`'s agent is due now → `{ agent, needs, due, why?, reason?, failed?, turn? }`. `why`: "quiet"
  *  or "overdue", or "unfinished" with `stopped: true`. `reason`: why it is not due. `failed`: it is due and cannot be restarted. `turn`: whether
- *  the agent must get a turn at the restart, because it may wait for something that the restart ends. */
+ *  the agent must get a turn at the restart, because it may wait for something that the restart ends.
+ *  `program`: the program itself is old, so a restart helps also when no file of its home moves. */
 export function restRow({ name, home }, now = Date.now()) {
   const restart = readRenewal(home)?.restart ?? null;
   if (!restart) return { agent: name, needs: false, due: false, reason: "needs no restart" };
   const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
-  const row = { agent: name, needs: true, since: restart.since, reasons: restart.reasons, due: false };
+  const row = { agent: name, needs: true, since: restart.since, reasons: restart.reasons, program: ofProgram(restart.reasons), due: false };
   const { turn, since, waits } = doing(home, meta, now);
   if (turn === null) return { ...row, reason: "it is not known whether a turn of it runs" };
   if (turn) return { ...row, reason: "a turn of it runs" };
