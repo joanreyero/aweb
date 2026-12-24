@@ -119,7 +119,7 @@ elif [[ -n $DIR || -n $SOUL || -n $LAUNCH_CONFIG ]]; then
   refuse "--dir, --soul and --launch-config are for --with-lifecycle"
 fi
 if [[ -n $ONLY ]]; then
-  [[ $ONLY =~ ^([1-9]|1[0-2]|14)$ ]] || refuse "--only takes a scenario number, 1 to 12 or 14"
+  [[ $ONLY =~ ^([1-9]|1[0-2]|14|15)$ ]] || refuse "--only takes a scenario number, 1 to 12, 14 or 15"
   if ((ONLY >= 11 && ONLY <= 12 && !LIFECYCLE)); then refuse "scenarios 11 and 12 run only with --with-lifecycle"; fi
 fi
 command -v python3 >/dev/null || refuse "python3 is needed to read the client's JSON"
