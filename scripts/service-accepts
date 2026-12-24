@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Which of this machine's agents does the messaging service still accept? One read for each agent, with its own client.
+
+    scripts/service-accepts [--dir <organisation folder>] [--aweb <client>] [--json]
+
+A service that is updated can refuse the requests of an older program. The agent then gets no mail, and it may not
+notice. This asks the service as each agent, and prints the names that it refuses.
+
+It lists the agents with `aweb status --json`. Then it runs, in each agent's home and as that agent, one call:
+
+    <the agent's client> --identity-home <its seat> inbound-mode --json
+
+The call is one signed GET (`/v1/agents/me/inbound-mode`). It carries no mail and marks nothing as read, and the service
+checks how it is signed as it checks a mail. A program that is too old gets HTTP 401 with the code `client_too_old`. The
+agent's channel is a part of the same client, and is not asked by itself.
+
+The agent's client is the one that its messaging module names, never `launch.executable`: that is the launcher of the
+build that the agent was spawned with, and a refresh moves the client and leaves the launcher. Where another build still
+runs for the agent (Linux only: /proc), that build is asked too, because an old program that runs is still refused.
+
+It starts, stops and refreshes no agent. It prints the agent's name, the client's build and the refusal, and never a key
+or what an accepted call answered.
+
+Exit codes:
+
+  0  the service accepts each agent that was asked
+  1  it refuses one or more
+  2  wrong use, or the agents cannot be listed
+  3  no refusal, but one or more got no answer: ask again
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODULE = "aweb.messaging"
+SEAT = ".aweb-standing-seat"
+AT_ONCE = 6
+CALL_SECONDS = 60
+STATUS_SECONDS = 120
+
+
+def environment():
+    """The caller's, without what says who the caller is: an agent that runs this must not answer for the others."""
+    return {name: value for name, value in os.environ.items() if not name.startswith(("AWEB_", "OATS_"))}
+
+
+def fail(text):
+    print(f"service-accepts: {text}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def agents(aweb, folder):
+    try:
+        done = subprocess.run(
+            [aweb, "status", "--json"],
+            cwd=folder, env=environment(), capture_output=True, text=True, timeout=STATUS_SECONDS,
+        )
+        answer = json.loads(done.stdout)
+        answer = answer.get("result", answer)
+        return [row for agent in answer["agents"] for row in agent["instances"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as error:
+        fail(f"`{aweb} status --json` in {folder} did not list the agents ({type(error).__name__})")
+
+
+def client_of(row):
+    for module in row.get("capabilityRuntime") or []:
+        if module.get("id") == MODULE:
+            return (module.get("settings") or {}).get("client_path")
+    return None
+
+
+def running_clients(seats, proc=Path("/proc")):
+    """The client programs that run as each seat now."""
+    found = {seat: set() for seat in seats}
+    for process in proc.glob("[0-9]*"):
+        try:
+            words = (process / "cmdline").read_text(errors="replace").split("\0")
+            if "--identity-home" in words[:-1]:
+                seat = words[words.index("--identity-home") + 1]
+                if seat in found:
+                    # A program whose file was replaced runs on, and its old file cannot be asked.
+                    found[seat].add(os.readlink(process / "exe").removesuffix(" (deleted)"))
+        except OSError:
+            continue
+    return found
+
+
+def build(client):
+    """`0.0.0-dev.714abb83`, the folder of an installed client."""
+    return Path(client).parent.name or client
+
+
+def one_line(text):
+    return re.sub(r"\s+", " ", str(text)).strip()[:300]
+
+
+def ask(client, home, seat):
+    """What the service says to this client as this agent: ("accepted" | "refused" | "no answer", why)."""
+    try:
+        done = subprocess.run(
+            [client, "--identity-home", seat, "inbound-mode", "--json"],
+            cwd=home, env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CALL_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return "no answer", f"nothing in {CALL_SECONDS} seconds"
+    except OSError as error:
+        return "no answer", f"the client does not run ({error.strerror})"
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        answer = None
+    if done.returncode == 0 and isinstance(answer, dict) and answer.get("inbound_mode"):
+        return "accepted", ""
+    error = answer.get("error") if isinstance(answer, dict) else None
+    if not isinstance(error, dict):
+        return "no answer", f"the client ended with {done.returncode} and no error that can be read"
+    status = error.get("http_status")
+    said = one_line(error.get("message") or error.get("detail") or "")
+    if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
+        return "refused", " ".join(word for word in (error.get("reason"), f"HTTP {status}:", said) if word)
+    return "no answer", f"HTTP {status}: {said}" if status else said
+
+
+def check(row, running):
+    """One line for each client of the agent."""
+    name, home = row["instance"], row["home"]
+    seat = str(Path(home) / SEAT)
+    client = client_of(row)
+    if not client or not (Path(seat) / "teams.yaml").is_file():
+        return [{"agent": name, "client": None, "answer": "not asked", "why": "it has no seat in a team"}]
+    lines = []
+    for program in [client, *sorted(running - {client})]:
+        answer, why = ask(program, home, seat)
+        line = {"agent": name, "client": build(program), "answer": answer, "why": why}
+        if program != client:
+            line["why"] = f"this older program still runs: restart the agent. {why}".strip()
+        lines.append(line)
+    return lines
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Print the agents that the messaging service refuses. Read-only.")
+    parser.add_argument("--dir", default=".", help="the organisation's folder, where `aweb status` runs (default: here)")
+    parser.add_argument("--aweb", default="aweb", help="the client that lists the agents (default: aweb)")
+    parser.add_argument("--json", action="store_true", help="print every agent's answer as JSON")
+    options = parser.parse_args()
+    if not Path(options.dir).is_dir():
+        fail(f"{options.dir} is no folder")
+
+    rows = agents(options.aweb, options.dir)
+    running = running_clients({str(Path(row["home"]) / SEAT) for row in rows})
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        asked = pool.map(lambda row: check(row, running[str(Path(row["home"]) / SEAT)]), rows)
+        lines = sorted((line for one in asked for line in one), key=lambda line: line["agent"])
+
+    words = ("refused", "no answer", "not asked", "accepted")
+    by = {word: [line for line in lines if line["answer"] == word] for word in words}
+    if options.json:
+        print(json.dumps({"schemaVersion": 1, "agents": lines}, indent=2))
+    else:
+        for word in words[:-1]:
+            for line in by[word]:
+                print(f"{word}: {line['agent']} ({line['client'] or 'no client'}): {line['why']}")
+        print(", ".join(f"{len(by[word])} {word}" for word in by))
+    return 1 if by["refused"] else 3 if by["no answer"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

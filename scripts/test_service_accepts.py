@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""service-accepts asks the service as each agent, with that agent's own client, and changes nothing. No network: the
+clients are stand-ins that write down how they were run."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "service-accepts"
+TOO_OLD = {
+    "code": "http_error",
+    "message": "This program is too old for this server. Use the aweb client, which has its own channel.",
+    "http_status": 401,
+    "reason": "client_too_old",
+}
+
+# Its answer is the file `answer.json` beside it: {"exit", "out"}. Asked to run on, it is an agent's channel.
+CLIENT = """#!{python}
+import json, os, sys, time
+from pathlib import Path
+
+here = Path(sys.argv[0]).parent
+mine = sorted(name for name in os.environ if name.startswith(("AWEB_", "OATS_")))
+with open(here.parent / "calls.jsonl", "a") as calls:
+    calls.write(json.dumps({{"build": here.name, "words": sys.argv[1:], "cwd": os.getcwd(), "mine": mine}}) + "\\n")
+if sys.argv[1:] == ["status", "--json"]:
+    print((here.parent / "status.json").read_text())
+    sys.exit(0)
+answer = json.loads((here / "answer.json").read_text())
+print(answer["out"])
+sys.exit(answer["exit"])
+"""
+
+
+class ServiceAccepts(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.rows = []
+        self.client("newest", 0, {"inbound_mode": "open", "alias": "private words"})
+
+    def client(self, build, code, out):
+        path = self.root / build / "aweb"
+        path.parent.mkdir()
+        path.write_text(CLIENT.format(python=sys.executable))
+        path.chmod(0o755)
+        text = out if isinstance(out, str) else json.dumps(out)
+        (path.parent / "answer.json").write_text(json.dumps({"exit": code, "out": text}))
+
+    def agent(self, name, build, *, seat=True):
+        home = self.root / "agents" / name
+        (home / ".aweb-standing-seat").mkdir(parents=True)
+        if seat:
+            (home / ".aweb-standing-seat/teams.yaml").write_text("")
+        self.rows.append(
+            {
+                "instance": name,
+                "home": str(home),
+                # The launcher's build, which a refresh leaves as it is: never the one to ask.
+                "launch": {"executable": str(self.root / "launcher/claude-stream")},
+                "capabilityRuntime": [
+                    {"id": "oats.core", "settings": {}},
+                    {"id": "aweb.messaging", "settings": {"client_path": str(self.root / build / "aweb")}},
+                ],
+            }
+        )
+        return home
+
+    def run_script(self, *words):
+        status = {"ok": True, "result": {"agents": [{"instances": [row]} for row in self.rows]}}
+        (self.root / "status.json").write_text(json.dumps(status))
+        return subprocess.run(
+            [sys.executable, SCRIPT, "--dir", self.root, "--aweb", self.root / "newest/aweb", *words],
+            capture_output=True, text=True, timeout=60,
+            env={**os.environ, "AWEB_STANDING_IDENTITY_HOME": "/the/caller", "OATS_INSTANCE": "caller"},
+        )
+
+    def calls(self):
+        return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+
+    def test_each_agent_is_asked_once_with_its_own_client_from_its_own_home(self):
+        self.client("older", 0, {"inbound_mode": "open"})
+        homes = {"newest": self.agent("ann", "newest"), "older": self.agent("bob", "older")}
+        done = self.run_script()
+        self.assertEqual((done.returncode, done.stdout), (0, "0 refused, 0 no answer, 0 not asked, 2 accepted\n"), done.stderr)
+        listed, *asked = self.calls()
+        self.assertEqual(listed["words"], ["status", "--json"])
+        self.assertEqual(
+            {call["build"]: (call["words"], call["cwd"]) for call in asked},
+            {
+                build: (["--identity-home", f"{home}/.aweb-standing-seat", "inbound-mode", "--json"], str(home))
+                for build, home in homes.items()
+            },
+        )
+        self.assertEqual(len(asked), 2)
+        self.assertEqual([call["mine"] for call in self.calls()], [[], [], []], "the caller's own identity is not handed on")
+
+    def test_a_refused_agent_is_named_with_the_code(self):
+        self.client("older", 2, {"error": TOO_OLD})
+        self.agent("ann", "newest")
+        self.agent("bob", "older")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [f"refused: bob (older): client_too_old HTTP 401: {TOO_OLD['message']}", "1 refused, 0 no answer, 0 not asked, 1 accepted"],
+        )
+
+    def test_an_answer_of_the_service_is_not_printed(self):
+        self.agent("ann", "newest")
+        for words in ((), ("--json",)):
+            done = self.run_script(*words)
+            self.assertNotIn("private words", done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["agents"], [{"agent": "ann", "client": "newest", "answer": "accepted", "why": ""}])
+
+    def test_a_service_that_is_away_is_no_refusal(self):
+        away = {
+            "away": {"error": {"code": "http_error", "message": "http 503", "http_status": 503}},
+            "shut": {"error": {"code": "error", "message": "connection refused"}},
+            "busy": {"error": {"code": "http_error", "message": "slow down", "http_status": 429}},
+            "words": "not JSON",
+        }
+        for build, out in away.items():
+            self.client(build, 2, out)
+            self.agent(build, build)
+        self.client("empty", 0, "{}")
+        self.agent("empty", "empty")
+        self.agent("gone", "no-such-build")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], "0 refused, 6 no answer, 0 not asked, 0 accepted")
+
+    def test_a_home_with_no_team_is_not_asked(self):
+        self.agent("scratch", "newest", seat=False)
+        done = self.run_script()
+        self.assertEqual((done.returncode, len(self.calls())), (0, 1))
+        self.assertIn("not asked: scratch (no client): it has no seat in a team\n", done.stdout)
+
+    def test_agents_that_cannot_be_listed_are_a_fault(self):
+        (self.root / "newest/aweb").write_text("#!/bin/sh\nexit 1\n")
+        done = subprocess.run(
+            [sys.executable, SCRIPT, "--dir", self.root, "--aweb", self.root / "newest/aweb"], capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("did not list the agents", done.stderr)
+
+    @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
+    def test_an_older_program_that_still_runs_is_asked_too(self):
+        home = self.agent("ann", "newest")
+        # A program is known by its file, so the one that runs on is a copy of a real one, not a script.
+        older = self.root / "older/aweb"
+        older.parent.mkdir()
+        older.write_bytes(Path("/bin/sh").resolve().read_bytes())
+        older.chmod(0o755)
+        runs = subprocess.Popen([older, "-c", "read line", "--identity-home", f"{home}/.aweb-standing-seat"], stdin=subprocess.PIPE)
+        self.addCleanup(runs.communicate)
+        done = self.run_script()
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("no answer: ann (older): this older program still runs: restart the agent.", done.stdout)
+        self.assertIn("1 accepted", done.stdout)
+        self.assertIsNone(runs.poll(), "it stops nothing")
+
+
+if __name__ == "__main__":
+    unittest.main()
