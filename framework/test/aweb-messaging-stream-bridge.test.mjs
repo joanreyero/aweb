@@ -1771,7 +1771,7 @@ test("a mail that Claude takes in the middle of the turn of another message: its
 const TWO_LATE = { own: { ...OWN_FIRST, after: [{ unread: 2 }, { line: INIT }, START, text(0, "Another own turn."), { line: RESULT }, { unread: 4 }] }, echoWaitMs: 300, stopAfterMs: 20_000 };
 test("a mail that Claude takes in the middle of another mail's turn: that turn's text goes to neither reader, and the agent is asked for both replies", async (t) => {
   const mails = [mail({ ...FROM_PERSON, message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")];
-  const one = [START, text(0, "One. "), { ran: "ack", times: 1 }, { absorb: true }, { absorb: true }], two = [START, ...command(1, "toolu_b", { input: { command: "true", description: "Look at the second" } }), START, text(0, "And for the second mail: Two.")];
+  const one = [START, text(0, "One. "), { ran: "ack", times: 1 }, { absorb: true }, { absorb: true }], two = [START, ...command(1, "toolu_b", { input: { command: "true", description: "Look at the second" } }), START, text(0, "thinking: I read the second mail\n"), { wait: 150 }, text(0, "And for the second mail: Two.")];
   const [r, sent, cut] = await Promise.all([
     bridge(t, { ...TWO_LATE, awakenings: mails, turns: [one, [], [...two, { wait: 250 }], SENDS_IT(SECOND), SENDS_IT(FIRST)] }),
     bridge(t, { ...TWO_LATE, awakenings: mails, turns: [[...one, ...SENDS_IT(FIRST)], [], two, SENDS_IT(SECOND)], shows: [RESOLVED] }),
@@ -1797,6 +1797,18 @@ test("a mail that Claude takes in the middle of another mail's turn: that turn's
   assert.match(again.given[1], new RegExp(`You took another message in the middle of your turn on the mail ${FIRST} .* it can hold words for another reader`));
   assert.equal(order(again.given)[2], SECOND);
   assert.deepEqual(replies(again), [[SECOND, "Two.\n"]]);
+});
+
+test("a mail that Claude takes late, with the notice of it in the middle of its turn: one reader, so the whole reply goes out as always", async (t) => {
+  const r = await bridge(t, { own: { ...OWN_FIRST, after: [{ unread: 2 }] }, echoWaitMs: 300, stopAfterMs: 20_000, awakenings: [mail()],
+    turns: [[START, text(0, "The answer "), { absorb: true }], [text(0, "is 4.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.match(r.given[1], NOT_TAKEN(MAIL));
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "The answer is 4.\n"]]);
+  assert.deepEqual(waitingRecords(r), []);
+  nothingKept(r);
 });
 
 test("a chat message whose echo is lost: the hook does not say that it comes when the turn ends, and the next start gives it again", async (t) => {
