@@ -5,7 +5,10 @@
 // It answers each message with the next scripted turn (lines of its stream, whole lines of its
 // own, and waits); it ends after the last. It records its arguments and each message it read.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
-// comes after `initAfter` ms, as a line that the bridge has not read yet. In such a turn,
+// comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
+// it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
+// next turn. `{ ran: <command>, times: <n> }` goes on when the bridge ran that command of the client n
+// times. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
 // turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' hook for the input's
 // event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
@@ -31,9 +34,11 @@ const take = () => {
   if (replay) out({ type: "user", message: m.message, session_id: "s", parent_tool_use_id: null, uuid: m.uuid, timestamp: "", isReplay: true });
   return turns[taken++] || [];
 };
+const ran = (command) => { try { return readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[1] === command).length; } catch { return 0; } };
 const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
+    else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
@@ -47,8 +52,9 @@ const run = async (steps) => {
     else out(step.sub ? { type: "stream_event", parent_tool_use_id: "toolu_1", event: step.sub } : { type: "stream_event", parent_tool_use_id: null, event: step });
   }
 };
-const turn = (steps, initAfter = 0) => { chain = chain.then(async () => {
+const turn = (steps, { initAfter = 0, initAfterRead = false, after = [] } = {}) => { chain = chain.then(async () => {
   if (initAfter) await sleep(initAfter);
+  while (initAfterRead && !read.length) await sleep(10);
   // A message's own turn; nothing when Claude took it already, in the middle of another.
   if (steps === null && !read.length) return;
   out({ type: "system", subtype: "init", session_id: "s" });
@@ -56,10 +62,11 @@ const turn = (steps, initAfter = 0) => { chain = chain.then(async () => {
   failed = false;
   await run(steps);
   out(failed ? { type: "result", subtype: "error_during_execution", is_error: true } : { type: "result", subtype: "success", is_error: false });
+  await run(after);
   if (term || (taken >= turns.length && !read.length)) setTimeout(() => process.exit(0), 50);
 }); };
 if (existsSync(dir + "/linger-on-term")) process.on("SIGTERM", () => { term = true; });
-if (existsSync(dir + "/own.json")) { const own = JSON.parse(readFileSync(dir + "/own.json", "utf8")); turn(own.steps, own.initAfter); }
+if (existsSync(dir + "/own.json")) { const own = JSON.parse(readFileSync(dir + "/own.json", "utf8")); turn(own.steps, own); }
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   appendFileSync(dir + "/claude-turns.jsonl", line + "\\n");
   appendFileSync(dir + "/claude-order.jsonl", JSON.stringify("read") + "\\n");
