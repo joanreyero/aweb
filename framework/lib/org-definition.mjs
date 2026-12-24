@@ -28,8 +28,8 @@ function isRegisteredDID(text) {
   return leadingZeros + significantBytes === 20;
 }
 
-// A word of the session reader's command (docs/session-reader.md), which runs with no shell: no space, quote or
-// character that a shell would read, so that none looks as if it did something.
+// A word of a reader's command (docs/session-reader.md, docs/task-reader.md of the aweb repository), which runs with
+// no shell: no space, quote or character that a shell would read, so that none looks as if it did something.
 const WORD_RE = /^[A-Za-z0-9@%+=:,._/-]{1,200}$/;
 const READER_WORDS_MAX = 8;
 
@@ -101,15 +101,21 @@ function readDefinition(root, refuse) {
   const repositories = (value, pointer) => list(value, pointer, "a repository, like github.com/acme/souls, with no revision",
     (ref) => repositoryRef(ref) !== null).map((ref) => ref && repositoryRef(ref));
 
-  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "memory", "rules", "teams"])) return null;
+  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "memory", "tasks", "rules", "teams"])) return null;
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
-  let everyAgentAnswersToAPerson = true;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person"])) {
-    const rule = root.rules["every-agent-answers-to-a-person"];
-    if (rule !== undefined) everyAgentAnswersToAPerson = rule;
-    if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
+  let everyAgentAnswersToAPerson = true, threadsCloseByThemselves = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "threads-close-by-themselves"])) {
+    const rule = (name, absent) => {
+      const found = root.rules[name] === undefined ? absent : root.rules[name];
+      if (typeof found !== "boolean") refuse(`/rules/${name}`, `${name} must be true or false.`);
+      return found;
+    };
+    everyAgentAnswersToAPerson = rule("every-agent-answers-to-a-person", true);
+    // Off without the key: the client and the stream bridge read it (docs/mail-and-chat.md of the aweb repository,
+    // "Threads that close by themselves"). It is local: `aweb org apply` sends it nowhere.
+    threadsCloseByThemselves = rule("threads-close-by-themselves", false);
   }
   const packages = entries(root.packages, "/packages").map(([id, version, where]) => {
     const { problem } = classifyPackageValue(version);
@@ -119,17 +125,20 @@ function readDefinition(root, refuse) {
   const defaultCapabilities = root.defaults !== undefined && map(root.defaults, "/defaults", ["capabilities"])
     ? list(root.defaults.capabilities, "/defaults/capabilities", "a capability's name") : [];
 
-  // The organisation's session reader (aweb.memory, docs/session-reader.md): the words of one command, or null.
-  let sessionReader = null;
-  if (root.memory !== undefined && map(root.memory, "/memory", ["reader"])) {
-    if (root.memory.reader === undefined) refuse("/memory", "memory names no reader. Add reader:, with the words of the command that reads your sessions, or remove memory:.");
-    else {
-      sessionReader = list(root.memory.reader, "/memory/reader", "a plain word of a command: letters, digits and @ % + = : , . _ / -", (word) => WORD_RE.test(word));
-      if (Array.isArray(root.memory.reader) && (sessionReader.length < 1 || sessionReader.length > READER_WORDS_MAX)) refuse("/memory/reader", `reader must have 1 to ${READER_WORDS_MAX} words: the command, then its arguments.`);
-      const [command] = sessionReader;
-      if (command && (command.startsWith("-") || (command.includes("/") && !command.startsWith("/")))) refuse("/memory/reader/0", `${JSON.stringify(command)} is not a command: write its name, which is looked up on PATH, or its absolute path.`);
-    }
-  }
+  /** The words of the command that `key: { reader: [...] }` names, or null: no such key. `reads` says what it reads. */
+  const readerOf = (key, reads) => {
+    const at = `/${key}`, found = root[key];
+    if (found === undefined || !map(found, at, ["reader"])) return null;
+    if (found.reader === undefined) { refuse(at, `${key} names no reader. Add reader:, with the words of the command that reads ${reads}, or remove ${key}:.`); return null; }
+    const words = list(found.reader, `${at}/reader`, "a plain word of a command: letters, digits and @ % + = : , . _ / -", (word) => WORD_RE.test(word));
+    if (Array.isArray(found.reader) && (words.length < 1 || words.length > READER_WORDS_MAX)) refuse(`${at}/reader`, `reader must have 1 to ${READER_WORDS_MAX} words: the command, then its arguments.`);
+    const [command] = words;
+    if (command && (command.startsWith("-") || (command.includes("/") && !command.startsWith("/")))) refuse(`${at}/reader/0`, `${JSON.stringify(command)} is not a command: write its name, which is looked up on PATH, or its absolute path.`);
+    return words;
+  };
+  // The organisation's session reader (aweb.memory, docs/session-reader.md) and its Task reader (docs/task-reader.md
+  // of the aweb repository).
+  const sessionReader = readerOf("memory", "your sessions"), taskReader = readerOf("tasks", "your Tasks");
 
   if (root.teams === undefined) refuse("", "The file names no team. Add teams:, with admin: {} under it.");
   else if (isMap(root.teams) && Object.keys(root.teams).length === 0) refuse("/teams", "teams names no team. Add admin: {} under it.");
@@ -198,5 +207,5 @@ function readDefinition(root, refuse) {
     const warmCoordinator = offered(value["warm-coordinator"], `${at}/warm-coordinator`, "warm-coordinator");
     teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator });
   }
-  return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, teams };
+  return { organization, everyAgentAnswersToAPerson, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
 }

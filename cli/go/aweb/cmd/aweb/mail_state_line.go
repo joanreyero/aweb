@@ -180,6 +180,10 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !ok || (word != "waiting" && word != "idle") || rowLineKey(row) != "state" {
 			continue
 		}
+		if line, source := typedThreadLine(row); source == lineTyped && line.On == "" {
+			// The field says what the state waits on, and not the body.
+			on = nil
+		}
 		if row.VerificationStatus == awid.VerificationStale {
 			// The parties that the mail claims: its structure, checked as for
 			// a verified line, with no trust in its signature.
@@ -530,9 +534,9 @@ func newMailStateCmd() *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(conversationID)
-			line, err := stateLineBody(args, on, cmd.Flags().Changed("on"), id)
-			if err != nil {
-				return err
+			line, lineErr := stateLineBody(args, on, cmd.Flags().Changed("on"), id)
+			if lineErr != nil && !(len(args) > 0 && closesThread(args[0]) && conversationUUID.MatchString(id)) {
+				return lineErr
 			}
 			if id == "" {
 				return usage("mail state needs --conversation-id: the thread whose state it says")
@@ -541,11 +545,23 @@ func newMailStateCmd() *cobra.Command {
 				return usage("%q is not a conversation ID", id)
 			}
 			ctx := commandContext(cmd)
+			if lineErr != nil {
+				// Where threads close by themselves, no --on makes the line right.
+				if home, err := selectedMessagingHome(cmd); err != nil || !agentMayCloseThreads(home) {
+					return lineErr
+				}
+			}
 			c, err := newContinuationClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
 			defer c.Close()
+			if err := checkWordCloses(ctx, c, args[0], id); err != nil {
+				return err
+			}
+			if lineErr != nil {
+				return lineErr
+			}
 			if err := checkWaitingOn(ctx, line, id, strings.TrimSpace(c.Service.Alias), func() (whoAnswer, error) {
 				return executeWho(ctx, c.Home, "", teamServiceResolver)
 			}, teamMemberStableID(c)); err != nil {

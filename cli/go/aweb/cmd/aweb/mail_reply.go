@@ -90,6 +90,9 @@ func newMailReplyCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
@@ -104,6 +107,9 @@ func newMailReplyCmd() *cobra.Command {
 				return fmt.Errorf("message %s is legacy mail without a conversation; send a new message instead", messageID)
 			}
 			if err := checkHandLine(ctx, c, text, conversationID); err != nil {
+				return err
+			}
+			if err := checkLineCloses(ctx, c, text, conversationID); err != nil {
 				return err
 			}
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
@@ -199,6 +205,11 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 	}
 }
 
+// encryptedNeedsKeyCode is the code of a plaintext mail that is refused because
+// its conversation is end-to-end encrypted (mailContinuation, and the sync's
+// continueThread).
+const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
+
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
 // continuation rule, with its notice on stderr. A mail never falls back to
 // plaintext in a conversation known to be end-to-end encrypted
@@ -209,30 +220,13 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
 	cannotEncrypt := c.Client.E2EESendUnavailable()
 	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
-		return awid.ContinuationDecision{}, refuse("encrypted_conversation_needs_key", "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
 	}
 	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
 	if decision.Notice != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
 	return decision, nil
-}
-
-// mailContinuationIn is mailContinuation for a mail into the conversation
-// conversationID, whose encryption it reads from the service.
-func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	conversation, err := c.MailConversationEncryption(ctx, conversationID)
-	if err != nil {
-		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
-	}
-	return mailContinuation(cmd, c.Client, conversation, choice)
-}
-
-// sendsPlaintextOrNothing says that a mail into a conversation, as choice
-// asks, is plaintext when it is sent at all: this sender cannot encrypt, and
-// --e2ee does not make it a key.
-func sendsPlaintextOrNothing(c messaging, choice awid.E2EEChoice) bool {
-	return choice != awid.E2EERequired && c.Client.E2EESendUnavailable() != ""
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

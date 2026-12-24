@@ -21,9 +21,13 @@ The first-line conventions in this document apply only to mail whose
 signature verifies and whose sender is the conversation's agent
 participant. This rule applies to `parent:`, `view:`, `thinking:`,
 `points:`, `state:`, `starting:`, `agent:`, `task:`, `title:`, `moved:` and
-`dropped:`. An app shows mail as an ordinary message when either check
-fails. It cannot change the thread's title, parent, view, points, work
-state, agents, Task or move target on the strength of that mail.
+`dropped:`. It applies to a line's second line in the same way: `on:` below
+a waiting `state:` line, and `task:` below an `agent:` line. A second line
+says nothing without a first line that passed both checks. An app shows mail
+as an ordinary message when either check fails. On the strength of that mail
+it changes nothing of the thread: not its title, parent, view, points, work
+state, what it waits for, its agents, its Task or its move target, and not
+whether its matter was dropped.
 The one exception is the person's rename: a verified mail of the person
 whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
@@ -221,6 +225,11 @@ one soul with `true`: its coordinator.
   `aweb refresh` records its soul's value: not known, never `false`, and the
   client decides by its own rule. The text of `aweb status` does not show
   it.
+- **Whether one thread stays.** Beside `topLevel`, a soul may say
+  `threads: { stays: true }`: an app then keeps one thread of the agent with
+  the person in its list, also when nothing is owed in it. The agent's row has
+  it as `threadStays` ([the row](desktop-cli-api.md#row-thread-stays)), by the
+  same rules as `topLevelThreads`. Without the key it is off.
 - **What `aweb org check` says.** After the file is valid, it reads the souls
   each team offers, from this host's cache only: it reaches no remote, changes
   nothing in the cache, and reads each repository at the head this host last

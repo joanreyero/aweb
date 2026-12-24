@@ -144,7 +144,7 @@ import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPla
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
-import { declaredTopLevelThreads } from "./top-level-threads.mjs";
+import { declaredTopLevelThreads, threadStays } from "./top-level-threads.mjs";
 import { teamTopLevelThreadsOf } from "./team-souls.mjs";
 import { readForThread } from "./thread-tie.mjs";
 import { START_FAILED_FILE, isStartFailure, startFailedRecord } from "./live-state.mjs";
@@ -5738,6 +5738,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
       // say it, and `instance upgrade --members` keeps it the soul's.
       ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
+      // Feature thread-stays: its `threads.stays`, by the same rule.
+      ...threadStays.with({}, threadStays.declared(o.prepared?.soulEntry?.definition)),
       // The souls of the agent's team that may hold top-level threads, sorted, when its organisation's file
       // lists that team and every soul the team offers was read (lib/team-souls.mjs); no key otherwise. The
       // aweb client reads it beside `topLevelThreads` before it opens a thread with no parent.
@@ -8721,7 +8723,7 @@ function startSession(home, o) {
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const found = resumeConversation(realHome, meta);
-    if (!found.sessionId) throw oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${found.reason}); nothing was started`, { reason: found.reason, harness: found.harness });
+    if (!found.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${found.reason}); nothing was started`), { details: { reason: found.reason, harness: found.harness } });
     resume = found;
   }
   if (selected || hasRecipe) {
@@ -9125,7 +9127,7 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   //    before its session is read, resumed, stopped or launched.
   refuseOtherWire(realHome, meta, { backend, provider }, "started", "nothing was stopped or started");
   if (o.continue === true) {
-    throw oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`, { reason: "provider-unsupported", backend });
+    throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${name} runs on session provider ${backend}, which does not support continuing a stopped conversation; nothing was started`), { details: { reason: "provider-unsupported", backend } });
   }
   if (o.resume === true) {
     // A launch that was sent and never recorded, on a home launched before or not: unknown, nothing is resumed.

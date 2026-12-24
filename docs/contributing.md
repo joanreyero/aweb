@@ -140,6 +140,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
   (`stop`, `start --continue`, `refresh`). Scenario 13 is a mail to an agent
   that is busy; it runs no check against the service (`COVERED`, below).
+  Scenario 14 prints the card of a thread (`aweb thread card`).
 - **`COVERED` is a fourth state:** a check that the script cannot make. Most
   need an agent that is in a turn while the mail comes, and stays in it. A
   real agent ends its turn when its model decides, so the script cannot make
@@ -162,6 +163,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | Marking a mail read when the service answers 503 is tried again, also across a stop | the same file: "marking a mail read is tried again when the service fails, and across a stop" |
   | A mail whose fetch fails (503) is presented by the next replay of unread mail, one time | `packages/channel-core/test/channel_core_dispatch.test.ts`: "a mail whose fetch fails is not marked handed over, and the next unread replay presents it once" |
   | A mail whose fetch fails is read again after 2, 5, 15 and 30 s, and then waits for the next replay: no loop of requests | the same file: "a mail whose fetch fails is fetched again after 2 s, then 5 s, and is handed over once" and "a fetch that keeps failing is tried five times in 52 s, and then waits for the next unread replay" |
+  | A mail that waits to be fetched again does not hold the next stream, so a control and the later mails come | the same file: "with a cursor, mails that wait to be fetched again do not hold the next stream" |
   | The wake broker's worker (`fetchRetry: false`) fails a delivery whose fetch fails at once, so the broker replays it from its cursor | the same file: "with fetchRetry false, a fetch that fails fails its delivery at once, for the caller's own replay"; `cli/go/aweb/internal/wake/cursor_test.go`: `TestBrokerCursorReplaysIncompleteDelivery/failed-receipt` |
   | The mails that wait are given in the order they were sent, the person's first, also across a stop | `framework/test/aweb-messaging-stream-bridge.test.mjs`: "the mails that wait are given in the order they were sent, the person's first" |
   | A mail of the agent's person that waits goes before the agents' mails; each keeps its order, also across a stop | `framework/test/aweb-messaging-stream-bridge.test.mjs`: "a mail of the seat's person that waits goes first: the person's keep their order, and so do the others" |
@@ -170,6 +172,12 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | A mail that the agent takes in the middle of a turn of its own is answered by what follows only | the same file: "a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer" |
   | An agent that is told to stop is given no more mail: what waits stays for the next start | the same file: "a bridge that stops gives Claude nothing more: a mail that waits stays in the home" |
   | One time: a mail that the agent read and did not take before a stop is given again; a mail it took is not | the same file: "one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not" |
+
+  | Check (scenario 14) | Covered by |
+  |---|---|
+  | An open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is | `TestThreadCardOnTheService` (`thread_card_test.go`) |
+  | Where threads close by themselves: an agent's resolve, waiting state and idle state in a thread with its person are refused with what is owed, a start for a closed thread is refused, and the thread closes when nothing is owed | `TestThreadsCloseOnTheService` (`threads_close_test.go`) |
+  | There, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes | `TestStreamBridgeWhereThreadsCloseOnTheRealStack` (`stream_bridge_closing_test.go`) |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the
