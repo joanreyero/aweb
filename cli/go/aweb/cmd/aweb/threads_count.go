@@ -382,17 +382,23 @@ const tasksAtOnce = 4
 // readTasks reads the items through read, some at a time.
 func (t *threadTree) readTasks(items []string, read func(item string) cardTask) {
 	t.tasks = make(map[string]cardTask, len(items))
+	found := make([]cardTask, len(items))
+	sideBySide(len(items), tasksAtOnce, func(i int) { found[i] = read(items[i]) })
+	for i, item := range items {
+		t.tasks[item] = found[i]
+	}
+}
+
+// sideBySide runs do for each of 0 to count-1, at most atOnce at one time, and
+// ends when all have ended.
+func sideBySide(count, atOnce int, do func(i int)) {
+	slots := make(chan struct{}, atOnce)
 	var all sync.WaitGroup
-	var lock sync.Mutex
-	slots := make(chan struct{}, tasksAtOnce)
-	for _, item := range items {
+	for i := range count {
+		slots <- struct{}{}
 		all.Go(func() {
-			slots <- struct{}{}
-			task := read(item)
-			<-slots
-			lock.Lock()
-			defer lock.Unlock()
-			t.tasks[item] = task
+			defer func() { <-slots }()
+			do(i)
 		})
 	}
 	all.Wait()

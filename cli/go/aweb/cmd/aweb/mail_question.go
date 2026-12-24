@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -523,16 +522,7 @@ func fetchConversation(ctx context.Context, c messaging, conversationID string) 
 // wholeThreadReads at a time. Each read writes only its own entry.
 func fetchConversations(ctx context.Context, c messaging, items []awid.ConversationItem) []fetchedConversation {
 	fetched := make([]fetchedConversation, len(items))
-	slots := make(chan struct{}, wholeThreadReads)
-	var all sync.WaitGroup
-	for i := range items {
-		slots <- struct{}{}
-		all.Go(func() {
-			defer func() { <-slots }()
-			fetched[i] = fetchConversation(ctx, c, items[i].ConversationID)
-		})
-	}
-	all.Wait()
+	sideBySide(len(items), wholeThreadReads, func(i int) { fetched[i] = fetchConversation(ctx, c, items[i].ConversationID) })
 	return fetched
 }
 

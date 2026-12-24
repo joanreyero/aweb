@@ -270,3 +270,22 @@ func TestCardListsTheThreadsOnce(t *testing.T) {
 		t.Errorf("a thread that is not on the page: %+v; want none", row)
 	}
 }
+
+// The agents are read with no look at a remote that this machine saw in the
+// last day: without the age the answer is the same, and much later.
+func TestAgentsAreReadWithNoLookAtARemote(t *testing.T) {
+	o := newCoordinatorsOrg(t, "")
+	o.answer(t, "rows", []any{row("builder", "idle")})
+	rows, err := frameworkStatusRows(t.Context(), o.folder)
+	if err != nil || len(rows) != 1 || rows[0].Instance != "builder" {
+		t.Fatalf("the agents: %+v, %v", rows, err)
+	}
+	said, err := os.ReadFile(filepath.Join(o.answers, "calls"))
+	var args []string
+	if err != nil || json.Unmarshal(said, &args) != nil {
+		t.Fatalf("the calls of the framework: %s, %v", said, err)
+	}
+	if want := []string{"status", "--json", "--max-age", "86400", "--dir", o.folder}; !reflect.DeepEqual(args, want) {
+		t.Fatalf("the framework was called with %q; want %q", args, want)
+	}
+}
