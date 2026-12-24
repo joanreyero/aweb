@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
+  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isLateDraft, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
@@ -250,10 +250,11 @@ if (args[0] === "channel") {
   // plaintextDrafts): the conversation does not read as plaintext, so no draft of a message ID goes,
   // it says why one time for each ID, and it runs on.
   const gated = existsSync(dir + "/withhold-drafts"), withheld = new Set();
-  // With the file late-draft, the server refuses each final draft: its mail is sent already.
+  // With the file late-draft, the server refuses each final draft: its mail is sent already. With
+  // late-draft-code too, its answer has the code, as the service's next release gives it.
   const late = existsSync(dir + "/late-draft");
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-    if (late && JSON.parse(line).final) console.error("aweb mail draft: draft " + JSON.parse(line).seq + " of message " + JSON.parse(line).message_id + ": aweb: http 409: " + JSON.stringify({ detail: "This mail is sent: it has no more drafts" }));
+    if (late && JSON.parse(line).final) console.error("aweb mail draft: draft " + JSON.parse(line).seq + " of message " + JSON.parse(line).message_id + ": aweb: http 409: " + JSON.stringify({ detail: existsSync(dir + "/late-draft-code") ? { code: "mail_already_sent", message: "Said in other words" } : "This mail is sent: it has no more drafts" }));
     if (!gated) return appendFileSync(dir + "/drafts.jsonl", line + "\\n");
     const { message_id: id, seq } = JSON.parse(line);
     if (!withheld.has(id)) console.error("aweb mail draft: draft " + seq + " of message " + id + ": no draft of message " + id + " is sent: whether the conversation is end-to-end encrypted could not be read (the 500 messages the server returns are plaintext and the rest cannot be read), and a draft is plaintext to the server");
@@ -834,12 +835,33 @@ test("a reply that arrived with its answer lost, in a conversation that is encry
   assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept");
 });
 
-test("a draft that the server refuses because its mail is sent is not reported", async (t) => {
-  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["late-draft"] });
-  assert.equal(r.status, 0, r.shown);
-  assert.equal(r.drafts.at(-1).final, true, "the final draft was refused");
-  assert.deepEqual(replies(r), [[MAIL, "Yes.\n"]]);
-  assert.doesNotMatch(r.shown, /draft: /);
+test("a draft that the server refuses because its mail is sent is not reported, by the refusal's code or by its sentence", async (t) => {
+  await Promise.all([["late-draft"], ["late-draft", "late-draft-code"]].map(async (files) => {
+    const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files });
+    assert.equal(r.status, 0, r.shown);
+    assert.equal(r.drafts.at(-1).final, true, "the final draft was refused");
+    assert.deepEqual(replies(r), [[MAIL, "Yes.\n"]]);
+    assert.doesNotMatch(r.shown, /draft: /, files.join());
+  }));
+});
+
+test("a refused draft is a late one by the code of the service's answer, and by its sentence only where the answer has no code", () => {
+  const SAID = "This mail is sent: it has no more drafts";
+  const line = (detail, status = "409") => `aweb mail draft: draft 3 of message ${MAIL}: aweb: http ${status}: ${JSON.stringify({ detail })}`;
+  const cases = [
+    [true, line(SAID)],
+    [true, line({ code: "mail_already_sent", message: SAID })],
+    [true, line({ code: "mail_already_sent", message: "Said in other words" })],
+    [true, line({ code: "mail_already_sent", message: SAID }, "409 (x-request-id: a-1, cf-ray: b-2)")],
+    [true, line({ message: SAID })],
+    [false, line({ code: "encrypted_conversation_no_drafts", message: "An encrypted conversation has no live drafts" })],
+    [false, line({ code: "another_code", message: SAID })],
+    [false, line("An encrypted conversation has no live drafts")],
+    [false, line("mail_already_sent")],
+    [false, `aweb mail draft: draft 3 of message ${MAIL}: aweb: http 409: {"detail":`],
+    [false, `aweb mail draft: draft 3 of message ${MAIL}: aweb: http 503: {"detail":null}`],
+  ];
+  for (const [late, said] of cases) assert.equal(isLateDraft(said), late, said);
 });
 
 test("a reply that is not sent is kept in the home, and Claude is told where it is", async (t) => {
