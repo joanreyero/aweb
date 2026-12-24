@@ -348,6 +348,13 @@ type statusAgents struct {
 	} `json:"agents"`
 }
 
+// statusHeadsMaxAge lets the framework's status take the newest commit of the
+// organisation's repositories from what this machine saw in the last day, its
+// longest: with no such age it asks each remote, which is most of the read's
+// time, for whether an agent's modules are behind. No row that the client reads
+// says that. The agents, their threads and their state are read now, always.
+const statusHeadsMaxAge = "86400"
+
 // frameworkStatusRows runs the framework's `status --json --dir deployment`
 // and gives its instance rows. The answer is the status itself, `{"agents":
 // [...], ...}`; a refusal is the framework's envelope, `{"ok": false,
@@ -361,7 +368,7 @@ func frameworkStatusRows(ctx context.Context, deployment string) ([]statusRow, e
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--dir", deployment)
+	cmd := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--max-age", statusHeadsMaxAge, "--dir", deployment)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	// When the deadline kills it, a process that it started and that still
