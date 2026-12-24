@@ -835,7 +835,8 @@ func checkAsk(ctx context.Context, thread personThread) error {
 		return err
 	}
 	if open := thread.state.open(); open != nil {
-		return refuse("question_open", "this thread has an open question: %s", open.MessageID)
+		return refuse("question_open", "this thread has an open question: %s. When the person's words answered it, close it: aweb mail answered %s --by <their message>. When it is no longer needed: aweb mail withdraw %s; nothing was sent",
+			open.MessageID, open.MessageID, open.MessageID)
 	}
 	if thread.state.Resolved {
 		return refuse("thread_resolved", "this thread is resolved; to ask again in it, reopen it: aweb mail reopen %s", thread.conversationID)

@@ -327,7 +327,7 @@ func TestThreadOpenAndAskOnTheService(t *testing.T) {
 		t.Fatalf("the opened thread's card: %+v", got)
 	}
 
-	w.refused(thread, "question_open", asked,
+	w.refused(thread, "question_open", "aweb mail withdraw "+asked,
 		later(w.verb, "ask", "--conversation-id", thread, "--question", "Go?", "--choice", "Yes"),
 		later(w.verb, "plan", "--conversation-id", thread, "--body", "The plan.", "--sign-off"))
 	answers := filepath.Join(t.TempDir(), "answers.json")
@@ -414,7 +414,7 @@ func TestThreadUpdatePlanAndTitleOnTheService(t *testing.T) {
 
 	// A thread with another agent is none for a verb.
 	agents := w.mail("send", "--to", "helper", "--subject", "To an agent", "--body", "Hello.").thread(t).ConversationID
-	w.refused(agents, "not_your_person", w.personID,
+	w.refused(agents, "not_your_person", w.personID+". To write in it: aweb mail send --conversation-id "+agents,
 		later(w.verb, "update", "--conversation-id", agents, "--body", "News."),
 		later(w.verb, "title", "--conversation-id", agents, "--title", "New"))
 }
@@ -449,7 +449,7 @@ func TestThreadVerbsWhereThreadsCloseOnTheService(t *testing.T) {
 		later(w.verb, "ask", "--conversation-id", closed, "--question", "Go?", "--choice", "Yes"),
 		later(w.verb, "plan", "--conversation-id", closed, "--body", "The plan."))
 	w.mail("send", "--conversation-id", thread, "--body", "moved: "+closed).thread(t)
-	w.refused(thread, codeThreadMoved, `"moved_to":"`+closed+`"`,
+	w.refused(thread, codeThreadMoved, "Send it there, with --conversation-id "+closed,
 		later(w.verb, "update", "--conversation-id", thread, "--body", "News."),
 		later(w.verb, "ask", "--conversation-id", thread, "--question", "Go?", "--choice", "Yes"))
 }

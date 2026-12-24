@@ -174,7 +174,7 @@ func (t personThread) checkStands(ctx context.Context, what string) error {
 		return r
 	}
 	if moved := side.movedTo(); moved != "" {
-		r := refuse(codeThreadMoved, "the matter of this thread moved to thread %s, and the person would not see %s here. Send it there; nothing was sent", moved, what)
+		r := refuse(codeThreadMoved, "the matter of this thread moved to thread %s, and the person would not see %s here. Send it there, with --conversation-id %s; nothing was sent", moved, what, moved)
 		r.fields = map[string]any{"moved_to": moved}
 		return r
 	}

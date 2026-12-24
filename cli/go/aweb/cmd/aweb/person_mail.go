@@ -82,7 +82,7 @@ func (t personThread) checkPerson() error {
 	if personInThread(t.rows, t.person) {
 		return nil
 	}
-	return refuse("not_your_person", "this thread is not with the person you answer to, %s", t.person)
+	return refuse("not_your_person", "this thread is not with the person you answer to, %s. To write in it: aweb mail send --conversation-id %s; nothing was sent", t.person, t.conversationID)
 }
 
 // sendToPerson sends mail, and answers with its thread as it is then.
