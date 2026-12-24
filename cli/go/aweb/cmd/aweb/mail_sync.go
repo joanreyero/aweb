@@ -199,7 +199,9 @@ type (
 		// Reason says more than the code, for a program: it is a word of its
 		// own, so a program that knows only the codes reads the line as before
 		// (syncErrorReason).
-		Reason  string `json:"reason,omitempty"`
+		Reason string `json:"reason,omitempty"`
+		// Status is the HTTP status of the refusal of a notices_stopped line.
+		Status  int    `json:"status,omitempty"`
 		Message string `json:"message"`
 		// For a send with a message_id: its result, conflict or unknown,
 		// with its message ID and the conversation when it is known.

@@ -186,8 +186,7 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			s.mu.Lock()
 			s.linesAlways = true
 			s.mu.Unlock()
-			s.emit(syncErrorLine{Type: "error", Code: syncNoticesStopped,
-				Message: "an agent's resolve, reopen and quiet lines come only with a catch-up now: " + syncErrorText(err)})
+			s.emit(noticesStoppedLine(err))
 			return
 		}
 		if opened && moved {
@@ -203,6 +202,23 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 		}
 		wait = min(wait*2, mailSyncRetryMax)
 	}
+}
+
+// noticesStoppedLine is the error line of the refusal err, with its facts for
+// a program: the HTTP status, or as the reason the word with which the service
+// closed the stream.
+func noticesStoppedLine(err error) syncErrorLine {
+	line := syncErrorLine{Type: "error", Code: syncNoticesStopped,
+		Message: "an agent's resolve, reopen and quiet lines come only with a catch-up now: " + syncErrorText(err)}
+	var api *awid.APIError
+	var closed *awid.AgentEventStreamClosedError
+	switch {
+	case errors.As(err, &closed):
+		line.Reason = closed.Event
+	case errors.As(err, &api):
+		line.Status = api.StatusCode
+	}
+	return line
 }
 
 // noticeWait waits for d, and says false when ctx ended first.

@@ -879,6 +879,9 @@ program beside the `code`:
   one `read_failed` line with this reason and ends, with exit status 2, and the
   program starts a new one. A send that met it has its own `not_sent` line with
   the same reason.
+- Of `notices_stopped`: the word with which the service closed the stream, such
+  as `team_membership_not_current`. When the service refused to open it, the
+  line has no `reason`, and `status` is the HTTP status, a number.
 
 | `code` | Meaning |
 |---|---|

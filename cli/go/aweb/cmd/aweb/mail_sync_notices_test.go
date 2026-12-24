@@ -866,3 +866,32 @@ func TestMailSyncFirstCatchUpWaitsForTheFirstPosition(t *testing.T) {
 		t.Fatalf("a position after the catch-up began asked %d catch-ups; want 1", len(s.asked))
 	}
 }
+
+// The refusal of the change stream says its facts for a program: the HTTP
+// status, or the word with which the service closed the stream.
+func TestMailSyncNoticesStoppedSaysWhy(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		status any
+		reason any
+	}{
+		{"refused", &awid.APIError{StatusCode: 403, Body: "not this person"}, 403.0, nil},
+		{"closed", &awid.AgentEventStreamClosedError{Event: "team_membership_not_current", Detail: "x"}, nil, "team_membership_not_current"},
+	} {
+		shortNoticeWaits(t, 5*time.Millisecond)
+		s, out, _ := noticeSync()
+		_, ended := follow(s, &fakeNotices{streams: []fakeNoticeStream{{err: c.err}}})
+		<-ended
+		lines := syncLinesOf(t, out)
+		if len(lines) != 1 || lines[0]["code"] != syncNoticesStopped || lines[0]["status"] != c.status || lines[0]["reason"] != c.reason {
+			t.Errorf("%s: printed %v; want status %v and reason %v", c.name, lines, c.status, c.reason)
+		}
+		if message, _ := lines[0]["message"].(string); !strings.HasPrefix(message, "an agent's resolve, reopen and quiet lines") {
+			t.Errorf("%s: the message is %q", c.name, message)
+		}
+	}
+	if line := noticesStoppedLine(errors.New("no answer")); line.Status != 0 || line.Reason != "" {
+		t.Errorf("an error with no facts gives %+v", line)
+	}
+}
