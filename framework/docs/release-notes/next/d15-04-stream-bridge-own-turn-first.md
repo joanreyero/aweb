@@ -14,3 +14,8 @@
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)). Before, one lost
   echo stopped the bridge for good, and nothing said so. An agent that runs
   gets it with a refresh.
+- **A mail's turn that took another message sends its text to no reader.** When
+  Claude took a second message in the middle of a turn on a mail, the text of
+  that turn could hold words for another reader, and it went to the first one.
+  Now no more of such a turn is shown or sent: the agent gets a notice for each
+  mail, and is asked for its reply.
