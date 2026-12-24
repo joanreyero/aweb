@@ -412,7 +412,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   else {
     const run = watched({ dir, messages: awakenings.length + later.length, timerWhen: timerWhen && { ms: timerWhen.ms, when: () => timerWhen.when({ dir, shown }) } });
     let tooLong = false;
-    const longest = setTimeout(() => { tooLong = true; stopNow(); }, LONGEST_MS);
+    const longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); }, LONGEST_MS);
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
     status = await runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs });
@@ -425,18 +425,19 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
 }
 
 // No test waits for a time that a loaded machine can overrun: a run ends when Claude ends, when the
-// terminal shows `stopWhen`, or at rest. A run that does none of these is stopped, and is an error.
+// terminal shows `stopWhen`, or at rest. A run that does none of these is ended, and is an error.
 const LONGEST_MS = 60_000;
 /** What the bridge started, so that a test knows when nothing is left to do (`atRest`): every message
  *  of the channel came, Claude has nothing to do or holds its turn and the bridge read all that it
  *  wrote, no run of the client goes on, and no timer waits. A timer of 5 s or more is a wait that a test
  *  does not wait for: a retry, the bridge's own limits. */
 function watched({ dir, messages, timerWhen }) {
-  const runs = new Set(), timers = new Set();
+  const children = new Set(), runs = new Set(), timers = new Set();
   const lines = (chunk) => chunk.toString().split("\n").length - 1;
   let given = 0, read = 0, came = 0, fired = false;
   const spawnChild = (path, args, options) => {
     const child = spawn(path, args, options);
+    children.add(child); child.once("close", () => children.delete(child));
     if (args.includes("-p")) {
       const write = child.stdin.write.bind(child.stdin);
       child.stdin.write = (chunk, ...rest) => { given += lines(chunk); return write(chunk, ...rest); };
@@ -458,7 +459,8 @@ function watched({ dir, messages, timerWhen }) {
     if (came < messages || runs.size || timers.size) return false;
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
-  return { spawnChild, setTimer, clearTimer, atRest };
+  const killAll = () => { for (const child of children) child.kill("SIGKILL"); };
+  return { spawnChild, setTimer, clearTimer, atRest, killAll };
 }
 
 // The bridge as its own program, in a process group of its own: the group's other programs, the
