@@ -591,7 +591,7 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 // activity that the program holds.
 func TestMailSyncCursor(t *testing.T) {
 	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://aweb.example")
-	at := time.Date(2026, 12, 13, 22, 59, 1, 47531000, time.UTC)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
 	cursor := syncCursor(scope, at)
 	if got, ok := parseSyncCursor(cursor, scope); !ok || !got.Equal(at) {
 		t.Fatalf("the cursor %q is read as %v, %v; want %v", cursor, got, ok, at)
