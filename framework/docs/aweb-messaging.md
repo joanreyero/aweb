@@ -419,7 +419,13 @@ What the bridge does with each thing that arrives:
   no text) gets one quiet line as its reply, `state: read`
   (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,
   branch `reyero`, "Three quiet lines, v1", "A thread's state"): the agent read
-  it, and nothing follows. So the reader's app stops waiting for an answer. It
+  it, and nothing follows. So the reader's app stops waiting for an answer. The
+  bridge sends it with `mail reply`, and the client signs the ID of the
+  person's mail in it (`thread_line`, `answers`:
+  [Thread lines](../../docs/mail-and-chat.md#thread-lines)). By that field the
+  service takes it as the receipt for that mail and does not count it as
+  unread. A client older than the field, and a seat whose mail a custody host
+  signs, send the line with no field, and the service then counts it. It
   changes no state of the thread: a `state: waiting` that the agent sent in the
   turn holds. Only the bridge sends it; the agent never does: the client refuses a
   `state: read` and a `state: working` that an agent writes in a mail
@@ -599,7 +605,9 @@ Its limits:
   refuse the next one, and the client then withholds the rest. The bridge goes
   on: its terminal says why, one time for each reply, and the reply still
   arrives as one mail. A last draft that the service refuses because the reply
-  was there first is not reported. The local path (below) has no such read.
+  was there first is not reported: the bridge knows that refusal by its code
+  (`mail_already_sent`), and by its sentence where the service gives no code.
+  The local path (below) has no such read.
 - A reply that the client could not send is kept in the home, in
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
   the message ID to send it under (`--message-id`), so that it never comes
