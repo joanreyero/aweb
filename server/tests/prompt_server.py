@@ -43,10 +43,11 @@ class PromptServer(uvicorn.Server):
             server.close()
         for sock in sockets or []:
             sock.close()
-        for connection in list(self.server_state.connections):
-            connection.shutdown()
-        while self.server_state.connections or self.server_state.tasks:
+        # Asked until the last one has closed: a client that connected at the
+        # moment of the stop joins the connections only after it.
+        closed = asyncio.gather(*(server.wait_closed() for server in self.servers))
+        while self.server_state.tasks or not closed.done():
+            for connection in list(self.server_state.connections):
+                connection.shutdown()
             await asyncio.sleep(0.005)
-        for server in self.servers:
-            await server.wait_closed()
         await self.lifespan.shutdown()
