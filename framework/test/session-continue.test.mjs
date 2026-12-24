@@ -252,14 +252,18 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
     const real = fs.renameSync; let first = true;
     fs.renameSync = (from, to) => { real(from, to); if (first && /staging-[^/]+\\/new\\//.test(from)) { first = false; process.kill(process.pid, process.env.KILL_WITH); } };
     syncBuiltinESMExports();`);
+  // A killed command leaves its plan and its staged files: here in a temporary folder of the fixture's.
+  const TMPDIR = join(fx.base, "tmp");
+  mkdirSync(TMPDIR);
   const ended = (signal, colour) => {
     fx.commit({ "souls/dev/AGENTS.md": `# Dev\nAnswer in ${colour}.\n` });
-    return spawnSync(process.execPath, ["--import", killer, CLI, "instance", "renew", "seat", "--json"], { cwd: fx.dep, env: { ...fx.env, KILL_WITH: signal }, encoding: "utf8" });
+    return spawnSync(process.execPath, ["--import", killer, CLI, "instance", "renew", "seat", "--json"], { cwd: fx.dep, env: { ...fx.env, TMPDIR, KILL_WITH: signal }, encoding: "utf8" });
   };
   const rules = () => readFileSync(join(home, "AGENTS.md"), "utf8");
   const term = ended("SIGTERM", "red");
   assert.ok([0, 143].includes(term.status), `${term.status} ${term.signal} ${term.stdout}${term.stderr}`);
   assert.deepEqual([existsSync(live("swap.json")), /Answer in red/.test(rules())], [false, true], "SIGTERM: whole and new");
+  assert.deepEqual(readdirSync(TMPDIR), [], "SIGTERM: nothing is left behind");
   assert.equal(ended("SIGKILL", "blue").signal, "SIGKILL");
   assert.equal(existsSync(live("swap.json")), true);
   oats("instance", "rest", "--running");
