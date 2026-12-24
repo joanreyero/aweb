@@ -1620,6 +1620,7 @@ in it.** Owed is
 - **A message of the person** is any mail of theirs but a rename, a resolve and the aweb app's
   own check mail (its first line is exactly `[check]`). `Reopened.` and an answer to a question
   count as messages, and so does a mail that starts with another word in brackets, as `[bug] …`.
+  So does a mail that reads as a rename, but whose signed `thread_line` says something else.
   The turn on it ends with the agent's next mail that is no line of the thread, or with the
   `state: read` that names it ("Thread lines"). An agent's `answered_by`, withdraw and reopen
   end no turn: the agent does them while it works on the message. A `state: working` of the last 3 minutes, after that end, says that a turn still
