@@ -275,6 +275,84 @@ registration, which names no client.
 - **Retire** runs the client the settings pin when a move set another client
   there and its bytes match the digest; else the binding's client, as before.
 
+### New rules while an agent runs
+
+`oats instance renew <instance>`, or `oats instance renew --running` for every
+agent of the deployment that runs, gives a running agent its new rules with no
+stop: its rule text (`AGENTS.md`), its skills and its modules' files. The plan
+and the rendering are those of `instance upgrade --members`. `aweb refresh
+--live` runs it, and a machine can run it after each deploy: a second run with
+nothing new does nothing.
+
+- **What the running program holds does not move.** A module that gave
+  something to the launch stays as it is: its launch hook, its environment, its
+  layer (`aweb.messaging`, with the agent's client and its bridge; `oats.core`,
+  with its hook lines). So does a module whose upgrade hook does not say that
+  it can move under a running program ([The upgrade
+  event](capabilities.md#the-upgrade-event)). The answer and the status name
+  each one: that agent needs a restart.
+- **The agent is told at its next turn.** The kernel writes one notice in the
+  home, `.oats/live/notices/`: each part of the rules that no longer holds,
+  each that changed (it was, it is now), each new one, and each skill that is
+  new, changed or gone, with its path. The bridge puts it at the top of the
+  next turn ([The stream form](aweb-messaging.md#the-stream-form)). It wakes no
+  agent. A change of more than about 8,000 tokens names its parts only, and
+  tells the agent to read them in its home.
+- **Several changes are one notice:** the difference between what the agent was
+  last told and what its home says now. A change that was taken back before the
+  agent's next turn is no notice.
+- **A home is never half new.** The new files are made beside the old ones, and
+  a journal swaps them. A command that dies in the swap leaves a home that the
+  next command (a renewal, a start, an upgrade) finishes first; a step that
+  fails puts every file back.
+- **There is no undo.** To go back, take the change of the rules back and run
+  it again. A renewal also ends the undo of the home's last upgrade.
+- **When a repository does not answer,** no home changes, each agent's row says
+  `sources unreachable: …`, and the next run catches up.
+
+The answer names each agent, `{status, code?, agents: [{agent, status, reason?,
+told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed` (for one
+agent or more: the others are done, and the exit status is 1), with `code:
+"sources_unreachable"` when a repository did not answer. An agent's is
+`renewed`, `current` or `failed`.
+
+Only a Claude Code agent is told of new rules in its next turn. For another
+harness nothing moves, and the agent needs a restart. The files of a home on a
+session provider are the provider's: they do not move here either.
+
+A program from before the notices (an `old bridge`) gets its new files, and is
+told nothing until its next start. The notice then holds the whole difference
+since that program started.
+
+### The quiet restart
+
+`aweb refresh --when-quiet` restarts, with their conversations, only the agents
+that need a restart, one after the other, each when it is due:
+
+- it did nothing for an hour, and it waits for no timer and no background
+  command of its own, which a restart would end;
+- or it has needed the restart for 24 hours, and is between two turns.
+
+The program that runs the agent says what it waits for (`.oats/live/runner.json`,
+which the stream bridge writes). For one that says nothing, nobody knows it: that
+agent does not count as quiet, and only the 24 hours make it due.
+
+- **The conversation goes on, or nothing is stopped.** An agent whose
+  conversation cannot be found is left as it is, and named as failed. It never
+  starts with an empty one.
+- **No turn is cut.** `oats instance rest <instance> --hold` holds the agent's
+  next turn for at most two minutes. A turn that starts at that moment wins,
+  and the restart waits for the next run.
+- **The agent is told** at its next turn that its program was started again,
+  when, and that its timers and background commands ended. A quiet agent gets
+  no turn for it (`oats start --continue --no-turn`). One that can have had a
+  timer or a background command gets a turn, so that it can start it again.
+- **A restart that was killed** after the stop is finished by the next run: the
+  hold stays in the home until the program started. A stop by hand ends it.
+
+`oats instance rest (<instance> | --running)` only says which agents need a
+restart, which are due, and why the others are not.
+
 ## The move to the oats-project organisation
 
 OATS is moving from the `awebai` GitHub organisation and npm scope to

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,6 +31,9 @@ const (
 	codeSourcesUnreachable    = "sources_unreachable"
 	codeRefreshContinueFailed = "refresh_continue_failed"
 	frameworkNoDeployment     = "E_NO_DEPLOYMENT"
+	// frameworkOldBridge is the restart's reason of a program from before the
+	// notices (framework/lib/renewal-record.mjs OLD_BRIDGE).
+	frameworkOldBridge = "old bridge"
 )
 
 const refreshLong = `Refresh an agent's soul body, member capabilities, and skills.
@@ -353,7 +357,9 @@ func (a *runningRefreshOutput) writeText(out io.Writer) {
 		if agent.Reason != "" {
 			line += " (" + agent.Reason + ")"
 		}
-		if agent.Told != nil {
+		if agent.Told != nil && slices.Contains(agent.Restart, frameworkOldBridge) {
+			line += "; it is told after its restart"
+		} else if agent.Told != nil {
 			line += "; it is told at its next turn"
 		}
 		if len(agent.Restart) > 0 && agent.Status != "restarted" {

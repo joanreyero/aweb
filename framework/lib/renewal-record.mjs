@@ -91,8 +91,8 @@ export function rulesRow(home) {
 }
 /** The row in one line, for the text of `oats status`. */
 export function rulesLine({ state, notice, restart, reason }) {
-  const told = notice ? "told at its next turn" : "";
   if (state === "behind") return `not renewed: ${reason}`;
-  if (state === "restart") return `needs a restart (${restart.reasons.join(", ")})${told ? `; new rules ${told}` : ""}`;
-  return told || "current";
+  if (state !== "restart") return notice ? "told at its next turn" : "current";
+  const told = restart.reasons.includes(OLD_BRIDGE) ? "told after it" : "told at its next turn";
+  return `needs a restart (${restart.reasons.join(", ")})${notice ? `; new rules ${told}` : ""}`;
 }

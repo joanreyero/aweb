@@ -122,6 +122,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `workspace-v2` | `onboard`, `sync`, `package`, `workspace status`, `capabilities`, `souls` | `workspaceApi: 2` |
 | `instance-modules` | `instance.json` `modules`/`providers`/`workspace`; module drift in status; preview `modules[]` | |
 | `instance-upgrade` | `oats instance upgrade` plan/apply/undo for stopped local homes; optional `upgrade` hook; `modules.<cap>.previous`; `modules-upgraded` event; start/restart package `drift` | |
+| `live-rules` | `oats instance renew` and `oats instance rest`; `rules` on `oats status --json` rows; `--no-turn` on `oats start --continue`; `live: true` in the `modules-upgraded` event ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)) | |
 | `spawn-provider-payload` | `oats spawn … --provider <cap> <key>=<value>` | |
 | `served-identity` | `decision.effective.providers`; the served `identity` in inspect and status | |
 | `packages-no-approval` | no package approval anywhere | |
@@ -4518,6 +4519,13 @@ its absence.
   the home holds a valid pin ([Pinned instances](#pinned-instances-oats-instance-pin)),
   absent otherwise; never `false`. A `pinned` in `instance.json` never
   stands in for it. Clients list a pinned row first in its machine's list.
+- <a id="row-rules"></a>**`rules`** (feature `live-rules`): whether an agent that
+  runs has its newest rules, `{state, notice, restart, reason?, checked}`; absent
+  on every other row. `state` is `current`, `waiting` (it is told at its next
+  turn), `restart` (`restart: {since, reasons}` says which parts are old until its
+  program starts again) or `behind` (the last renewal did not reach it; `reason`
+  says why). `notice` says that a notice waits for its next turn, also beside a
+  `restart`. `checked` is the time of the last renewal, `null` before the first.
 - <a id="row-board"></a>**`board`** (feature `instance-board`): the agent's
   board, `{facts: [{key, label, value, unit, link, at}], questions: [{id,
   question, options, hasContext, since}]}`, or `null` for a home with no board
@@ -5466,7 +5474,8 @@ oats instance events <instance> [--limit <n>] [--since <iso>] [--home <abs>] [--
   after open), and at most its last 4 MiB is read (`"tail"`).
 - **Kinds:** `spawned`, `launched`, `restarted`, `stopped`, `stop-refused`,
   `modules-upgraded` (`data: {receipt, modules:[{capability, from, to}]}`,
-  written after the module swap and retirement baseline complete),
+  written after the module swap and retirement baseline complete; a renewal of a
+  running agent, feature `live-rules`, writes `{live: true, modules}`),
   `upgrade-refused` (a failure with no successful or uncertain apply-hook outcome,
   naming the failed step or module; older clients tolerate the unknown kind),
   `retire-planned`, `retired`, `retire-refused` (0.53.0,

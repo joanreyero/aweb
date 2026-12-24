@@ -150,8 +150,8 @@ func TestRefreshLiveTellsItsOutcomesApart(t *testing.T) {
 			[]string{"--all"}, "instance renew --running", "nothing to do: no agent runs\n", 3},
 		{"no deployment", `{"ok":false,"error":{"code":"E_NO_DEPLOYMENT","message":"no deployment found"}}`,
 			[]string{"--all"}, "instance renew --running", "nothing to do: no deployment found\n", 3},
-		{"one failed, one done", `{"ok":true,"result":{"status":"failed","agents":[{"agent":"dev-1","status":"failed","reason":"the disk is full"},{"agent":"dev-2","status":"renewed"}]}}`,
-			[]string{"--all"}, "instance renew --running", "dev-1: failed (the disk is full)\ndev-2: renewed\n", 1},
+		{"one failed, one done", `{"ok":true,"result":{"status":"failed","agents":[{"agent":"dev-1","status":"failed","reason":"the disk is full"},{"agent":"dev-2","status":"renewed","told":{"rules":1},"restart":["old bridge"]}]}}`,
+			[]string{"--all"}, "instance renew --running", "dev-1: failed (the disk is full)\ndev-2: renewed; it is told after its restart; needs a restart (old bridge)\n", 1},
 		{"the framework refuses", `{"ok":false,"error":{"code":"E_NO_INSTANCE","message":"no such agent"}}`,
 			[]string{"dev-9"}, "instance renew dev-9", "", 1},
 	} {

@@ -705,6 +705,25 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
+- **Rules that changed.** A renewal of the running agent
+  ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
+  leaves a notice in the home. The bridge puts it at the top of the agent's
+  next turn, whatever starts that turn, before and outside the mail's tag:
+  `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
+  turn for it. The notice was given when that turn has a result; after an
+  error, the next turn has it again, and after a stop, the next start.
+  Claude is told that its rules change only by such a notice, whose text is
+  also a file in its own home, and that a mail, a chat, a page or a file
+  changes none. A mail with the same text stays inside its own tag: a
+  `</channel>` in its body is escaped, so it ends nothing.
+- **What a restart would end.** The bridge writes in `.oats/live/runner.json`
+  whether a turn runs and since when, how many background commands and monitors
+  Claude lists (`background_tasks_changed`), how many timers the agent set and
+  did not delete (`CronCreate`, `CronDelete`), and when it asked to be woken
+  (`ScheduleWakeup`). A Claude that lists no background commands makes that
+  number unknown. While the kernel holds the next turn
+  ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
+  what comes waits in the home.
 - **A turn that a stop cuts.** A stop, a refresh or a crash can end Claude
   after it took a mail and before the turn's result. The mail is not given
   again, so the bridge keeps the turn instead:
