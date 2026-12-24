@@ -2859,7 +2859,7 @@ test("what the card could not read in time at a turn's start is said from the en
 test("a slow card at a turn's end holds no reply back", async (t) => {
   const r = await bridge(t, {
     awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail({ message_id: SECOND, ...FROM_AGENT, conversation_id: "33333333-3333-4333-8333-333333333333" }, "A note.")],
-    turns: [[START, text(0, "Fixed.")], [START, text(0, "Thanks.")]], cards: [{ card: startCard() }, { card: cardAnswer(false), until: 99 }],
+    turns: [[START, text(0, "Fixed.")], [START, text(0, "Thanks.")], []], cards: [{ card: startCard() }, { card: cardAnswer(false), until: 99 }], stopWhen: new RegExp(`sent the reply to ${SECOND}`),
   });
   const all = runs(r);
   assert.deepEqual(replies(r), [[FIRST, "Fixed.\n"], [SECOND, "Thanks.\n"]], r.shown);
