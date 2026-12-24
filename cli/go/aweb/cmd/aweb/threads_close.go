@@ -31,6 +31,7 @@ const threadsCloseKey = "threads-close-by-themselves"
 const (
 	codeThreadClosesByItself = "thread_closes_by_itself"
 	codeThreadArchived       = "thread_archived"
+	codeThreadMoved          = "thread_moved"
 	codeThreadClosed         = "thread_closed"
 	codeThreadOtherTask      = "thread_other_task"
 )
@@ -155,19 +156,29 @@ func closesByItselfRefusal(what, conversationID string, card threadCard) error {
 	return r
 }
 
-// checkAskArchived refuses a question in a thread that the person archived,
-// where threads close by themselves: the person would not see it.
-func checkAskArchived(ctx context.Context, c messaging, conversationID, person string, rows []awid.InboxMessage, state threadState) error {
-	if !agentThreadsClose(ctx, c.Home) || !personSideOf(conversationID, rows, person, state.partyPair(), c.identity(), time.Now()).archived {
+// checkStands refuses what, a mail of the agent, in a thread that the person
+// archived, or whose matter moved, where threads close by themselves: the person
+// would not see it there.
+func (t personThread) checkStands(ctx context.Context, what string) error {
+	if !agentThreadsClose(ctx, t.c.Home) {
 		return nil
 	}
-	parent := "none"
-	if state.ParentConversationID != "" {
-		parent = state.ParentConversationID
+	side := personSideOf(t.conversationID, t.rows, t.person, t.state.partyPair(), t.c.identity(), time.Now())
+	if side.archived {
+		parent := "none"
+		if t.state.ParentConversationID != "" {
+			parent = t.state.ParentConversationID
+		}
+		r := refuse(codeThreadArchived, "the person archived this thread, and would not see %s in it. Open a new thread under the same parent: aweb thread open --title \"<title>\" --parent %s --task <slug|none>; nothing was sent", what, parent)
+		r.fields = map[string]any{"parent_conversation_id": nullable(t.state.ParentConversationID)}
+		return r
 	}
-	r := refuse(codeThreadArchived, "the person archived this thread, and would not see a question in it. Ask in a new thread under the same parent: aweb mail ask --subject \"<title>\" --parent %s; nothing was sent", parent)
-	r.fields = map[string]any{"parent_conversation_id": nullable(state.ParentConversationID)}
-	return r
+	if moved := side.movedTo(); moved != "" {
+		r := refuse(codeThreadMoved, "the matter of this thread moved to thread %s, and the person would not see %s here. Send it there; nothing was sent", moved, what)
+		r.fields = map[string]any{"moved_to": moved}
+		return r
+	}
+	return nil
 }
 
 // checkSpawnForThread refuses a start for a thread that is closed by the
