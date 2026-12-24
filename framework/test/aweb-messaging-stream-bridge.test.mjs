@@ -282,14 +282,19 @@ if (args[0] === "channel") {
   else console.log(JSON.stringify({ messages: [{ message_id: id, conversation_id: meta.conversation_id, [kind === "mail" ? "from_address" : "from_agent"]: meta.from, subject: meta.subject || "", body: content, priority: "normal", [kind === "mail" ? "created_at" : "timestamp"]: meta.sent_at, verification_status: meta.trust_status, ...(meta.encrypted ? { content_mode: "encrypted_v2" } : {}), ...sender, ...(stale ? { verification_status: "verification_stale" } : {}), ...change.message }] }));
 } else if (args[0] === "thread") {
   // \`aweb thread card --turn\`: the next answer of cards.json, after its \`wait\`; \`fail\` is a read
-  // that failed.
+  // that failed. With \`until\`, the later mail comes when this read starts, and the read ends when
+  // the client was asked for that many cards.
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: null, bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
   const cards = JSON.parse(readFileSync(dir + "/cards.json", "utf8")), next = cards.shift();
   writeFileSync(dir + "/cards.json", JSON.stringify(cards));
-  setTimeout(() => {
+  if (next?.until) writeFileSync(dir + "/later-now", "");
+  const asked = () => readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[0] === "thread").length;
+  const answer = () => {
+    if (next?.until > asked()) return setTimeout(answer, 10);
     if (!next || next.fail) { console.error("aweb: the service answered 503"); process.exit(1); }
     process.stdout.write(JSON.stringify(next.card) + "\\n");
-  }, next?.wait ?? 0);
+  };
+  setTimeout(answer, next?.wait ?? 0);
 } else {
   const file = args.indexOf("--body-file");
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
@@ -2865,6 +2870,24 @@ test("where threads close by themselves, a turn that owes its reply is not told 
   assert.match(r.given[4], new RegExp(`You took another message in the middle of your turn on the mail ${FIRST} `));
   assert.ok(!r.given.includes(CLOSES_NOTICE), r.shown);
   assert.deepEqual(runs(r).filter((run) => run.startsWith("card")), ["card start"]);
+});
+
+test("a turn's end gives way to another turn on the thread: its card is not read, and one whose read had begun tells nobody that the thread closes", async (t) => {
+  const first = mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), second = mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?");
+  const answers = [[START, text(0, "Fixed.")], [START, text(0, "Done too.")]], cardRuns = (r) => runs(r).filter((run) => run.startsWith("card"));
+  const [waits, comes] = await Promise.all([
+    // The second mail waits when the first turn ends.
+    bridge(t, { awakenings: [first, second], turns: [...answers, [START, text(0, "Noted.")]], cards: [{ card: startCard() }, { card: startCard() }, { card: cardAnswer(false) }], cardWaitMs: 20_000, stopAfterMs: 20_000 }),
+    // It comes while the card of the first turn's end is read: that card is old when its answer comes.
+    bridge(t, { awakenings: [first], later: [second], turns: [...answers, []],
+      cards: [{ card: startCard() }, { card: cardAnswer(false), until: 3 }, { card: startCard() }, { card: cardAnswer(null) }], cardWaitMs: 20_000, stopWhen: /cannot be told now/, stopAfterMs: 20_000 }),
+  ]);
+  assert.deepEqual(cardRuns(waits), ["card start", "card start", "card end"], waits.shown);
+  assert.equal(waits.given.length, 3, waits.shown);
+  assert.equal(waits.given[2], CLOSES_NOTICE);
+  assert.deepEqual(cardRuns(comes), ["card start", "card end", "card start", "card end"], comes.shown);
+  assert.equal(comes.given.length, 2, comes.shown);
+  for (const r of [waits, comes]) assert.deepEqual(replies(r), [[FIRST, "Fixed.\n"], [SECOND, "Done too.\n"]], r.shown);
 });
 
 test("a bridge that stops while the card is read keeps the mail for its next start", async (t) => {
