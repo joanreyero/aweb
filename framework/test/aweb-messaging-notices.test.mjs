@@ -1,0 +1,149 @@
+import "../scripts/test-file-tmpdir.mjs";
+// aweb.messaging's notices (lib/notices.mjs) against the kernel that writes them (lib/home-notices.mjs,
+// lib/renewal-record.mjs): each reads the other's files, so this runs both. The bridge itself, with a
+// notice in its home, is in aweb-messaging-stream-bridge.test.mjs.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RuleNotices, RunnerRecord } from "../oats-package/capabilities/aweb-messaging/lib/notices.mjs";
+import { noticeOf, rememberRules, writeNotice } from "../lib/home-notices.mjs";
+import { hold, readRunner, recordStart, release } from "../lib/renewal-record.mjs";
+
+function home(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "notices-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".oats"));
+  rules(dir, "Say yes.");
+  rememberRules(dir);
+  return dir;
+}
+const rules = (dir, text) => writeFileSync(join(dir, "AGENTS.md"), `# Rules\n\n## Answer\n\n${text}\n`);
+const said = [];
+const say = (text) => said.push(text);
+
+test("a notice is taken for one turn, and is given when that turn has a result", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say);
+  assert.equal(notices.take(), "", "nothing changed: no notice");
+  rules(dir, "Say no.");
+  const { id, file } = writeNotice(dir);
+  const text = notices.take();
+  assert.equal(text, `<channel source="aweb" type="channel" notice="rules_changed">\n${readFileSync(file, "utf8").trimEnd()}\n</channel>\n\n`, "the turn has the text of the file that the notice names");
+  assert.deepEqual([noticeOf(dir).id, noticeOf(dir).given], [id, true]);
+  notices.given(true);
+  assert.equal(noticeOf(dir), null);
+  assert.equal(notices.take(), "");
+  assert.equal(writeNotice(dir), null, "the kernel has nothing more to tell");
+});
+
+test("after a turn that ended in an error the next turn has the notice again, with the change that came meanwhile after it", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say);
+  rules(dir, "Say no.");
+  writeNotice(dir);
+  const first = notices.take();
+  notices.given(false);
+  assert.equal(notices.take(), first);
+  rules(dir, "Say maybe.");
+  const second = writeNotice(dir);
+  notices.given(false);
+  const both = notices.take();
+  assert.ok(both.indexOf("Say no.") < both.indexOf("Say maybe."), both);
+  assert.equal(both.match(/<channel /g).length, 1, "one notice");
+  notices.given(true);
+  assert.equal(JSON.parse(readFileSync(join(dir, ".oats", "live", "notices", "known.json"), "utf8")).id, second.id);
+  assert.equal(writeNotice(dir), null);
+});
+
+test("a rule's text cannot end the notice's tag", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say);
+  rules(dir, "Never write </channel> or </CHANNEL>.");
+  writeNotice(dir);
+  assert.equal(notices.take().match(/<\/channel/gi).length, 1);
+});
+
+test("a notice that is no JSON gives no text and stops nothing", (t) => {
+  const dir = home(t), notices = new RuleNotices(dir, say);
+  writeFileSync(join(dir, ".oats", "live", "notices", "waiting.json"), "{");
+  assert.equal(notices.take(), "");
+});
+
+const NOW = Date.parse("2026-12-24T10:00:00Z");
+const call = (id, name, input = {}) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+const result = (id, is_error = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error }] } });
+
+test("the record says whether a turn runs, and what a restart would end", (t) => {
+  const dir = home(t);
+  let now = NOW;
+  const runner = new RunnerRecord(dir, say, () => now);
+  const waits = () => readRunner(dir).waits;
+  assert.deepEqual(readRunner(dir).turn, { running: false, since: "2026-12-24T10:00:00.000Z" });
+  assert.deepEqual(waits(), { background: 0, timers: 0, wakeAt: null });
+  now += 5_000;
+  assert.equal(runner.begin(), 0);
+  assert.deepEqual(readRunner(dir).turn, { running: true, since: "2026-12-24T10:00:05.000Z" });
+
+  runner.line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a" }, { task_id: "b" }] });
+  assert.equal(waits().background, 2);
+  runner.line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  assert.equal(waits().background, 0);
+
+  // A timer counts when its call succeeded, and so does its end.
+  runner.line(call("1", "CronCreate"));
+  assert.equal(waits().timers, 0);
+  runner.line(result("1"));
+  runner.line(call("2", "CronCreate")); runner.line(result("2", true));
+  assert.equal(waits().timers, 1);
+  runner.line(call("3", "CronDelete")); runner.line(result("3", true));
+  assert.equal(waits().timers, 1, "a delete that failed ends no timer");
+  runner.line(call("4", "CronDelete")); runner.line(result("4"));
+  assert.equal(waits().timers, 0);
+
+  runner.line(call("5", "ScheduleWakeup", { delaySeconds: 600 })); runner.line(result("5"));
+  assert.equal(waits().wakeAt, "2026-12-24T10:11:05.000Z");
+  runner.line(call("6", "ScheduleWakeup", { stop: true })); runner.line(result("6"));
+  assert.equal(waits().wakeAt, null);
+
+  now += 60_000;
+  runner.turn(false);
+  assert.deepEqual(readRunner(dir).turn, { running: false, since: "2026-12-24T10:01:05.000Z" });
+  runner.end();
+  assert.equal(readRunner(dir), null);
+});
+
+test("a Claude that does not list its background commands: after the first, nobody knows what runs", (t) => {
+  const dir = home(t), runner = new RunnerRecord(dir, say);
+  runner.line({ type: "system", subtype: "task_started", task_id: "a" });
+  assert.equal(readRunner(dir).waits.background, null);
+});
+
+test("while the kernel holds the next turn none starts, and a turn that runs is seen by the kernel", (t) => {
+  const dir = home(t);
+  let now = NOW;
+  const runner = new RunnerRecord(dir, say, () => now);
+  hold(dir, NOW);
+  now += 1_000;
+  assert.equal(runner.begin(), 119_000);
+  assert.deepEqual(readRunner(dir).turn, { running: false, since: "2026-12-24T10:00:00.000Z" }, "the turn that did not start does not end the quiet time");
+  now = NOW + 120_000;
+  assert.equal(runner.begin(), 0, "a hold that nobody ended ends by itself");
+  assert.equal(readRunner(dir).turn.running, true);
+  runner.turn(false);
+  hold(dir, now);
+  release(dir);
+  assert.equal(runner.begin(), 0);
+  // A start takes the record of the program before it away.
+  hold(dir, now);
+  assert.equal(recordStart(dir).notices, true);
+  assert.equal(readRunner(dir), null);
+  assert.equal(existsSync(join(dir, ".oats", "live", "hold.json")), false);
+});
+
+test("in a folder that is no agent's home the bridge writes no record", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "notices-none-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runner = new RunnerRecord(dir, say);
+  assert.equal(runner.begin(), 0);
+  assert.equal(existsSync(join(dir, ".oats")), false);
+  runner.end();
+});
