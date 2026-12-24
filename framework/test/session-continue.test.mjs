@@ -182,6 +182,8 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.deepEqual(oats("instance", "rest", "--running").agents, [{ agent: "seat", needs: false, due: false, reason: "needs no restart" }]);
 
   recordRenewal(home, { restart: ["old client"] });
+  const status = spawnSync(process.execPath, [CLI, "status"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.match(status.stdout, /rules: needs a restart \(old client\)/, status.stderr);
   const [due] = oats("instance", "rest", "--running").agents;
   assert.deepEqual([due.due, due.why, due.turn, due.reasons], [true, "quiet", false, ["old client"]]);
   assert.equal(oats("instance", "rest", "seat", "--hold").due, true);
