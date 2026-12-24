@@ -24,7 +24,7 @@ import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-
 import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
-import { held, programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
+import { held, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
 
 /** The codes of a failed row that the next run mends by itself: a repository did not answer; another command
  *  had the agent for all of the wait. */
@@ -110,12 +110,14 @@ async function renewHome(ctx, root, { name, home }, opts) {
     const moves = modules.length || added.length || removed.length || soul?.moved || topLevelThreads || threadStays || teamTopLevelThreads;
     // Only a Claude Code agent is told of new rules in its next turn: another keeps the ones it knows.
     if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return kept(home, name, [...old, UNTOLD], respawn);
-    const restart = () => [...new Set([...old, ...programReasons(home)])];
+    const recorded = () => {
+      recordRenewal(home, { restart: [...new Set([...old, ...programReasons(home)])], respawn });
+      return restartNeeded(home)?.reasons ?? [];
+    };
     if (!moves) {
       // The notice is made again from the home: a run that died before it wrote one is mended here.
       const notice = hasNotices(home) ? holding(name, home, () => writeNotice(home)) : null;
-      const reasons = restart();
-      recordRenewal(home, { restart: reasons, respawn });
+      const reasons = recorded();
       return { agent: name, status: "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
     }
     const staged = await stage(home, plan);
@@ -124,8 +126,7 @@ async function renewHome(ctx, root, { name, home }, opts) {
         const before = homeRules(home);
         rememberRules(home);
         swapStaged(home, plan, staged);
-        const notice = writeNotice(home), reasons = restart();
-        recordRenewal(home, { restart: reasons, respawn });
+        const notice = writeNotice(home), reasons = recorded();
         const rendered = !same(before, homeRules(home));
         if (rendered) appendEvent(home, { kind: "modules-upgraded", data: { live: true, modules: [...modules, ...added, ...removed].map(({ capability, from, to }) => ({ capability, from, to })) } });
         return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };

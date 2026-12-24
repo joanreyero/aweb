@@ -49,17 +49,16 @@ const restartOf = (old, reasons, at) => (reasons.length ? { since: old?.restart?
 /** What the program itself is old in, for a renewal → its reasons. `mute`: a start did not bring a runner
  *  that gives notices, so no further one will: such a program is restarted only for rules it was not told. */
 export function programReasons(home) {
-  const runner = readRunner(home);
-  if (runner) return runner.oldRules ? [OLD_RULES] : [];
+  if (readRunner(home)) return [];
   if (!readRenewal(home)?.mute) return [OLD_BRIDGE];
   return noticeOf(home) ? [UNTOLD] : [];
 }
 /** What only a restart of the home's program brings → `{ since, reasons }` or null: what the last renewal
- *  recorded, and what the program says of itself since. */
+ *  recorded, and what the program says of itself now. No record keeps that word: it can end with no restart. */
 export function restartNeeded(home) {
   const recorded = readRenewal(home)?.restart ?? null, since = readRunner(home)?.oldRules;
-  if (!since || recorded?.reasons.includes(OLD_RULES)) return recorded;
-  return { since: recorded?.since ?? since, reasons: [...(recorded?.reasons ?? []), OLD_RULES] };
+  if (!since) return recorded;
+  return { since: recorded?.since < since ? recorded.since : since, reasons: [...(recorded?.reasons ?? []), OLD_RULES] };
 }
 /** Records one renewal: `restart`, what only a restart brings; `respawn`, what only a new agent gets. */
 export function recordRenewal(home, { restart = [], respawn = [], at = new Date().toISOString() }) {

@@ -17,7 +17,7 @@ import { renewRunning, runCode, SOURCES_UNREACHABLE } from "../lib/live-renewal.
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
 import { holdForRestart, restRow, restRows } from "../lib/quiet-restart.mjs";
-import { held, hold, HOLD_MS, OLD_BRIDGE, OLD_RULES, readRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
+import { held, hold, HOLD_MS, OLD_BRIDGE, OLD_RULES, readRenewal, recordRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const io = { exec: (bin, args) => (bin === "tmux" && args.includes("list-panes") ? "%1\t0\tfixture-agent\t999999\t80\t24\n" : "") };
@@ -415,12 +415,14 @@ test("the bridge says that its rules are old: the agent needs a restart, with no
   assert.deepEqual(rulesRow(home).restart, { since: ago(25 * 60), reasons: [OLD_RULES] });
   // Due: past every reason to wait, only the conversation is missing here.
   for (const [turn, since] of [[ago(61), ago(80)], [ago(5), ago(24 * 60 + 1)]]) assert.match(row({ running: false, since: turn }, since).reason, /conversation cannot be loaded/);
-  // A renewal records it too, one time; and the start ends it.
+  // Another need that comes later does not begin the 24 hours again.
+  recordRenewal(home, { restart: ["old client"], at: ago(10) });
+  assert.deepEqual(rulesRow(home).restart, { since: ago(24 * 60 + 1), reasons: ["old client", OLD_RULES] });
+  // A renewal says it too, and does not record it: when the switch turns back, the need goes with no renewal.
   assert.deepEqual((await renew()).agents[0].restart, [OLD_RULES]);
   assert.deepEqual(rulesRow(home).restart.reasons, [OLD_RULES]);
-  recordStart(home);
   runner(home);
-  assert.equal(rulesRow(home).restart, null);
+  assert.deepEqual([rulesRow(home).state, rulesRow(home).restart], ["current", null]);
 });
 
 test("rest: due only when quiet for an hour with nothing of its own running, or after a day between two turns", async (t) => {
