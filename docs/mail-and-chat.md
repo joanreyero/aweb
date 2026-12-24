@@ -704,16 +704,23 @@ may be sent: the next catch-up shows whether it is there.
    of a client of before the quiet lines (6), the first catch-up also reads
    each thread that has one whole, because that client printed none of them.
    **`{"type":"replay"}`** comes first, before the first line of a catch-up,
-   in three cases: a start with no `--since`; a start with a `--since` that is
-   not a cursor of this command for this person in this team; and when the
-   passive stream (5) skipped changes after its own cursor (the service keeps
-   them for 7 days). What follows, up to the next `synced` line, can be mail
-   that the program has, so it takes each line by its ID, as always (below). At
-   a start it is every thread, whole. In a process that
-   runs, it is what is newer than the last `synced` cursor and the quiet lines
-   since then, so mail that the program does not have yet comes there too. A
-   replay whose read fails goes on with the next catch-up: it has one line, and
-   no `synced` line comes before its own.
+   in these cases:
+   - a start with no `--since`, or with one that is not a cursor of this
+     command for this person in this team: every thread follows, whole;
+   - a start with a cursor that holds nothing, which a `synced` line gives
+     when there was no mail yet, and when a mail that waits for its evidence
+     (below) has no time that the client can read: every thread follows, whole;
+   - a start with the cursor of a client of before the quiet lines: each
+     thread that has one follows, whole;
+   - in a process that runs, when the passive stream (5) skipped changes after
+     its own cursor (the service keeps them for 7 days): what is newer than the
+     last `synced` cursor follows, and the quiet lines since then, so mail that
+     the program does not have yet comes there too.
+
+   What follows, up to the next `synced` line, can be mail that the program
+   has, so it takes each line by its ID, as always (below). A replay whose read
+   fails goes on with the next catch-up: it has one line, also when the stream
+   skips changes again meanwhile, and no `synced` line comes before its own.
 4. Then it goes on: every line of `aweb events stream --json` as that command
    prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
    …), except what nobody checked of an `actionable_mail` line (below), and
@@ -776,14 +783,21 @@ beside `mail`, with the keys and the values that its sender signed:
 {"type":"mail","mail":{…},"thread_line":{"key":"state","value":"working"}}
 ```
 
-It is there on each `mail` line, of a catch-up and live, when the signed field
-is a line that this client knows and the body says the same. A program that
-finds it reads the fact there and does not split the body. It says what the
-sender signed, and not that the line counts: the program checks the mail's
-sender first, as for a line that only the body says. A mail with no
-`thread_line` has no such field (an older client sent it, or it is
-end-to-end encrypted), or its field and its body disagree: the program reads
-its body, as before. A `withheld` line never has it.
+The key has three forms, on each `mail` line, of a catch-up and live. With them
+a program follows the reader's rule of [Thread lines](#thread-lines):
+
+- **An object:** the signed field is a line that this client knows, and the body
+  says the same. The program reads the fact there and does not split the body.
+  It says what the sender signed, and not that the line counts: the program
+  checks the mail's sender first, as for a line that only the body says.
+- **`null`:** the mail has the field, but it is no line that this client knows,
+  or the body says something else. It is ordinary mail: the program reads no
+  line from its body, whatever the body says.
+- **No key:** the mail has no such field, for example because an older client
+  sent it, or because it is end-to-end encrypted. Its line, if any, is the one
+  that its body says, and the program reads it there, as before.
+
+A `withheld` line never has the key.
 
 **A mail that cannot be verified or read** has, in the place of its `mail`
 line:

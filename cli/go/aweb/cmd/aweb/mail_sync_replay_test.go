@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +18,11 @@ func kindsOf(t *testing.T, out *syncBuffer) (kinds []string) {
 	return kinds
 }
 
-// A start with no cursor, or with one that is not of this person and team,
-// reads every thread whole, and says so before the first of them. A start with
-// a cursor that it takes says nothing: what follows is newer.
+// A start with no cursor, with one that is not of this person and team, or
+// with the cursor of nothing reads every thread whole, and says so before the
+// first of them. So does one with a cursor of a client that did not know quiet
+// lines, which reads each thread that has one whole. A start with any other
+// cursor says nothing: what follows is newer.
 func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 	mails := []awid.InboxMessage{syncMailAt("m-1", "c-1", 1, awid.Verified)}
 	whole := []string{"thread", "mail", "synced"}
@@ -31,7 +34,8 @@ func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 		{"a cursor of another team", syncCursor("fedcba9876543210", syncTime(syncTestTime(1))), append([]string{"replay"}, whole...)},
 		{"a cursor of upstream's sync", "s2." + s.scope + ".abc", append([]string{"replay"}, whole...)},
 		{"its own cursor", syncCursor(s.scope, syncTime(syncTestTime(1))), whole},
-		{"its own cursor of nothing", syncCursor(s.scope, time.Time{}), whole},
+		{"its own cursor of nothing", syncCursor(s.scope, time.Time{}), append([]string{"replay"}, whole...)},
+		{"a cursor of before quiet lines", syncCursorFormBeforeLines + strings.TrimPrefix(syncCursor(s.scope, syncTime(syncTestTime(1))), syncCursorForm), append([]string{"replay"}, whole...)},
 		{"no cursor", " ", append([]string{"replay"}, whole...)},
 	} {
 		s, out, errOut := testSync()
@@ -49,7 +53,8 @@ func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 			}
 		}
 		// Only a cursor that was given and not taken is a word on stderr.
-		if said, want := errOut.String() != "", c.want[0] == "replay" && c.name != "no cursor"; said != want {
+		_, taken := parseSyncCursor(c.since, s.scope)
+		if said, want := errOut.String() != "", !taken && c.name != "no cursor"; said != want {
 			t.Errorf("%s: stderr says %q", c.name, errOut)
 		}
 	}
@@ -86,9 +91,29 @@ func TestMailSyncSaysReplayAfterAReset(t *testing.T) {
 	}
 }
 
+// The catch-up that a reset asks for looks for quiet lines too, however soon
+// it begins: its replay line and its look for them come together.
+func TestMailSyncReplayAlwaysLooksForQuietLines(t *testing.T) {
+	s, _, _ := testSync()
+	s.takeDue()
+	for range 2000 {
+		done := make(chan struct{})
+		go func() { defer close(done); s.dueReplay() }()
+		for {
+			if replay, lines := s.takeDue(); replay != lines {
+				t.Fatalf("a catch-up is a replay: %v, and looks for quiet lines: %v", replay, lines)
+			} else if replay {
+				break
+			}
+		}
+		<-done
+	}
+}
+
 // A replay whose read fails goes on in the next catch-up: it has one replay
-// line, and no synced line before its own, also when a held mail is printed
-// meanwhile.
+// line, also when the change stream is reset again meanwhile, and no synced
+// line before its own, also when a held mail is printed meanwhile. A reset
+// after that synced line is a new replay.
 func TestMailSyncReplayEndsWithItsOwnSyncedLine(t *testing.T) {
 	s, out, _ := testSync()
 	mail, late := syncMailAt("m-1", "c-1", 1, awid.Verified), syncMailAt("m-held", "c-1", 0, awid.VerificationStale)
@@ -103,6 +128,7 @@ func TestMailSyncReplayEndsWithItsOwnSyncedLine(t *testing.T) {
 		if err := s.catchUp(t.Context(), down); err == nil {
 			t.Fatal("the catch-up did not fail")
 		}
+		s.dueReplay()
 	}
 	service.set("m-held", func(m *awid.InboxMessage) { m.VerificationStatus = awid.Verified })
 	if progress, err := s.retryHeld(t.Context(), service); !progress || err != nil {
@@ -114,5 +140,12 @@ func TestMailSyncReplayEndsWithItsOwnSyncedLine(t *testing.T) {
 	got := slices.DeleteFunc(kindsOf(t, out), func(kind string) bool { return kind == "thread" })
 	if want := []string{"replay", "error", "error", "mail", "mail", "mail", "synced"}; !slices.Equal(got, want) {
 		t.Fatalf("the replay printed %v; want %v", got, want)
+	}
+	s.dueReplay()
+	if err := s.catchUp(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+	if got := kindsOf(t, out); got[0] != "replay" {
+		t.Fatalf("a reset after the replay printed %v", got)
 	}
 }

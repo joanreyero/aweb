@@ -50,8 +50,9 @@ import (
 //     position that comes after the catch-up began (a slow open, or a first
 //     open that failed) asks for one more catch-up (firstPosition);
 //   - a stream that skipped changes (a reset after a cursor) asks for a
-//     catch-up, which begins with a replay line (dueReplay). Each catch-up that the follower asks for looks for quiet lines
-//     in the whole list (askLines);
+//     catch-up, which begins with a replay line (askReplay). Each catch-up
+//     that the follower asks for looks for quiet lines in the whole list
+//     (askLines);
 //   - a notice whose evidence cannot be read for now is held as every such
 //     mail (mailSync.hold), and when its line is printed, its thread's line
 //     with the state follows (heldNoticeStates);
@@ -379,8 +380,7 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *no
 				s.firstPosition()
 			case frame.Event == "reset":
 				fmt.Fprintln(s.errOut, "aweb mail sync: the stream of resolves and reopens skipped changes; a catch-up reads them")
-				s.dueReplay()
-				s.askLines()
+				s.askReplay()
 			}
 		case "mail_change":
 			var hint awid.MailChange

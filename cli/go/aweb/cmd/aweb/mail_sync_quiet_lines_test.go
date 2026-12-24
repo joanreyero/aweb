@@ -280,9 +280,10 @@ func TestMailSyncNoticeFollowerPrintsQuietLines(t *testing.T) {
 }
 
 // A mail line has the signed field thread_line beside its mail, as the sender
-// signed it, and only when it is a line and the body says the same. Without
-// it, a line that only the body says is the program's to read, and so is a
-// mail whose field and body disagree, which is ordinary mail.
+// signed it, when it is a line and the body says the same. When the field is
+// there and is no line, or the body says something else, the mail is ordinary
+// mail and the field is null. Without a field, a line that only the body says
+// is the program's to read.
 func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
 	waits := quietMailAt("m-waits", quietWaits, "state: waiting for the review\non: task:fix-the-count", 1)
 	parent := quietMailAt("m-parent", quietWaits, "parent: none", 2)
@@ -292,6 +293,11 @@ func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
 	if line := disagrees.ThreadLine(); line == nil || *line.Value != "Two" {
 		t.Fatalf("the mail that disagrees signed %+v", line)
 	}
+	unknown := quietMailAt("m-unknown", quietWaits, "title: One", 8)
+	unknown.SignedPayload = strings.Replace(unknown.SignedPayload, `"thread_line":{"key":"title","value":"One"}`, `"thread_line":{"key":"mood","value":"One"}`, 1)
+	if !unknown.CarriesThreadLine() || unknown.ThreadLine() != nil {
+		t.Fatalf("the mail with an unknown line signed %s", unknown.SignedPayload)
+	}
 	old := noticeMailOf("m-old", quietWaits, "state: idle", "", awid.Verified)
 	old.CreatedAt = syncTestTime(5)
 	plain := syncMailAt("m-plain", quietWaits, 6, awid.Verified)
@@ -299,7 +305,7 @@ func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
 	withheld.VerificationStatus = awid.Failed
 
 	s, out, _ := testSync()
-	if err := s.catchUp(t.Context(), &syncReaderFake{mails: []awid.InboxMessage{waits, parent, points, disagrees, old, plain, withheld}}); err != nil {
+	if err := s.catchUp(t.Context(), &syncReaderFake{mails: []awid.InboxMessage{waits, parent, points, disagrees, old, plain, withheld, unknown}}); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}
@@ -308,7 +314,7 @@ func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
 			Type       string            `json:"type"`
 			Mail       awid.InboxMessage `json:"mail"`
 			MessageID  string            `json:"message_id"`
-			ThreadLine *json.RawMessage  `json:"thread_line"`
+			ThreadLine json.RawMessage   `json:"thread_line"`
 		}
 		if err := json.Unmarshal([]byte(text), &line); err != nil {
 			t.Fatalf("%s: %v", text, err)
@@ -318,14 +324,15 @@ func TestMailSyncMailLineCarriesTheSignedThreadLine(t *testing.T) {
 		}
 		id := line.MessageID + line.Mail.MessageID
 		if got[id] = "none"; line.ThreadLine != nil {
-			got[id] = string(*line.ThreadLine)
+			got[id] = string(line.ThreadLine)
 		}
 	}
 	want := map[string]string{
 		"m-waits":     `{"key":"state","note":"for the review","on":"task:fix-the-count","value":"waiting"}`,
 		"m-parent":    `{"key":"parent","value":null}`,
 		"m-points":    `{"key":"points"}`,
-		"m-disagrees": "none", "m-old": "none", "m-plain": "none", "m-withheld": "none",
+		"m-disagrees": "null", "m-unknown": "null",
+		"m-old": "none", "m-plain": "none", "m-withheld": "none",
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("the thread_line of each mail line:\n%v\nwant\n%v", got, want)

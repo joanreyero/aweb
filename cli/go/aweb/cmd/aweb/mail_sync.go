@@ -157,10 +157,13 @@ type (
 		Type string            `json:"type"`
 		Mail awid.InboxMessage `json:"mail"`
 		// ThreadLine is the mail's signed field thread_line, as its sender
-		// signed it, when it is a line and the body says the same
-		// (typedThreadLine). Whether it counts is the program's to check, as
-		// for a line of a body: its sender.
-		ThreadLine *awid.ThreadLine `json:"thread_line,omitempty"`
+		// signed it (typedThreadLine). It is left out of the line of a mail
+		// with no field, whose line, if any, its body says; and it points to
+		// nil, null in the line, when the field is no line or the body says
+		// something else: that is ordinary mail, whatever its body says.
+		// Whether a line counts is the program's to check, as for a line of
+		// a body: its sender.
+		ThreadLine **awid.ThreadLine `json:"thread_line,omitempty"`
 	}
 	// syncWithheldLine stands in the place of the mail line of a mail that
 	// cannot be verified or read: nothing of its content, its subject or its
@@ -286,8 +289,8 @@ type mailSync struct {
 	// catch-up does: the follower has stopped. Both under mu.
 	linesDue, linesAlways bool
 	// replayDue says that the next catch-up begins with a replay line
-	// (dueReplay). Under mu. replaying says that one has, and that no synced
-	// line has ended it yet.
+	// (dueReplay). Under mu, with linesDue. replaying says that one has, and
+	// that no synced line has ended it yet.
 	replayDue, replaying bool
 	// beforeLines says that the program's cursor is of a client that did not
 	// know quiet lines, until a catch-up has read them.
@@ -905,16 +908,18 @@ func (s *mailSync) printThread(ctx context.Context, r syncReader, mail awid.Inbo
 // than the cursor less the overlap; the list is read until its rows are older
 // than that. It prints the error line of a read that fails, and no synced
 // line then. When a replay is due, its line comes first; a replay whose read
-// fails goes on in the next catch-up, with no second line.
+// fails goes on in the next catch-up, with no second line, also when another
+// one is due by then.
 func (s *mailSync) catchUp(ctx context.Context, r syncReader) error {
 	s.lastCatchUp = time.Now()
-	if s.takeReplay() {
+	replay, lines := s.takeDue()
+	if replay && !s.replaying {
 		s.replaying = true
 		if !s.emit(syncReplayLine{Type: "replay"}) {
 			return s.failed()
 		}
 	}
-	err := s.readThreads(ctx, r)
+	err := s.readThreads(ctx, r, lines)
 	if err != nil {
 		s.readError(err)
 		return err
@@ -926,21 +931,30 @@ func (s *mailSync) catchUp(ctx context.Context, r syncReader) error {
 	return nil
 }
 
-// dueReplay has the next catch-up begin with a replay line. The line comes
-// with the catch-up, so that the next synced line, which ends the replay for
-// the program, is the one of that catch-up.
+// dueReplay has the next catch-up begin with a replay line, and look for quiet
+// lines: a catch-up never takes one without the other. The line comes with the
+// catch-up, so that the next synced line, which ends the replay for the
+// program, is the one of that catch-up.
 func (s *mailSync) dueReplay() {
 	s.mu.Lock()
-	s.replayDue = true
+	s.replayDue, s.linesDue = true, true
 	s.mu.Unlock()
 }
 
-func (s *mailSync) takeReplay() bool {
+// askReplay asks for a catch-up that is a replay.
+func (s *mailSync) askReplay() {
+	s.dueReplay()
+	s.ask()
+}
+
+// takeDue is what the catch-up that begins now has to do beside its reads:
+// print a replay line, and look for quiet lines (readThreads).
+func (s *mailSync) takeDue() (replay, lines bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	due := s.replayDue
-	s.replayDue = false
-	return due
+	replay, lines = s.replayDue, s.linesDue || s.linesAlways
+	s.replayDue, s.linesDue = false, false
+	return replay, lines
 }
 
 // synced prints a synced line (syncedCursor).
@@ -983,16 +997,10 @@ func (s *mailSync) syncedCursor() string {
 // lines, from where its last stream ended. After a cursor of a client that did
 // not know quiet lines (cursorBeforeLines), the first catch-up reads each
 // thread that has one whole.
-func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
-	s.mu.Lock()
-	lines := s.linesDue || s.linesAlways
-	s.linesDue = false
-	s.mu.Unlock()
+func (s *mailSync) readThreads(ctx context.Context, r syncReader, lines bool) (err error) {
 	defer func() {
 		if err != nil && lines {
-			s.mu.Lock()
-			s.linesDue = true
-			s.mu.Unlock()
+			s.dueLines()
 		}
 	}()
 	// The cursor of a catch-up is the newest one that this process printed,
@@ -1305,8 +1313,11 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
 	}
 	line := syncMailLine{Type: "mail"}
-	if signed, source := typedThreadLine(mail); source == lineTyped {
-		line.ThreadLine = &signed.ThreadLine
+	switch signed, source := typedThreadLine(mail); source {
+	case lineTyped:
+		line.ThreadLine = new(&signed.ThreadLine)
+	case lineNone:
+		line.ThreadLine = new(*awid.ThreadLine)
 	}
 	// The line leaves out what repeats the mail for a verifier: the signed
 	// payload, the signature and the encrypted envelope.
@@ -1787,14 +1798,16 @@ const (
 )
 
 // startFrom starts the process from the program's cursor since. With none, or
-// with one that it does not take, it starts from nothing, and that is a replay.
+// with one that it does not take, it starts from nothing. That is a replay, and
+// so is a start with the cursor of nothing (syncedCursor), and one with a
+// cursor of before quiet lines, which reads the threads that have one whole.
 func (s *mailSync) startFrom(since string) {
 	since = strings.TrimSpace(since)
-	if s.takeCursor(since) {
-		return
+	taken := s.takeCursor(since)
+	if s.newest.IsZero() || s.beforeLines {
+		s.dueReplay()
 	}
-	s.dueReplay()
-	if since != "" {
+	if !taken && since != "" {
 		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
 	}
 }
