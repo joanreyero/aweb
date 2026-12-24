@@ -105,7 +105,10 @@ type refreshedAgent struct {
 
 type runningRefreshOutput struct {
 	// Status is "done", "nothing", "failed" or "off".
-	Status string           `json:"status"`
+	Status string `json:"status"`
+	// Code says that the next run mends every failed row by itself:
+	// "sources_unreachable", or "busy" (another command had the agent). A fault in
+	// one row leaves it out.
 	Code   string           `json:"code,omitempty"`
 	Reason string           `json:"reason,omitempty"`
 	Agents []refreshedAgent `json:"agents"`
@@ -229,15 +232,17 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		answer.Reason = "no agent that needs a restart is due"
 		answer.Agents = append(answer.Agents, restartWhenQuiet(ctx, fw, out, errOut, r, row, time.Since(begun) < quietRestartBudget))
 	}
+	fault := false
 	for _, agent := range answer.Agents {
 		if agent.Status == "failed" {
-			answer.Status, answer.Reason = "failed", ""
-			if agent.Code == codeSourcesUnreachable {
-				answer.Code = codeSourcesUnreachable
-			}
+			answer.Status, answer.Reason, answer.Code = "failed", "", codeSourcesUnreachable
+			fault = fault || agent.Code != codeSourcesUnreachable
 		} else if agent.Status == "restarted" && answer.Status == "nothing" {
 			answer.Status, answer.Reason = "done", ""
 		}
+	}
+	if fault {
+		answer.Code = ""
 	}
 	return answer, nil
 }

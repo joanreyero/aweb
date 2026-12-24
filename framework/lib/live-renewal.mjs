@@ -26,7 +26,9 @@ import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
 
-export const SOURCES_UNREACHABLE = "sources_unreachable";
+/** The codes of a failed row that the next run mends by itself: a repository did not answer; another command
+ *  had the agent for all of the wait. */
+export const SOURCES_UNREACHABLE = "sources_unreachable", AGENT_BUSY = "busy";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const oneLine = (error) => String(error?.message ?? error).split("\n")[0].trim();
@@ -57,10 +59,10 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
   const agents = [];
   let unreachable = null;
   const renew = async (one) => {
-    if (held(one.home)) return { agent: one.name, status: "failed", busy: true, reason: "another command restarts it now" };
+    if (held(one.home)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: "another command restarts it now" };
     try { return await renewHome(ctx, root, one, opts); }
     catch (error) {
-      if (BUSY.has(error?.code)) return { agent: one.name, status: "failed", busy: true, reason: oneLine(error) };
+      if (BUSY.has(error?.code)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: oneLine(error) };
       const source = unreadSource(error);
       // Without the organisation's own file no agent can be read: it is not asked for again for each.
       if (source && !opts.shared.discovery) unreachable = source;
@@ -77,16 +79,23 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     }
     // Another command had the home (a restart, a stop): again, after all the others, until it is free.
     for (const n of agents.keys()) {
-      for (const end = Date.now() + busyMs; agents[n].busy && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
+      for (const end = Date.now() + busyMs; agents[n].code === AGENT_BUSY && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  for (const row of agents) delete row.busy;
   const failed = agents.filter((row) => row.status === "failed");
+  const code = runCode(failed);
   return {
     status: failed.length ? "failed" : agents.some((row) => row.status === "renewed") ? "done" : "nothing",
-    ...(failed.some((row) => row.code === SOURCES_UNREACHABLE) ? { code: SOURCES_UNREACHABLE } : {}),
+    ...(code ? { code } : {}),
     agents,
   };
+}
+
+/** The code of a run with these failed rows, or null: it says "the next run mends it", so it stands only when
+ *  that is true of each of them. */
+export function runCode(failed) {
+  if (!failed.length || !failed.every((row) => row.code)) return null;
+  return failed.some((row) => row.code === SOURCES_UNREACHABLE) ? SOURCES_UNREACHABLE : AGENT_BUSY;
 }
 
 async function renewHome(ctx, root, { name, home }, opts) {

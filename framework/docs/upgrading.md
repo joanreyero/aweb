@@ -312,9 +312,16 @@ nothing new does nothing.
 
 The answer names each agent, `{status, code?, agents: [{agent, status, reason?,
 told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed` (for one
-agent or more: the others are done, and the exit status is 1), with `code:
-"sources_unreachable"` when a repository did not answer. An agent's is
-`renewed`, `current` or `failed`.
+agent or more: the others are done, and the exit status is 1). An agent's is
+`renewed`, `current` or `failed`. A failed row has a `code` when the next run
+mends it with no help: `sources_unreachable` (a repository did not answer) or
+`busy` (another command had the agent for all of the 45 seconds that the renewal
+waits for it). The run has the `code` only when each of its failed rows has one,
+so it never hides a fault.
+
+The agents are renewed one after the other. A run that is ended before the last
+one (a time limit) leaves the ones that it did whole, the others as they were,
+and the rest to the next run.
 
 Only a Claude Code agent behind the stream bridge is told of new rules in its
 next turn. The others:
@@ -346,7 +353,8 @@ What an agent needs is what the last renewal recorded, so run `--live` first.
 
 - **Two commands never work on one agent.** `--when-quiet` leaves an agent that
   another command restarts, stops or upgrades (`waiting`). `--live` waits for it,
-  up to 45 seconds, and then names it as failed: the next run renews it.
+  up to 45 seconds, and then names it as failed (`busy`): the next run renews
+  it.
 - **A restart that brings nothing is not made.** What only a new agent gets (a
   module whose upgrade hook refuses the move) is named, and the agent is left
   as it is.

@@ -361,6 +361,17 @@ func TestRefreshWhenQuietStopsNoAgentWhenItsRulesCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestRefreshWhenQuietHidesNoFaultBehindAnUnreachableSource(t *testing.T) {
+	restingOats(t, map[string]string{
+		"instance rest --running": restRows(dueRow("dev-1", ""), `{"agent":"dev-2","needs":true,"due":false,"failed":true,"reason":"its conversation cannot be loaded"}`),
+		"instance upgrade dev-1":  `{"ok":false,"error":{"code":"E_REMOTE_UNREADABLE","message":"github.com does not answer","details":{"sourcesUnreachable":true}}}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+	if code != 1 || doc.Code != "" || doc.Agents[0].Code != "sources_unreachable" || doc.Agents[1].Code != "" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+}
+
 func TestRefreshWhenQuietBeginsNoRestartAfterItsTime(t *testing.T) {
 	logPath := restingOats(t, map[string]string{"instance rest --running": restRows(dueRow("dev-1", ""))})
 	prev := quietRestartBudget
