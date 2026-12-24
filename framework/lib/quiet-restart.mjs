@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { mendSwap, runningHomes } from "./live-renewal.mjs";
-import { held, hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
+import { held, hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release, restartNeeded } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
@@ -39,7 +39,7 @@ function doing(home, meta, now) {
  *  the agent must get a turn at the restart, because it may wait for something that the restart ends.
  *  `program`: the program itself is old, so a restart helps also when no file of its home moves. */
 export function restRow({ name, home }, now = Date.now()) {
-  const restart = readRenewal(home)?.restart ?? null;
+  const restart = restartNeeded(home);
   if (!restart) return { agent: name, needs: false, due: false, reason: "needs no restart" };
   const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
   const row = { agent: name, needs: true, since: restart.since, reasons: restart.reasons, program: ofProgram(restart.reasons), due: false };
@@ -57,7 +57,7 @@ export function restRow({ name, home }, now = Date.now()) {
 /** The row of a home where nothing runs because its restart was killed after the stop, or its new program
  *  died: only the start is left of it. */
 function unfinishedRow({ name, home }, now = Date.now()) {
-  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")), restart = readRenewal(home)?.restart;
+  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")), restart = restartNeeded(home);
   const row = { agent: name, needs: true, stopped: true, since: restart?.since ?? null, reasons: restart?.reasons ?? [], due: false };
   const { sessionId, reason } = resumeConversation(home, meta);
   if (!sessionId) return { ...row, failed: true, reason: `it was stopped for a restart that did not end, and its conversation cannot be loaded (${reason}): start it by hand` };

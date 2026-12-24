@@ -104,10 +104,10 @@ async function renewHome(ctx, root, { name, home }, opts) {
   if (existsSync(join(home, LIVE_DIR))) holding(name, home, () => finishSwap(home));
   const plan = await prepare(ctx, root, name, opts, { planOnly: true });
   try {
-    const { modules, added, removed, soul, topLevelThreads, teamTopLevelThreads } = plan.plan;
+    const { modules, added, removed, soul, topLevelThreads, threadStays, teamTopLevelThreads } = plan.plan;
     const old = plan.plan.kept.filter((row) => row.needsRestart).flatMap((row) => row.old);
     const respawn = plan.plan.kept.filter((row) => row.needsRespawn).map((row) => row.reason);
-    const moves = modules.length || added.length || removed.length || soul?.moved || topLevelThreads || teamTopLevelThreads;
+    const moves = modules.length || added.length || removed.length || soul?.moved || topLevelThreads || threadStays || teamTopLevelThreads;
     // Only a Claude Code agent is told of new rules in its next turn: another keeps the ones it knows.
     if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return kept(home, name, [...old, UNTOLD], respawn);
     const restart = () => [...new Set([...old, ...programReasons(home)])];

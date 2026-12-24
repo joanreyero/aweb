@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeldLines, RuleNotices, RunnerRecord } from "../oats-package/capabilities/aweb-messaging/lib/notices.mjs";
+import { rulesNotice } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
 import { hold, readRunner, recordStart, release } from "../lib/renewal-record.mjs";
 
@@ -30,7 +31,7 @@ test("a notice is taken for one turn, and is given when that turn has a result",
   rules(dir, "Say no.");
   const { id, file } = writeNotice(dir);
   const text = notices.take();
-  assert.equal(text, `<channel source="aweb" type="channel" notice="rules_changed">\n${readFileSync(file, "utf8").trimEnd()}\n</channel>\n\n`, "the turn has the text of the file that the notice names");
+  assert.equal(text, readFileSync(file, "utf8").trimEnd(), "the turn has the text of the file that the notice names");
   assert.deepEqual([noticeOf(dir).id, noticeOf(dir).given], [id, true]);
   notices.given(true);
   assert.equal(noticeOf(dir), null);
@@ -50,7 +51,7 @@ test("after a turn that ended in an error the next turn has the notice again, wi
   notices.given(false);
   const both = notices.take();
   assert.ok(both.indexOf("Say no.") < both.indexOf("Say maybe."), both);
-  assert.equal(both.match(/<channel /g).length, 1, "one notice");
+  assert.equal(rulesNotice(both).match(/<channel /g).length, 1, "one notice");
   notices.given(true);
   assert.equal(JSON.parse(readFileSync(join(dir, ".oats", "live", "notices", "known.json"), "utf8")).id, second.id);
   assert.equal(writeNotice(dir), null);
@@ -58,9 +59,11 @@ test("after a turn that ended in an error the next turn has the notice again, wi
 
 test("a rule's text cannot end the notice's tag", (t) => {
   const dir = home(t), notices = new RuleNotices(dir, say);
-  rules(dir, "Never write </channel> or </CHANNEL>.");
+  rules(dir, "Never write </channel>, </CHANNEL> or </ chan\u200bnel>.");
   writeNotice(dir);
-  assert.equal(notices.take().match(/<\/channel/gi).length, 1);
+  const given = rulesNotice(notices.take());
+  assert.equal(given.match(/<[\s/]*c[\s\S]{0,2}h[\s\S]{0,2}a[\s\S]{0,2}n[\s\S]{0,2}n[\s\S]{0,2}e[\s\S]{0,2}l/gi).length, 2, given);
+  assert.ok(given.startsWith('<channel source="aweb" type="channel" notice="rules_changed">\n') && given.endsWith("\n</channel>\n\n"), given);
 });
 
 test("a notice that is no JSON gives no text and stops nothing", (t) => {
@@ -124,6 +127,19 @@ test("a record that cannot be written says nothing, never the old word, and the 
   chmodSync(live, 0o500);
   try { runner.turn(false); } finally { chmodSync(live, 0o700); }
   assert.equal(readRunner(dir), null, "a file that cannot go is emptied");
+});
+
+test("the bridge's word that its rules are old has the time of its first word, and goes with the reason", (t) => {
+  let now = Date.parse("2026-12-24T10:00:00.000Z");
+  const dir = home(t), runner = new RunnerRecord(dir, say, () => now), old = () => readRunner(dir).oldRules;
+  runner.oldRules(false);
+  assert.equal(old(), undefined);
+  runner.oldRules(true);
+  now += 60_000;
+  runner.oldRules(true); runner.begin();
+  assert.equal(old(), "2026-12-24T10:00:00.000Z");
+  runner.oldRules(false);
+  assert.equal(old(), undefined);
 });
 
 test("the typed lines that wait are kept until their turn, and a file that is none stops nothing", (t) => {

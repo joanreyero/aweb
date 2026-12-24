@@ -11,7 +11,9 @@
 - **`oats instance rest (<instance> | --running)`** says which running agents
   need a restart, and which are quiet enough for one: no turn for an hour, and
   no timer or background command of their own; or 24 hours of need, between two
-  turns. `--hold` and `--release` keep the next turn back for a restart
+  turns. An agent that started before its organisation switched
+  `threads-close-by-themselves` on or off needs one too (`old bridge rules`).
+  `--hold` and `--release` keep the next turn back for a restart
   ([The quiet restart](../upgrading.md#the-quiet-restart)).
 - **`oats start --continue --no-turn`** loads the conversation and starts no
   turn, for an agent behind the stream bridge.

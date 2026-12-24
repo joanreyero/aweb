@@ -17,7 +17,7 @@ import { renewRunning, runCode, SOURCES_UNREACHABLE } from "../lib/live-renewal.
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
 import { holdForRestart, restRow, restRows } from "../lib/quiet-restart.mjs";
-import { held, hold, HOLD_MS, OLD_BRIDGE, readRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
+import { held, hold, HOLD_MS, OLD_BRIDGE, OLD_RULES, readRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const io = { exec: (bin, args) => (bin === "tmux" && args.includes("list-panes") ? "%1\t0\tfixture-agent\t999999\t80\t24\n" : "") };
@@ -389,6 +389,38 @@ test("renew: no agent that runs is nothing to do", async (t) => {
     const none = await renew({ name });
     assert.deepEqual([none.status, none.agents], ["nothing", []]);
   }
+});
+
+test("renew: a soul that says now that its thread stays, and nothing else: the record of the running home moves, and nobody is told", async (t) => {
+  const { fx, home, renew } = await running(t);
+  runner(home);
+  await renew();
+  fx.commit({ "souls/dev/soul.yaml": { yaml: { schemaVersion: 2, name: "dev", description: "dev fixture soul.", work: "directory", capabilities: { "local.rules": { from: "here" } }, threads: { stays: true } } } });
+  await renew();
+  assert.equal(json(join(home, "instance.json")).threadStays, true);
+  assert.equal(waiting(home), null);
+  assert.equal(retirementHomeChanged(home), false);
+});
+
+test("the bridge says that its rules are old: the agent needs a restart, with no renewal between, and it comes only when the agent is quiet or after a day", async (t) => {
+  const { home, renew } = await running(t);
+  const now = Date.now(), ago = (minutes) => new Date(now - minutes * 60_000).toISOString();
+  const row = (turn, oldRules) => { runner(home, { turn, waits: { background: 0, timers: 0, wakeAt: null }, ...(oldRules ? { oldRules } : {}) }); return restRow({ name: "seat", home }, now); };
+  await row({ running: false, since: ago(90) }) && await renew();
+  assert.deepEqual([rulesRow(home).state, row({ running: false, since: ago(90) }).needs], ["current", false]);
+  const busy = row({ running: false, since: ago(59) }, ago(80));
+  assert.deepEqual([busy.needs, busy.due, busy.program, busy.reasons, busy.since], [true, false, true, [OLD_RULES], ago(80)]);
+  assert.match(busy.reason, /in the last hour/);
+  assert.match(row({ running: true, since: ago(90) }, ago(25 * 60)).reason, /a turn of it runs/);
+  assert.deepEqual(rulesRow(home).restart, { since: ago(25 * 60), reasons: [OLD_RULES] });
+  // Due: past every reason to wait, only the conversation is missing here.
+  for (const [turn, since] of [[ago(61), ago(80)], [ago(5), ago(24 * 60 + 1)]]) assert.match(row({ running: false, since: turn }, since).reason, /conversation cannot be loaded/);
+  // A renewal records it too, one time; and the start ends it.
+  assert.deepEqual((await renew()).agents[0].restart, [OLD_RULES]);
+  assert.deepEqual(rulesRow(home).restart.reasons, [OLD_RULES]);
+  recordStart(home);
+  runner(home);
+  assert.equal(rulesRow(home).restart, null);
 });
 
 test("rest: due only when quiet for an hour with nothing of its own running, or after a day between two turns", async (t) => {

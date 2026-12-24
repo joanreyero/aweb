@@ -140,6 +140,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
   (`stop`, `start --continue`, `refresh`). Scenario 13 is a mail to an agent
   that is busy; it runs no check against the service (`COVERED`, below).
+  Scenario 14 prints the card of a thread (`aweb thread card`).
 - **`COVERED` is a fourth state:** a check that the script cannot make. Most
   need an agent that is in a turn while the mail comes, and stays in it. A
   real agent ends its turn when its model decides, so the script cannot make
@@ -170,6 +171,12 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | A mail that the agent takes in the middle of a turn of its own is answered by what follows only | the same file: "a mail that Claude takes in the middle of a turn of its own: only what Claude writes after it took it is the answer" |
   | An agent that is told to stop is given no more mail: what waits stays for the next start | the same file: "a bridge that stops gives Claude nothing more: a mail that waits stays in the home" |
   | One time: a mail that the agent read and did not take before a stop is given again; a mail it took is not | the same file: "one time: a mail that Claude read and did not take before a stop is given again; a mail it took is not" |
+
+  | Check (scenario 14) | Covered by |
+  |---|---|
+  | An open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is | `TestThreadCardOnTheService` (`thread_card_test.go`) |
+  | Where threads close by themselves: an agent's resolve, waiting state and idle state in a thread with its person are refused with what is owed, a start for a closed thread is refused, and the thread closes when nothing is owed | `TestThreadsCloseOnTheService` (`threads_close_test.go`) |
+  | There, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes | `TestStreamBridgeWhereThreadsCloseOnTheRealStack` (`stream_bridge_closing_test.go`) |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the

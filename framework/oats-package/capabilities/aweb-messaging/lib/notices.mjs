@@ -7,7 +7,8 @@
  *                         none for it. It renames the file as it goes: `given.json` while the turn
  *                         runs, `known.json` once the turn has a result
  *   runner.json           the bridge's: that it gives notices, whether a turn runs and since when, and
- *                         what a restart would end (background commands and timers of the agent's own).
+ *                         what a restart would end (background commands and timers of the agent's own),
+ *                         and since when the bridge's rules that Claude started with are old.
  *                         It stays when the bridge ends: the next start reads it, and removes it
  *   hold.json             the kernel's word to start no turn until a time: it is about to restart the
  *                         program. A message that comes meanwhile waits in the bridge's store
@@ -17,12 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const RULES_NOTICE = "rules_changed";
 const API = 1;
-
-/** A text that starts a turn and is not the bridge's own, with no tag of the channel's in it: only the
- *  bridge and the machine write one, so a typed line in the form of a notice stays a typed line. */
-export const untagged = (text) => text.replace(/<(\/?channel)/gi, "<\\$1");
 
 const read = (file) => {
   try {
@@ -42,7 +38,7 @@ export class RuleNotices {
     this.file = (name) => join(dir, `${name}.json`);
     this.say = say;
   }
-  /** The notice for the turn that starts now, in its channel tag, or "". One that an earlier turn had
+  /** The text of the notice for the turn that starts now (the bridge's rulesNotice), or "". One that an earlier turn had
    *  and that ended in an error comes again, before the newer one. */
   take() {
     try {
@@ -56,8 +52,7 @@ export class RuleNotices {
         }
       }
       const { text } = read(this.file("given")) ?? {};
-      if (typeof text !== "string" || !text) return "";
-      return `<channel source="aweb" type="channel" notice="${RULES_NOTICE}">\n${text.replace(/<\/channel/gi, "<\\/channel")}\n</channel>\n\n`;
+      return typeof text === "string" ? text : "";
     } catch (error) { this.say(`the notice of the changed rules could not be read: ${error.message}`); return ""; }
   }
   /** The turn that had the notice ended: with a result, the agent was told. */
@@ -135,6 +130,13 @@ export class RunnerRecord {
   turn(running) {
     if (this.value.turn.running === running) return;
     this.value.turn = { running, since: this.time() };
+    this.save();
+  }
+
+  /** Whether the rules that Claude got at its start are not the bridge's rules now. */
+  oldRules(old) {
+    if (old === Boolean(this.value.oldRules)) return;
+    if (old) this.value.oldRules = this.time(); else delete this.value.oldRules;
     this.save();
   }
 

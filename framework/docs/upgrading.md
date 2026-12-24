@@ -160,7 +160,9 @@ when that soul has no `threads.topLevel`: the plan's
 `topLevelThreads: {from, to}`, null for no record. That
 alone is a change, so a home spawned before the feature gets its record from
 `aweb refresh` when nothing else moves; an undo restores the previous home's
-record, or its lack of one. In an organisation directory it also writes
+record, or its lack of one. The record of `threads.stays` (feature
+`thread-stays`, `instance.json` `threadStays`) goes by the same rules: the
+plan's `threadStays: {from, to}`. In an organisation directory it also writes
 the record of the souls of the home's team that may hold top-level threads
 (feature `thread-tie`, `instance.json` `teamTopLevelThreads`: the sorted
 names of the souls the team offers whose `threads.topLevel` is `true`, `[]`
@@ -354,7 +356,11 @@ The program that runs the agent says what it waits for (`.oats/live/runner.json`
 which the stream bridge writes). For one that says nothing, nobody knows it: that
 agent does not count as quiet, and only the 24 hours make it due.
 
-What an agent needs is what the last renewal recorded, so run `--live` first.
+What an agent needs is what the last renewal recorded, so run `--live` first. One
+need the bridge says itself, with no renewal: `old bridge rules`. The
+organisation switched [threads that close by
+themselves](aweb-messaging.md#the-stream-form) on or off after the agent started,
+and Claude gets the bridge's rules for that only at a start.
 
 - **Two commands never work on one agent.** `--when-quiet` leaves an agent that
   another command restarts, stops or upgrades (`waiting`). `--live` waits for it,
