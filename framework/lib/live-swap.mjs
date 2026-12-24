@@ -65,6 +65,9 @@ function end(home, staging, rows) {
   rmSync(staging, { recursive: true, force: true });
 }
 
+/** Whether a swap began in the home and did not end: it runs now, or its process was killed in it. */
+export const swapBegun = (home) => existsSync(journalOf(home));
+
 /** Finishes a swap that a killed process left, and removes what a killed preparation left → whether
  *  there was a swap to finish. */
 export function finishSwap(home) {

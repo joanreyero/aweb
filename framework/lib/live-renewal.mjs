@@ -21,7 +21,7 @@ import { hasNotices, homeRules, rememberRules, writeNotice } from "./home-notice
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
-import { finishSwap, LIVE_DIR, swapRows } from "./live-swap.mjs";
+import { finishSwap, LIVE_DIR, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
@@ -54,7 +54,8 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     homes = inspectInstanceSession(found.home, { io }).running === true ? [{ name, home: found.home }] : [];
   } else homes = runningHomes(root, io);
   if (!homes.length) return { status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" };
-  const dir = mkdtempSync(join(tmpdir(), "oats-renew-"));
+  const dir = mkdtempSync(join(tmpdir(), "oats-renew-")), clean = () => rmSync(dir, { recursive: true, force: true });
+  process.once("exit", clean);
   const opts = { live: true, members: true, io, remoteOptions, catalog, runningClient, shared: sharedReads(dir) };
   const agents = [];
   let unreachable = null;
@@ -81,7 +82,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     for (const n of agents.keys()) {
       for (const end = Date.now() + busyMs; agents[n].code === AGENT_BUSY && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { clean(); process.off("exit", clean); }
   const failed = agents.filter((row) => row.status === "failed");
   const code = runCode(failed);
   return {
@@ -141,6 +142,13 @@ function kept(home, agent, restart, respawn = []) {
 function holding(name, home, act) {
   const claim = claimHomeFor("upgrade", name, home);
   try { return act(); } finally { releaseHomeClaim(claim); }
+}
+
+/** Finishes in the home of a running agent a swap whose process was killed. */
+export function mendSwap(name, home) {
+  if (!swapBegun(home)) return;
+  try { holding(name, home, () => finishSwap(home)); }
+  catch (error) { if (!BUSY.has(error?.code)) throw error; } // it runs now
 }
 
 /** The home's new files, whole, beside the old ones → `{ dir, next }`; `next` is its record. */

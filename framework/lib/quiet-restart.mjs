@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
-import { runningHomes } from "./live-renewal.mjs";
+import { mendSwap, runningHomes } from "./live-renewal.mjs";
 import { held, hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
@@ -70,6 +70,7 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
     if (!running) return holdOver(one.home) ? [unfinishedRow(one)] : [];
     // A hold that its restart left behind holds nothing: gone, a later stop is only a stop.
     if (holdOver(one.home)) release(one.home);
+    mendSwap(one.name, one.home);
     return [restRow(one)];
   };
   if (name) {

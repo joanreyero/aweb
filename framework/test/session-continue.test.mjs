@@ -227,6 +227,26 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   // A new conversation reads its rules itself: no notice waits for it.
   oats("start", "seat");
   assert.equal(existsSync(live("notices/waiting.json")), false);
+
+  // A renewal that is ended in its swap: a SIGTERM waits for the swap's end, and a killed swap is finished by
+  // the next run of either command.
+  const killer = join(fx.base, "kill-in-the-swap.mjs");
+  writeFileSync(killer, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const real = fs.renameSync; let first = true;
+    fs.renameSync = (from, to) => { real(from, to); if (first && /staging-[^/]+\\/new\\//.test(from)) { first = false; process.kill(process.pid, process.env.KILL_WITH); } };
+    syncBuiltinESMExports();`);
+  const ended = (signal, colour) => {
+    fx.commit({ "souls/dev/AGENTS.md": `# Dev\nAnswer in ${colour}.\n` });
+    return spawnSync(process.execPath, ["--import", killer, CLI, "instance", "renew", "seat", "--json"], { cwd: fx.dep, env: { ...fx.env, KILL_WITH: signal }, encoding: "utf8" });
+  };
+  const rules = () => readFileSync(join(home, "AGENTS.md"), "utf8");
+  const term = ended("SIGTERM", "red");
+  assert.ok([0, 143].includes(term.status), `${term.status} ${term.signal} ${term.stdout}${term.stderr}`);
+  assert.deepEqual([existsSync(live("swap.json")), /Answer in red/.test(rules())], [false, true], "SIGTERM: whole and new");
+  assert.equal(ended("SIGKILL", "blue").signal, "SIGKILL");
+  assert.equal(existsSync(live("swap.json")), true);
+  oats("instance", "rest", "--running");
+  assert.deepEqual([existsSync(live("swap.json")), /Answer in blue/.test(rules())], [false, true], "SIGKILL: the next run ends the swap");
 });
 
 test("session start --continue: refuses bad flag combinations without starting", async (t) => {

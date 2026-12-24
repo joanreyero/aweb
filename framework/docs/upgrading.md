@@ -302,9 +302,10 @@ nothing new does nothing.
   last told and what its home says now. A change that was taken back before the
   agent's next turn is no notice.
 - **A home is never half new.** The new files are made beside the old ones, and
-  a journal swaps them. A command that dies in the swap leaves a home that the
-  next command (a renewal, a start, an upgrade) finishes first; a step that
-  fails puts every file back.
+  a journal swaps them, in some milliseconds. A SIGTERM waits for the end of the
+  swap. A command that is killed in it leaves a home that the next command (a
+  renewal, a look for the quiet restart, a start, an upgrade) finishes first; a
+  step that fails puts every file back.
 - **There is no undo.** To go back, take the change of the rules back and run
   it again. A renewal also ends the undo of the home's last upgrade.
 - **When a repository does not answer,** no home changes, each agent's row says
