@@ -300,8 +300,9 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
 // over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
+// `echoWaitMs`: how long the bridge waits for Claude's first echo.
 // `clientTimeoutMs`: how long a run of the client may take.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, echoWaitMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -324,7 +325,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const signals = new EventEmitter();
   const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
+  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, echoWaitMs, workingEveryMs, clientTimeoutMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -1186,13 +1187,17 @@ test("the quiet line is sent again when the service fails", async (t) => {
 // The expert's review of #29: a Claude that never echoes would leave the bridge waiting for an echo
 // that never comes, and no mail would be given again.
 test("a Claude that never echoes: each turn after a message is that message's turn, every mail is answered, and the terminal says why", async (t) => {
-  const r = await bridge(t, { prompt: "Start.", awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, text(0, "Started.")], [START, text(0, "One.")], [START, text(0, "Two.")]], files: ["no-echo"] });
+  const r = await bridge(t, { prompt: "Start.", awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, text(0, "Started.")], [START, text(0, "One.")], [START, text(0, "Two.")]], files: ["no-echo"], echoWaitMs: 20 });
   assert.equal(r.status, 0, r.shown);
   assert.equal(r.given.length, 3, r.shown);
   assert.deepEqual(acts(r), [`ack ${FIRST}`, `reply ${FIRST}`, `ack ${SECOND}`, `reply ${SECOND}`], r.shown);
   assert.deepEqual(replies(r), [[FIRST, "One.\n"], [SECOND, "Two.\n"]]);
   assert.match(r.shown, /Claude did not echo the message \(the first task: its text reaches nobody\)/);
   assert.match(r.shown, /this Claude's help does not list --replay-user-messages/);
+  // A turn of Claude's own right after the message's: the first turn is still the message's.
+  const two = await bridge(t, { awakenings: [mail()], files: ["no-echo"], echoWaitMs: 20,
+    turns: [[START, text(0, "One."), { line: RESULT }, { line: INIT }, START, text(0, "A background task ended."), { line: RESULT }, { ran: "reply", times: 1 }]] });
+  assert.deepEqual(replies(two), [[MAIL, "One.\n"]], two.shown);
   // A Claude that echoes is not told so.
   const echoing = await bridge(t, { prompt: "Start.", turns: [[START, text(0, "Started.")]] });
   assert.doesNotMatch(echoing.shown, /does not list --replay-user-messages|did not echo/);
@@ -1230,6 +1235,36 @@ test("a mail that Claude takes in the middle of a turn of its own: only what Cla
   assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
   assert.equal(r.client.at(-1).body, "The answer is 4.\n");
   assert.doesNotMatch(JSON.stringify(r.drafts), /own words|Looking at the log/, "what Claude did before it took the mail is not the mail's");
+});
+
+// Claude's first turn after a start can be one of its own, before it has echoed any message. The
+// bridge has given a mail then, and must not take that turn for a Claude that never echoes.
+const INIT = { type: "system", subtype: "init", session_id: "s" };
+const RESULT = { type: "result", subtype: "success", is_error: false };
+const OWN_FIRST = { initAfterRead: true, steps: [START, text(0, "A background task ended.")] };
+test("a turn of Claude's own before its first echo answers nobody, and each mail gets its own answer", async (t) => {
+  const r = await bridge(t, { own: OWN_FIRST, awakenings: [EVENT, mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, text(0, "One.")], [START, text(0, "Two.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r), [[FIRST, "One.\n"], [SECOND, "Two.\n"]], r.shown);
+  assert.doesNotMatch(JSON.stringify(r.drafts), /background/, "Claude's own turn is no draft of the mail");
+  assert.doesNotMatch(r.shown, /did not echo/);
+});
+
+test("the wait for the first echo goes on while another turn of Claude's own runs", async (t) => {
+  const again = [{ line: INIT }, START, text(0, "And another one."), { wait: 1500 }, { line: RESULT }];
+  const r = await bridge(t, { own: { ...OWN_FIRST, after: again }, awakenings: [mail()], echoWaitMs: 1000, turns: [[START, text(0, "The answer is 4.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "The answer is 4.\n"]], r.shown);
+});
+
+test("a first echo that comes after the bridge stopped waiting for it: each later mail gets its own answer, not the one before", async (t) => {
+  // Claude takes the first mail only when the bridge took the turn of Claude's own for its answer.
+  const r = await bridge(t, { own: { ...OWN_FIRST, after: [{ ran: "reply", times: 1 }] }, echoWaitMs: 1,
+    awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?"), mail({ message_id: THIRD }, "Third?")],
+    turns: [[START, text(0, "One.")], [START, text(0, "Two.")], [START, text(0, "Three.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r).slice(1), [[SECOND, "Two.\n"], [THIRD, "Three.\n"]], r.shown);
+  assert.match(r.shown, /Claude echoed the message late/);
 });
 
 test("a bridge that stops gives Claude nothing more: a mail that waits stays in the home", async (t) => {
