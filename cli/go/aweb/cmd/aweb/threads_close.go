@@ -150,7 +150,7 @@ func closesByItselfRefusal(what, conversationID string, card threadCard) error {
 	case len(card.CannotTell) > 0:
 		now = "What is owed in it cannot be told whole now"
 	}
-	r := refuse(codeThreadClosesByItself, "%s is not for a thread with the person. A thread closes by itself when nothing is owed. To keep it open, ask a question (aweb mail ask --conversation-id %s) or name its Task (aweb mail send --conversation-id %s --task <slug>). %s; nothing was sent",
+	r := refuse(codeThreadClosesByItself, "%s is not for a thread with the person. A thread closes by itself when nothing is owed. To keep it open, ask a question (aweb thread ask --conversation-id %s) or name its Task (aweb mail send --conversation-id %s --task <slug>). %s; nothing was sent",
 		what, conversationID, conversationID, now)
 	r.fields = map[string]any{"owed": owed, "cannot_tell": card.CannotTell}
 	return r
@@ -209,7 +209,7 @@ func checkSpawnForThread(card *threadCard, p forThreadParsed) error {
 	case card.Task != nil && card.Task.State != nil:
 		why = "its Task " + card.Task.Item + " is not in progress (" + *card.Task.State + ")"
 	}
-	r := refuse(codeThreadClosed, "thread %s is closed: %s. Open a thread for the work (aweb mail send --to <person> --subject \"<title>\" --task <slug> --parent <conversation_id>), or name this one's Task, one that is in progress (aweb mail send --conversation-id %s --task <slug>); nothing was started",
+	r := refuse(codeThreadClosed, "thread %s is closed: %s. Open a thread for the work (aweb thread open --title \"<title>\" --parent <conversation_id|none> --task <slug>), or name this one's Task, one that is in progress (aweb mail send --conversation-id %s --task <slug>); nothing was started",
 		card.ConversationID, why, card.ConversationID)
 	r.fields = map[string]any{"for_thread": card.ConversationID}
 	return r

@@ -229,7 +229,8 @@ func pointsLine(points []threadPoint) (threadLine, error) {
 		fmt.Fprintf(&body, "  <item%s>%s</item>\n", done, html.EscapeString(point.Name))
 	}
 	body.WriteString("</items>")
-	if read, _ := updateListOf(body.String()); !slices.Equal(read, points) {
+	empty := slices.ContainsFunc(points, func(point threadPoint) bool { return point.Name == "" })
+	if read, _ := updateListOf(body.String()); empty || !slices.Equal(read, points) {
 		return threadLine{}, refuse(codePointInvalid, "a point is one line of plain text that is not empty; nothing was sent")
 	}
 	return threadLine{name: "points", body: body.String()}, nil
@@ -346,7 +347,7 @@ func newThreadPlanCommand() *cobra.Command {
 			if signOff {
 				question = planSignOff
 				mail.check = func(ctx context.Context, thread personThread) error {
-					return cmp.Or(checkAsk(ctx, thread), checkNoOpenPoint(thread))
+					return cmp.Or(checkAsk(ctx, thread), checkNoOpenPoint(thread.matter()))
 				}
 			}
 			if err := (&questionFlags{asked: []awid.ThreadQuestion{question}}).ask(&mail); err != nil {
@@ -363,8 +364,7 @@ func newThreadPlanCommand() *cobra.Command {
 
 // checkNoOpenPoint refuses a sign-off while the thread's own list has an open
 // point. A Task's steps are the plan itself, so they do not count.
-func checkNoOpenPoint(thread personThread) error {
-	matter := thread.matter()
+func checkNoOpenPoint(matter threadMatter) error {
 	open := matter.openPoints()
 	if matter.hasTask() || len(open) == 0 {
 		return nil
