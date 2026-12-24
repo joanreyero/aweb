@@ -228,7 +228,7 @@ func TestThreadCardOnTheService(t *testing.T) {
 	earlier := lead("send", "--to-did", person, "--subject", "The app's part", "--body", "It waits.").thread(t).ConversationID
 	thread := lead("send", "--to-did", person, "--subject", "Fix the count", "--task", "task-1", "--body", "I start.").thread(t).ConversationID
 	child := lead("send", "--to-did", person, "--subject", "The review", "--parent", thread, "--body", "It starts.").thread(t).ConversationID
-	// A parent line alone does not move an older thread's last mail.
+	// A parent line alone puts an older thread under it: the line is its last mail.
 	lead("send", "--conversation-id", earlier, "--parent", thread).thread(t)
 	question := lead("ask", "--conversation-id", thread, "--choice", "Yes", "--body", "Go?").thread(t).MessageID
 	h.person("send", "--conversation-id", thread, "--body", "Good.").thread(t)
@@ -254,8 +254,8 @@ func TestThreadCardOnTheService(t *testing.T) {
 		Task:     &cardTask{Item: "task-1", Read: taskRead, Name: ptr("The count"), State: ptr("in_progress")},
 		Question: &cardQuestion{MessageID: question, Text: ptr("Go?"), Choices: []string{"Yes"}},
 		Agents:   []cardAgent{{"dev", ptr("working"), ptr(true)}, {"old", ptr("stopped"), ptr(false)}},
-		Threads:  []cardThread{{child, "The review", false}, {earlier, "The app's part", false}}, OpenPoints: []string{}, CannotTell: []untoldThing{},
-		Owed: []owedThing{{owedQuestion, question, ""}, {owedTask, "task-1", "The count"}, {owedAgent, "dev", ""}, {owedThread, child, "The review"}, {owedThread, earlier, "The app's part"}}}
+		Threads:  []cardThread{{earlier, "The app's part", false}, {child, "The review", false}}, OpenPoints: []string{}, CannotTell: []untoldThing{},
+		Owed: []owedThing{{owedQuestion, question, ""}, {owedTask, "task-1", "The count"}, {owedAgent, "dev", ""}, {owedThread, earlier, "The app's part"}, {owedThread, child, "The review"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the card:\n%+v\nwant:\n%+v", got, want)
 	}

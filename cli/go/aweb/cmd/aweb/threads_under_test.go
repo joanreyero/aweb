@@ -37,15 +37,8 @@ func TestThreadsUnder(t *testing.T) {
 		return answer
 	}
 	since := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
-	quiet := func(next string, items ...awid.ConversationItem) *awid.ConversationsResponse {
-		return &awid.ConversationsResponse{Conversations: items, NextCursor: next, QuietLinesExcluded: true}
-	}
-	at := func(id string, last, line time.Duration) awid.ConversationItem {
-		item := awid.ConversationItem{ConversationID: id, Title: "Title " + id, LastMessageAt: since.Add(last).Format(time.RFC3339)}
-		if line != 0 {
-			item.NewestLineAt = since.Add(line).Format(time.RFC3339)
-		}
-		return item
+	at := func(id string, last time.Duration) awid.ConversationItem {
+		return awid.ConversationItem{ConversationID: id, Title: "Title " + id, LastMessageAt: since.Add(last).Format(time.RFC3339)}
 	}
 	first, both := cardThread{"a", "Title a", false}, []cardThread{{"a", "Title a", false}, {"d", "Title d", true}}
 	for _, c := range []struct {
@@ -81,19 +74,11 @@ func TestThreadsUnder(t *testing.T) {
 		{"threads that are known not to be under it", func(string) (*awid.ConversationsResponse, error) {
 			return page("", "g", "h"), nil
 		}, []cardThread{}, nil},
-		{"older threads, two of them put under it later", func(cursor string) (*awid.ConversationsResponse, error) {
-			if cursor == "" {
-				return quiet("2", at("b", time.Hour, 0), at("a", -time.Hour, time.Minute), at("c", -time.Hour, 0)), nil
-			}
-			return quiet("", at("c", -2*time.Hour, -time.Hour), at("d", -72*time.Hour, time.Second)), nil
-		}, both, nil},
-		{"a service that counts each line as activity", func(cursor string) (*awid.ConversationsResponse, error) {
+		{"an older thread put under it later, and one with no mail since", func(cursor string) (*awid.ConversationsResponse, error) {
 			if cursor != "" {
 				t.Error("the walk went on past the first older thread")
 			}
-			answer := quiet("2", at("a", time.Hour, 0), at("d", -time.Hour, time.Minute))
-			answer.QuietLinesExcluded = false
-			return answer, nil
+			return &awid.ConversationsResponse{Conversations: []awid.ConversationItem{at("a", time.Minute), at("d", -time.Hour)}, NextCursor: "2"}, nil
 		}, []cardThread{first}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

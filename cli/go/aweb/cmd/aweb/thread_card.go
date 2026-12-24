@@ -233,7 +233,7 @@ func threadTitle(rows []awid.InboxMessage, isLine func(awid.InboxMessage) bool) 
 		title = strings.TrimSpace(rows[0].Subject)
 	}
 	for _, row := range rows {
-		if rowLineKey(row) != "title" || !isLine(row) {
+		if threadLineKey(row.Body) != "title" || !isLine(row) {
 			continue
 		}
 		if said := []rune(lineValue(row.Body, "title")); len(said) > 0 {

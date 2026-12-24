@@ -1518,13 +1518,10 @@ a resolve is refused for is above: the card changes neither. `aweb --help` does 
   An agent runs when its `liveState` is `working` or `idle`.
 - **`threads`** are the threads under this one that the caller is in, open or resolved. A
   thread under it between two others is not seen. They are found by the walk of a resolve
-  (`open_children`, above), in at most 20 pages of 100. It does not stop at the first thread
-  whose last mail is older than this thread's first one: `mail send --conversation-id <id>
-  --parent <this thread>` with no body puts such a thread under this one, and a quiet line
-  does not move its last mail ("Thread lines"). So the walk goes through the list to its end,
-  and reads an older thread only when it has a line since this thread's first mail. A card
-  takes longer with the number of the caller's threads, and with the activity since this one
-  began.
+  (`open_children`, above), with its bound of 20 pages of 100, so the card of an old thread
+  with much activity after it takes longer. A thread that is older than this one, and was put
+  under it later (`mail send --conversation-id <id> --parent <this thread>`), is found too: the
+  line is that thread's last mail.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
 - **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that

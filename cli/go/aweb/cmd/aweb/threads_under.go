@@ -21,15 +21,15 @@ func readThreadsUnder(ctx context.Context, c messaging, conversationID string, r
 }
 
 // threadsUnder is the threads under conversationID, by the walk of a resolve
-// (walkChildren), which goes on here to an older thread that was put under it
-// later. What may be a thread under it, or an open one, and is not known to be
-// is said: a thread that could not be read, one whose parent line could not be
-// checked, one under it whose state could not be told whole, and what is past
-// the walk's bound.
+// (walkChildren). An older thread that was put under it later is among them:
+// its parent line is its last mail. What may be a thread under it, or an open
+// one, and is not known to be is said: a thread that could not be read, one
+// whose parent line could not be checked, one under it whose state could not be
+// told whole, and what is past the walk's bound.
 func threadsUnder(conversationID string, since time.Time, list func(cursor string) (*awid.ConversationsResponse, error), read func(*awid.ConversationsResponse) (mailThreadsAnswer, error)) ([]cardThread, []untoldThing) {
 	threads, untold := []cardThread{}, []untoldThing(nil)
 	pages, more, unchecked := 0, false, 0
-	_, err := walkChildren(conversationID, since, true, func(cursor string) (*awid.ConversationsResponse, error) {
+	_, err := walkChildren(conversationID, since, func(cursor string) (*awid.ConversationsResponse, error) {
 		page, err := list(cursor)
 		if err == nil {
 			pages, more = pages+1, page.NextCursor != ""
