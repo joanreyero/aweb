@@ -11,7 +11,7 @@
  *  some milliseconds. There is no undo: the way back is to take the change of the rules back, which is
  *  a change like any other. */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -43,6 +43,19 @@ export function runningHomes(root, io) {
     .map((row) => ({ name: row.instance, home: row.home }));
 }
 
+/** A run that was killed (SIGKILL) left its folder: a later one removes it. Only a renewal has this name, and
+ *  each agent that it works on makes the folder new, so one that is old for an hour is nobody's. */
+const LEFT_MS = 3_600_000;
+function removeLeft(now = Date.now()) {
+  for (const name of readdirSync(tmpdir()).filter((one) => /^oats-renew-[A-Za-z0-9]{6}$/.test(one))) {
+    const dir = join(tmpdir(), name);
+    try {
+      const at = lstatSync(dir);
+      if (at.isDirectory() && at.uid === process.getuid?.() && now - at.mtimeMs > LEFT_MS) rmSync(dir, { recursive: true, force: true });
+    } catch { /* gone, or not to be removed: it stops no renewal */ }
+  }
+}
+
 /** Renews running agents → `{ status, code?, agents }`. `name`: one agent; without it, every agent of the
  *  deployment that runs. `status`: "done", "nothing" or "failed" (for one agent or more: the others are
  *  done). A row: `{ agent, status, reason?, told?, restart?, respawn? }` with status "renewed", "current" or
@@ -54,6 +67,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     homes = inspectInstanceSession(found.home, { io }).running === true ? [{ name, home: found.home }] : [];
   } else homes = runningHomes(root, io);
   if (!homes.length) return { status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" };
+  removeLeft();
   const dir = mkdtempSync(join(tmpdir(), "oats-renew-")), clean = () => rmSync(dir, { recursive: true, force: true });
   process.once("exit", clean);
   const opts = { live: true, members: true, io, remoteOptions, catalog, runningClient, shared: sharedReads(dir) };

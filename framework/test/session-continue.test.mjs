@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation without changing `--resume`'s `E_RESUME_NOT_LOST` contract. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -252,7 +252,7 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
     const real = fs.renameSync; let first = true;
     fs.renameSync = (from, to) => { real(from, to); if (first && /staging-[^/]+\\/new\\//.test(from)) { first = false; process.kill(process.pid, process.env.KILL_WITH); } };
     syncBuiltinESMExports();`);
-  // A killed command leaves its plan and its staged files: here in a temporary folder of the fixture's.
+  // A killed command leaves its temporary folder: here in one of the fixture's.
   const TMPDIR = join(fx.base, "tmp");
   mkdirSync(TMPDIR);
   const ended = (signal, colour) => {
@@ -268,6 +268,18 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.equal(existsSync(live("swap.json")), true);
   oats("instance", "rest", "--running");
   assert.deepEqual([existsSync(live("swap.json")), /Answer in blue/.test(rules())], [false, true], "SIGKILL: the next run ends the swap");
+  // What the killed one left is one folder. A renewal leaves it while it can be somebody's, and removes it after an hour.
+  const renew = () => assert.equal(spawnSync(process.execPath, [CLI, "instance", "renew", "seat"], { cwd: fx.dep, env: { ...fx.env, TMPDIR }, encoding: "utf8" }).status, 0);
+  const [folder, ...more] = readdirSync(TMPDIR);
+  assert.match(folder, /^oats-renew-/);
+  assert.deepEqual(more, []);
+  renew();
+  assert.deepEqual(readdirSync(TMPDIR), [folder]);
+  const old = new Date(Date.now() - 2 * 3_600_000), others = ["oats-renew-notes", "oats-upgrade-plan-aaaaaa"];
+  for (const name of others) mkdirSync(join(TMPDIR, name));
+  for (const name of [folder, ...others]) utimesSync(join(TMPDIR, name), old, old);
+  renew();
+  assert.deepEqual(readdirSync(TMPDIR).sort(), others, "only a renewal's own");
 });
 
 test("session start --continue: refuses bad flag combinations without starting", async (t) => {

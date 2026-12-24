@@ -328,7 +328,8 @@ so it never hides a fault.
 
 The agents are renewed one after the other. A run that is ended before the last
 one (a time limit) leaves the ones that it did whole, the others as they were,
-and the rest to the next run.
+and the rest to the next run. A run that is killed also leaves its temporary
+folder (`oats-renew-…`): the first renewal after an hour removes it.
 
 Only a Claude Code agent behind the stream bridge is told of new rules in its
 next turn. The others:

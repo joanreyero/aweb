@@ -693,7 +693,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
   const homeChangedSinceSpawn = live ? null : retirementHomeChanged(home, { transientHomePaths: own ? [".oats-start.lock"] : [] });
   const deployment = dirname(root);
   let lock = readLock(deployment);
-  const scratch = mkdtempSync(join(tmpdir(), "oats-upgrade-plan-"));
+  const scratch = mkdtempSync(join(shared?.dir ?? tmpdir(), "oats-upgrade-plan-"));
   try {
     const modules = [],
       existingModules = {},
