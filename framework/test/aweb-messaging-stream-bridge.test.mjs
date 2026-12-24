@@ -304,9 +304,9 @@ const FROM_AGENT = { from: "acme.com/an-agent", verified: "true", responsibility
 const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
 const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
 
-// The home's record names the organisation's folder `folder`, whose file ends with `rules`.
-const closing = (home, folder, rules) => {
-  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "helper", workspace: { deployment: folder } }));
+// The home's record names the organisation's folder `folder`, whose file ends with `rules`, and has `record` too.
+const closing = (home, folder, rules, record = {}) => {
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "helper", workspace: { deployment: folder }, ...record }));
   writeFileSync(join(folder, "aweb-org.yaml"), `organization: acme.com\n${rules}`);
 };
 
@@ -318,8 +318,8 @@ const closing = (home, folder, rules) => {
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
 // `clientTimeoutMs`: how long a run of the client may take. `cards`: the agent's organisation has
 // threads that close by themselves, and these are the client's cards, in order; `cardWaitMs`: how
-// long a turn waits for one.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"], cards = null, cardWaitMs = undefined }) {
+// long a turn waits for one, and `record` what the agent's record has more.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"], cards = null, cardWaitMs = undefined, record = {} }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -332,7 +332,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   for (const name of files) writeFileSync(join(dir, name), "");
   if (cards) {
     writeFileSync(join(dir, "cards.json"), JSON.stringify(cards));
-    closing(home, dir, "rules: { threads-close-by-themselves: true }\n");
+    closing(home, dir, "rules: { threads-close-by-themselves: true }\n", record);
   }
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
   if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
@@ -2031,6 +2031,14 @@ test("a thread in which something is owed, that moved, or whose card cannot be r
     assert.equal(r.given.length, 1, r.shown);
     assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end"], r.shown);
     if (shown) assert.match(r.shown, shown);
+  }));
+});
+
+test("an agent whose thread stays is not told that its thread closes; without the key, and with stays: false, it is", async (t) => {
+  await Promise.all([[{ threadStays: true }, 1], [{ threadStays: false }, 2], [{ threadStays: "true" }, 2]].map(async ([record, given]) => {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], given === 2 ? [START, text(0, "Noted.")] : []], cards: [{ card: startCard() }, { card: cardAnswer(false) }], record, stopAfterMs: 5000 });
+    assert.equal(r.given.length, given, `${JSON.stringify(record)}: ${r.shown}`);
+    assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end"], "the end's card is read for the next turn's start, and no state is sent");
   }));
 });
 

@@ -143,6 +143,11 @@ export function threadsClose(cwd) {
     return typeof folder === "string" && isAbsolute(folder) && /^[^#\n]*\bthreads-close-by-themselves["']?\s*:\s*true\b/im.test(readFileSync(join(folder, "aweb-org.yaml"), "utf8"));
   } catch { return false; }
 }
+/** Whether the app keeps a thread of the agent whose home is `cwd` in the person's list also when
+ *  nothing is owed in it: its soul's `threads: { stays: true }`, as its record says it now. */
+export function threadStays(cwd) {
+  try { return JSON.parse(readFileSync(join(cwd, "instance.json"), "utf8"))?.threadStays === true; } catch { return false; }
+}
 /** The longest that a turn waits for its thread's card. The client is told to answer earlier with
  *  what it has read (CARD_WITHIN), so that a slow read of a part is said as not known. */
 export const CARD_WAIT_MS = 2000;
@@ -1013,8 +1018,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     };
     // The end of a turn, after its reply: today's gate, or, where threads close by themselves, one
     // read of the thread's card. When nothing is owed, the agent is told one time that the thread
-    // closes; the app closes it by its own count, and the bridge sends nothing. It gives way as the
-    // gate does. The card's one line is kept for the start of the thread's next turn (startOf).
+    // closes; the app closes it by its own count, and the bridge sends nothing. An agent whose thread
+    // stays (threadStays) is not told: the app keeps one of its threads, and only the app knows which.
+    // It gives way as the gate does. The card's one line is kept for the start of the thread's next turn (startOf).
     const briefs = new Map();
     const keepBrief = (thread, answer) => {
       let brief;
@@ -1033,7 +1039,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       keepBrief(thread, answer);
       if (end === "off") return gate(turn, generation);
       if (end === null) return say(`what is owed in the thread ${thread} cannot be told now`);
-      if (end !== "closes" || ended || stopping || gateGivesWay(thread, generation)) return;
+      if (end !== "closes" || threadStays(cwd) || ended || stopping || gateGivesWay(thread, generation)) return;
       enqueue({ label: `nothing is owed in the thread ${thread}: Claude is told that it closes; its text reaches nobody`, target: null, read: null, thread, gateTurn: true, closes: true, input: closesNotice(thread) });
     };
     // The gate, after the turn's reply: one read of the thread's state. It passes when the thread
