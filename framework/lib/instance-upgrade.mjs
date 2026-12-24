@@ -83,7 +83,7 @@ import { recordedTeamTopLevelThreads, sameTeamTopLevelThreads, teamTopLevelThrea
 import { parseConfigData } from "./config-data.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { runningClient } from "./seat-settings.mjs";
-import { isFrameworkPair } from "./framework-pair.mjs";
+import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
 import { recordRendered, rememberRules, writeNotice } from "./home-notices.mjs";
 import { finishSwap } from "./live-swap.mjs";
 import { recordUpgraded } from "./renewal-record.mjs";
@@ -2136,7 +2136,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       if (providerHomeTrust(home))
         throw settled(fail(
           "E_UPGRADE_PARTIAL",
-          `${name} is on a session provider, and its upgrade was interrupted at ${stored.step ?? "an unrecorded step"}: a provider home's upgrade is not resumed from the journal in its home. The kernel still runs its own copies of the modules, the ones its receipt names; retire the instance (oats retire ${name}) and spawn it again`,
+          `${name} is on a session provider, and its upgrade was interrupted at ${stored.step ?? "an unrecorded step"}: a provider home's upgrade is not resumed from the journal in its home. The kernel still runs its own copies of the modules, the ones its receipt names; retire the instance (${clientCommand()} retire ${name}) and spawn it again`,
         ));
       if (
         !Array.isArray(stored.steps?.hooks) ||
