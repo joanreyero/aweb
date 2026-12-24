@@ -60,7 +60,7 @@ Exit codes of --live and --when-quiet: 0 done, 1 failed for one agent or more, 2
 
 // quietRestartBudget is how long one run of --when-quiet begins further
 // restarts. A timer's run has a limit, and the next run does the rest.
-var quietRestartBudget = 3 * time.Minute
+var quietRestartBudget = 2 * time.Minute
 
 // quietStartSettle is how long a new program must live before the next agent is
 // stopped: one that cannot load its conversation or sign in ends within seconds.
