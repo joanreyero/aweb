@@ -713,7 +713,7 @@ func newMailAskCmd() *cobra.Command {
 			// A question always goes to the person: a new thread for it
 			// has its parent when the agent's record says so.
 			if conversationID == "" {
-				if err := checkNewThreadParent(c, parentID, func() (bool, error) { return true, nil }); err != nil {
+				if err := checkNewThreadParent(ctx, c, parentID, func() (bool, error) { return true, nil }); err != nil {
 					return err
 				}
 			}

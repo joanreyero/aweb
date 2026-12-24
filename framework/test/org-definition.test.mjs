@@ -86,6 +86,14 @@ const team = (body) => `organization: acme.com\nteams:\n  product: { ${body} }\n
 const withRule = (rule, body) => `rules: { every-agent-answers-to-a-person: ${rule} }\n${team(body)}`;
 const at = (text) => parse(text).problems.map((p) => p.pointer);
 
+test("the switch that lets threads close by themselves is on only when the file says true", () => {
+  for (const [rules, on] of [["threads-close-by-themselves: true", true], ["threads-close-by-themselves: false", false], ["every-agent-answers-to-a-person: true", false]]) {
+    const { definition, problems } = parse(`rules: { ${rules} }\n${team("")}`);
+    assert.deepEqual(problems, []);
+    assert.equal(definition.threadsCloseByThemselves, on, rules);
+  }
+});
+
 for (const [name, text, pointer] of [
   ["no organization", "teams: { admin: {} }\n", ""],
   ["an organization that is not a domain", "organization: Acme.com\nteams: { admin: {} }\n", "/organization"],

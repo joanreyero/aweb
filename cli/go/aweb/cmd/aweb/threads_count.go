@@ -67,7 +67,10 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 	}
 	var side personSide
 	place := map[string]int{}
-	said, archived, moved, ended, worked, closed := -1, -1, -1, -1, -1, -1
+	// ended is the place of the newest mail that the agent's ended turns had,
+	// and last that of the newest mail that ended one: a receipt ends the turn
+	// on the message that it names, and comes after it.
+	said, archived, moved, ended, last, worked, closed := -1, -1, -1, -1, -1, -1, -1
 	for i, row := range rows {
 		if row.ConversationID != conversationID || row.MessageID == "" || row.VerificationStatus == awid.Failed {
 			continue
@@ -95,7 +98,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 		}
 		switch key {
 		case "":
-			ended = i
+			ended, last = i, i
 		case "moved":
 			if target, ok := movedLineOf(row.Body); ok && target != conversationID {
 				moved, side.movedTo = i, target
@@ -110,7 +113,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 						continue
 					}
 				}
-				ended = max(ended, at)
+				ended, last = max(ended, at), i
 			case "working":
 				if at, err := time.Parse(time.RFC3339Nano, row.CreatedAt); err == nil && now.Sub(at) < workingHolds {
 					worked = i
@@ -120,7 +123,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 	}
 	side.archived = archived > said
 	switch {
-	case side.archived || said < 0 || (said <= ended && worked <= ended):
+	case side.archived || said < 0 || (said <= ended && worked <= last):
 		side.message = ""
 	case closed > said && closed > ended:
 		side.message, side.messageUnknown = "", "message "+rows[closed].MessageID+" cannot be decrypted"

@@ -209,6 +209,11 @@ func TestPersonSide(t *testing.T) {
 			t.Errorf("a receipt for %s: %+v; want the message %q", answered, got, want)
 		}
 	}
+	// It comes after the working line of its turn.
+	rows := resolveRows(person, agent, says(first, "One"), answers("m3", "state: working"), receipt(first))
+	if got := personSideOf("thread", rows, person.stableID, binding, agent, at); got != (personSide{}) {
+		t.Errorf("a receipt after a working line: %+v; want nothing", got)
+	}
 }
 
 // The reads of the Tasks run side by side, each one time.

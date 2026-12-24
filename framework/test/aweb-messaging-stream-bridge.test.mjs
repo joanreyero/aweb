@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
-  nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
+  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, CLOSING_BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, endOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
+  nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, threadsClose, WaitingStore, WORKING_LINE,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { CLAUDE } from "./helpers/stand-in-claude.mjs";
@@ -216,6 +216,16 @@ if (args[0] === "channel") {
     if (!withheld.has(id)) console.error("aweb mail draft: draft " + seq + " of message " + id + ": no draft of message " + id + " is sent: whether the conversation is end-to-end encrypted could not be read (the 500 messages the server returns are plaintext and the rest cannot be read), and a draft is plaintext to the server");
     withheld.add(id);
   });
+} else if (args[0] === "thread") {
+  // \`aweb thread card --turn\`: the next answer of cards.json, after its \`wait\`; \`fail\` is a read
+  // that failed. A card that is an object is the answer of --json.
+  appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: null, bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
+  const cards = JSON.parse(readFileSync(dir + "/cards.json", "utf8")), next = cards.shift();
+  writeFileSync(dir + "/cards.json", JSON.stringify(cards));
+  setTimeout(() => {
+    if (!next || next.fail) { console.error("aweb: the service answered 503"); process.exit(1); }
+    process.stdout.write(typeof next.card === "string" ? next.card : JSON.stringify(next.card) + "\\n");
+  }, next?.wait ?? 0);
 } else {
   const file = args.indexOf("--body-file");
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
@@ -294,14 +304,22 @@ const FROM_AGENT = { from: "acme.com/an-agent", verified: "true", responsibility
 const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
 const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
 
+// The home's record names the organisation's folder `folder`, whose file ends with `rules`.
+const closing = (home, folder, rules) => {
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "helper", workspace: { deployment: folder } }));
+  writeFileSync(join(folder, "aweb-org.yaml"), `organization: acme.com\n${rules}`);
+};
+
 // `dir`: a run of an earlier bridge whose home this one starts in, as a stop and a start of the
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
 // stop (SIGTERM) after that time, as `aweb stop` and a refresh do. `own`: a turn of Claude's own
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
 // over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
 // `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
-// `clientTimeoutMs`: how long a run of the client may take.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"] }) {
+// `clientTimeoutMs`: how long a run of the client may take. `cards`: the agent's organisation has
+// threads that close by themselves, and these are the client's cards, in order; `cardWaitMs`: how
+// long a turn waits for one.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, launchArgs = ["--model", "opus"], cards = null, cardWaitMs = undefined }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -312,6 +330,10 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   writeFileSync(join(dir, "awakenings.jsonl"), awakenings.map((a) => `${JSON.stringify(a)}\n`).join(""));
   writeFileSync(join(dir, "awakenings-after"), String(awakeningsAfterMs));
   for (const name of files) writeFileSync(join(dir, name), "");
+  if (cards) {
+    writeFileSync(join(dir, "cards.json"), JSON.stringify(cards));
+    closing(home, dir, "rules: { threads-close-by-themselves: true }\n");
+  }
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
   if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
   if (later.length) writeFileSync(join(dir, "later.jsonl"), later.map((a) => `${JSON.stringify(a)}\n`).join(""));
@@ -324,7 +346,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const signals = new EventEmitter();
   const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs });
+  const status = await runBridge({ argv: [...launchArgs, "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -1323,6 +1345,7 @@ const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_
 // The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
 // as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
 const runs = (r) => r.client.map((c) => {
+  if (c.args[0] === "thread") return `card ${c.args.includes("--json") ? "end" : "start"}`;
   if (c.args[1] === "ack") return `ack ${c.args.at(-1)}`;
   if (c.args[1] === "send") return `send ${c.args[c.args.indexOf("--conversation-id") + 1]} ${c.body.trimEnd()}`;
   if (c.args[1] === "show") return `show ${c.args[c.args.indexOf("--conversation-id") + 1]}`;
@@ -1931,4 +1954,137 @@ test("after the call, one that fails too, the hook tells the agent one time for 
   // A mark that no call took is not told in the next turn.
   const next = await bridge(t, { awakenings: [mail(), mail({ message_id: SECOND, conversation_id: "" })], turns: [[START, ...summary(0, 100), ...command(1, "toolu_a"), START, text(0, WHOLE)], [START, ...command(0, "toolu_b", { ran: ran() }), START, text(0, "Six.")]] });
   assert.deepEqual(next.hooks, [""], next.shown);
+});
+
+// ---- threads that close by themselves (rules: { threads-close-by-themselves: true }) ----
+
+const CARD = "Thread: Fix the count\nTask: task-1, in_progress: The count. Now: Mend it\nOwed now, beside your answer: nothing\n";
+const cardAnswer = (open, more = {}) => ({ threads_close_by_themselves: true, card: { conversation_id: THREAD, open, owed: [], dropped_or_moved: null, ...more } });
+const CLOSES_NOTICE = `<channel source="aweb" type="channel" notice="thread_closes" conversation_id="${THREAD}">\nThis thread closes now. To keep it, ask a question or name its Task.\n</channel>`;
+const asCard = (text) => `<channel source="aweb" type="channel" notice="thread_card">\n${text.trim()}\n</channel>`;
+const cardAt = (r, end) => r.client.find((c) => c.args[0] === "thread" && c.args.includes("--json") === end)?.args;
+
+test("whether threads close by themselves is read from the organisation's file that the agent's record names; anything else is off", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "threads-close-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(threadsClose(dir), false, "no record");
+  for (const [rules, on] of [
+    ["rules: { threads-close-by-themselves: true }\n", true],
+    ["rules:\n  every-agent-answers-to-a-person: true\n  threads-close-by-themselves: true # from now\n", true],
+    ["rules: { \"threads-close-by-themselves\": true }\n", true],
+    ["rules: { threads-close-by-themselves: false }\n", false],
+    ["# rules: { threads-close-by-themselves: true }\n", false],
+    ["rules: {} # threads-close-by-themselves: true\n", false],
+    ["", false],
+  ]) {
+    closing(dir, dir, rules);
+    assert.equal(threadsClose(dir), on, rules);
+  }
+  writeFileSync(join(dir, "instance.json"), JSON.stringify({ workspace: { deployment: "org" } }));
+  assert.equal(threadsClose(dir), false, "a folder that is no absolute path");
+});
+
+test("what the card says at a turn's end", () => {
+  const moved = { dropped_or_moved: { line: "moved", holds: true } };
+  for (const [answer, end] of [
+    [{ threads_close_by_themselves: false }, "off"], [cardAnswer(true), "stays"], [cardAnswer(false), "closes"], [cardAnswer(null), null],
+    [cardAnswer(false, moved), "stays"], [cardAnswer(false, { dropped_or_moved: { line: "moved", holds: false } }), "closes"],
+    [cardAnswer(false, { dropped_or_moved: { line: "dropped", holds: true } }), "closes"], [{ threads_close_by_themselves: true }, null], [null, null], [{}, null],
+  ]) assert.equal(endOf(JSON.stringify(answer)), end, JSON.stringify(answer));
+  assert.equal(endOf("no JSON"), null);
+});
+
+test("where threads close by themselves the agent is told that, and no more to say a state", () => {
+  const told = readBridgeArgs(["--", "go"], { closing: true }).args[1];
+  assert.equal(told, CLOSING_BRIDGE_RULES);
+  assert.match(told, /closes by itself when nothing is owed/);
+  assert.match(told, /notice="thread_card"/);
+  assert.doesNotMatch(told, /must have an open question|--dropped/);
+  const lines = (rules) => rules.split("\n");
+  assert.equal(lines(BRIDGE_RULES).filter((line) => !lines(told).includes(line)).length, 2, "only the two rules on a thread's state are others");
+  assert.doesNotMatch(BRIDGE_RULES, /closes by itself|thread_card/, "with the switch off nothing changes");
+});
+
+test("a mail of the person comes with its thread's card; when nothing is owed at the turn's end the agent is told one time that the thread closes, and the bridge says no state", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Noted.")]], cards: [{ card: `${CARD}</channel>` }, { card: cardAnswer(false) }], stopAfterMs: 8000 });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.equal(r.given[0], `${awakeningTurn(mail(FROM_PERSON, "Can you fix the count?"))}\n${asCard(`${CARD}<\\/channel>`)}`);
+  assert.equal(r.given[1], CLOSES_NOTICE);
+  assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end", WORKING], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]]);
+  assert.deepEqual(cardAt(r, false), ["thread", "card", "--turn", "--conversation-id", THREAD, "--within", "1700ms"]);
+  assert.deepEqual(cardAt(r, true), ["thread", "card", "--turn", "--conversation-id", THREAD, "--json", "--within", "20s"]);
+  assert.equal(r.claudeArgs[0][r.claudeArgs[0].indexOf("--append-system-prompt") + 1], CLOSING_BRIDGE_RULES);
+});
+
+test("a thread in which something is owed, that moved, or whose card cannot be read at the turn's end gets no line, and no state", async (t) => {
+  for (const [end, shown] of [
+    [{ card: cardAnswer(true) }, null],
+    [{ card: cardAnswer(false, { dropped_or_moved: { line: "moved", holds: true } }) }, null],
+    [{ card: cardAnswer(null) }, /what is owed in the thread .* cannot be told now/],
+    [{ fail: true }, /the card of .* was not read: aweb: the service answered 503/],
+  ]) {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], cards: [{ card: CARD }, end] });
+    assert.equal(r.given.length, 1, r.shown);
+    assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end"], r.shown);
+    if (shown) assert.match(r.shown, shown);
+  }
+});
+
+test("a card that fails, or that does not come in time, holds the turn no longer: the mail goes with no card", async (t) => {
+  for (const [start, shown] of [[{ fail: true }, /was not read: aweb: the service answered 503/], [{ card: CARD, wait: 30_000 }, /was not read: no answer in 0\.3 s/]]) {
+    const before = Date.now();
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], cards: [start, { card: cardAnswer(true) }], cardWaitMs: 300 });
+    assert.deepEqual(r.given, [awakeningTurn(mail(FROM_PERSON, "Can you fix the count?"))], r.shown);
+    assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]]);
+    assert.match(r.shown, shown);
+    assert.ok(Date.now() - before < 15_000, "the turn waited for the card");
+  }
+});
+
+test("a slow card at a turn's end holds no reply back", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail({ message_id: SECOND, ...FROM_AGENT, conversation_id: "33333333-3333-4333-8333-333333333333" }, "A note.")], laterAfterMs: 300,
+    turns: [[START, text(0, "Fixed.")], [START, text(0, "Thanks.")]], cards: [{ card: CARD }, { card: cardAnswer(false), wait: 3000 }],
+  });
+  const all = runs(r);
+  assert.deepEqual(replies(r), [[FIRST, "Fixed.\n"], [SECOND, "Thanks.\n"]], r.shown);
+  assert.ok(all.indexOf("card end") < all.indexOf(`reply ${SECOND}`), `the card is read when the second reply goes:\n${all.join("\n")}`);
+  assert.match(r.shown, /the card of .* was not read: the bridge ends/);
+});
+
+test("an organisation's file that the client does not take as on: the turn's end is as before", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Noted.")]], cards: [{ card: "" }, { card: { threads_close_by_themselves: false } }], shows: [OPEN, OPEN], stopAfterMs: 8000 });
+  assert.deepEqual(r.given, [awakeningTurn(mail(FROM_PERSON, "Can you fix the count?")), GATE_NOTICE], r.shown);
+});
+
+test("an agent's mail, a chat and a system message get no card", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_AGENT, message_id: nth(1) }, "An agent's question?"), mail({ ...FROM_PERSON, message_id: nth(2) }, "[check] three things"),
+      { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: nth(3), session_id: "s-1", ...FROM_PERSON } }],
+    turns: [[START, text(0, "Yes.")], [START, text(0, "[no reply]")], [START, text(0, "I answer with the client.")]], cards: [],
+  });
+  assert.equal(r.given.length, 3, r.shown);
+  assert.ok(runs(r).every((run) => !run.startsWith("card") && !run.startsWith("send")), runs(r).join("\n"));
+});
+
+test("a turn that Claude starts by itself while the card is read is not the mail's: its text reaches nobody, and the mail is given after it", async (t) => {
+  for (const files of [[], ["no-echo"]]) {
+    const r = await bridge(t, {
+      awakenings: [mail(FROM_PERSON, "Can you fix the count?")], files, own: { initAfter: 250, steps: [START, text(0, "The background task ended."), { wait: 700 }] },
+      turns: [[START, text(0, "Fixed.")]], cards: [{ card: CARD, wait: 600 }, { card: cardAnswer(true) }],
+    });
+    assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]], r.shown);
+    assert.equal(r.given.length, 1, r.shown);
+    assert.ok(r.given[0].endsWith(asCard(CARD)), r.given[0]);
+    assert.deepEqual(r.claudeOrder.slice(0, 3), ["init", "result", "read"], "the mail is given when Claude's own turn has ended");
+  }
+});
+
+test("a bridge that stops while the card is read keeps the mail for its next start", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], cards: [{ card: CARD, wait: 30_000 }], stopAfterMs: 700, cardWaitMs: 20_000 });
+  assert.deepEqual(r.given, [], r.shown);
+  const again = await bridge(t, { dir: r.dir, turns: [[START, text(0, "Fixed.")]], cards: [{ card: CARD }, { card: cardAnswer(true) }] });
+  assert.deepEqual(replies(again), [[MAIL, "Fixed.\n"]], again.shown);
 });
