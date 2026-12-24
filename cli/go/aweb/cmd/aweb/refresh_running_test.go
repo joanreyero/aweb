@@ -26,6 +26,7 @@ func restingOats(t *testing.T, answers map[string]string) (logPath string) {
 	dir := t.TempDir()
 	all := map[string]string{
 		"instance upgrade": `{"ok":true,"result":` + planOf("") + `}`,
+		"instance renew":   `{"ok":true,"result":{"status":"nothing","agents":[]}}`,
 		"status --json":    `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":true},{"instance":"dev-2","running":true}]}]}`,
 		"stop":             `{"ok":true,"result":{}}`,
 		"start":            `{"ok":true,"result":{}}`,
@@ -181,6 +182,7 @@ func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
 		"instance rest --running":    restRows(first, `{"agent":"dev-3","needs":true,"due":false,"reason":"a turn of it runs","reasons":["old bridge"]}`, `{"agent":"dev-4","needs":false,"due":false,"reason":"needs no restart"}`, second),
 		"instance rest dev-1 --hold": holdAnswer(first),
 		"instance rest dev-2 --hold": holdAnswer(second),
+		"instance renew dev-2":       `{"ok":true,"result":{"status":"nothing","agents":[{"agent":"dev-2","status":"current","restart":["old bridge"]}]}}`,
 		"instance upgrade dev-1":     `{"ok":true,"result":` + planOf(movedRules) + `}`,
 	})
 	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
@@ -200,10 +202,27 @@ func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
 		"instance upgrade dev-1 --members --plan-revision rev1", "start dev-1 --continue --no-turn", "status",
 		// Its files are current, and its program is old: only the restart. It waits for something of its
 		// own, so it gets a turn.
-		"instance upgrade dev-2 --members --plan", "instance rest dev-2 --hold", "stop dev-2 --no-recursive", "start dev-2 --continue", "status",
+		"instance upgrade dev-2 --members --plan", "instance renew dev-2", "instance rest dev-2 --hold", "stop dev-2 --no-recursive", "start dev-2 --continue", "status",
 	}
 	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestRefreshWhenQuietDoesNotRestartForAnOldRecord(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance rest dev-1":        restRows(dueRow("dev-1", "")),
+		"instance renew dev-1":       `{"ok":true,"result":{"status":"nothing","agents":[{"agent":"dev-1","status":"current"}]}}`,
+		"instance rest dev-1 --hold": holdAnswer(`{"agent":"dev-1","needs":false,"due":false,"reason":"needs no restart"}`),
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 3 || doc.Agents[0].Status != "current" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	for _, call := range calls(t, logPath) {
+		if strings.HasPrefix(call, "stop") {
+			t.Fatalf("it was stopped: %q", call)
+		}
 	}
 }
 

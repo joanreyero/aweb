@@ -76,7 +76,8 @@ func (r runningRefresh) checkArgs(args []string, otherMode, home bool) error {
 type refreshedAgent struct {
 	Agent string `json:"agent"`
 	// Status is "renewed", "current" or "failed" for --live, and "restarted",
-	// "waiting" (it needs a restart and is not due) or "failed" for --when-quiet.
+	// "waiting" (it needs a restart and is not due), "current" (it needed none
+	// after all) or "failed" for --when-quiet.
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
 	Code   string `json:"code,omitempty"`
@@ -254,8 +255,11 @@ func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 	var held *notDueError
 	switch {
 	case errors.As(err, &held):
-		// A turn started, or somebody stopped it, since it was asked.
+		// Since it was asked, a turn started, or somebody stopped or refreshed it.
 		agent.Reason = held.reason
+		if !held.needs {
+			agent.Status, agent.Restart = "current", nil
+		}
 	case err != nil:
 		agent.Status, agent.Reason = "failed", oneLine(err.Error())
 		if unreachable {
@@ -288,7 +292,10 @@ func oneLine(text string) string {
 
 // notDueError is an agent whose moment passed before its stop: nothing was
 // stopped.
-type notDueError struct{ reason string }
+type notDueError struct {
+	reason string
+	needs  bool
+}
 
 func (e *notDueError) Error() string { return e.reason }
 
@@ -307,7 +314,7 @@ func holdForRestart(runFW func(...string) (json.RawMessage, error), agent string
 		return errors.New(row.Reason)
 	}
 	if !row.Due {
-		return &notDueError{reason: row.Reason}
+		return &notDueError{reason: row.Reason, needs: row.Needs}
 	}
 	return nil
 }

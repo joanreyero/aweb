@@ -582,8 +582,12 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 
 	if !plan.hasChanges() {
 		recordStep("plan", "already current", "")
-		// What is old of an agent can be its program alone: only the restart brings that.
 		if opts.quiet != nil && !stopped {
+			// What is old of it can be its program alone (a bridge from before the notices), which only
+			// the restart brings; or its record is, and then it needs none. The renewal reads which.
+			if _, err := runFW(append([]string{"instance", "renew", agent, "--json"}, scopeArgs()...)...); err != nil {
+				return nil, err
+			}
 			if err := stopAgent(); err != nil {
 				return nil, err
 			}
