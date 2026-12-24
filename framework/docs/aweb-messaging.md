@@ -586,18 +586,17 @@ What the bridge does with each thing that arrives:
   a turn whose text reaches nobody: the agent answers with the aweb client,
   as on every harness.
 
-Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A
-text that is not the bridge's own (a message's text, a typed line, the start's
+Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A text
+that is not the bridge's own (a message's text, a typed line, the start's
 prompt, a rule's text, the client's words on a send that failed, a held reply)
-cannot end that tag or begin another: such a
-tag in it is escaped, in any case, and with white space or characters that a
-reader does not see (control characters, zero-width characters, variation
-selectors, fillers) anywhere in it, also in the tag's name. A message's
-metadata are attributes, which are escaped too. An app's event keeps the type
-that the app names when it is plain: at most 100 letters `a` to `z` in any
-case, digits and `_ . : / -`, with a letter or a digit first. With another
-name, or with `mail`, `chat`, `control` or `channel` in any case, the event
-has the type `app`.
+cannot end that tag or begin another: such a tag in it is escaped, in any case,
+and with white space or characters that a reader does not see (control
+characters, zero-width characters, variation selectors, fillers) anywhere in it,
+also in the tag's name. A message's metadata are attributes, which are escaped
+too. An app's event keeps the type that the app names when it is plain: at most
+100 letters `a` to `z` in any case, digits and `_ . : / -`, with a letter or a
+digit first. With another name, or with `mail`, `chat`, `control` or `channel`
+in any case, the event has the type `app`.
 
 The agent is told this after its own instructions. The terminal shows each
 turn, the text as Claude writes it, and each mail that was sent.
