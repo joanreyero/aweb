@@ -175,10 +175,10 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	const presenceTTL = 30 * time.Second
+	const presenceTTL = 40 * time.Second
 	// Member standing off, as the hosted service runs today: the team refuses
 	// the removed machine's seat as revoked (walk 0.1.5).
-	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=30", "AWEB_MEMBER_STANDING=false", shortEvidenceSetting)
+	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=40", "AWEB_MEMBER_STANDING=false", shortEvidenceSetting)
 	resolver := founder.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
 	teamServiceResolver, identityPinResolver = resolver, resolver
