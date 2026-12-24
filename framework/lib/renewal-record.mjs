@@ -9,7 +9,7 @@
  *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. It
  *                  goes when the program started again, so one that is past its time in a home where
  *                  nothing runs says that a restart died between its stop and its start */
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOf } from "./home-notices.mjs";
 import { LIVE_DIR } from "./live-swap.mjs";
@@ -78,7 +78,18 @@ export function recordStart(home) {
   return { runner, mute };
 }
 
-export function hold(home, now = Date.now()) { write(home, "hold.json", { at: new Date(now).toISOString(), until: new Date(now + HOLD_MS).toISOString() }); }
+/** Holds the runner's next turn back → false when another restart holds it: one restart at a time. */
+export function hold(home, now = Date.now()) {
+  if (held(home, now)) return false;
+  release(home);
+  mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });
+  const value = { api: API, at: new Date(now).toISOString(), until: new Date(now + HOLD_MS).toISOString() };
+  try { writeFileSync(join(home, LIVE_DIR, "hold.json"), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" }); }
+  catch (error) { if (error.code === "EEXIST") return false; throw error; }
+  return true;
+}
+/** Whether a restart holds the home now. */
+export function held(home, now = Date.now()) { return Date.parse(read(home, "hold.json")?.until) > now; }
 export function release(home) { rmSync(join(home, LIVE_DIR, "hold.json"), { force: true }); }
 /** Whether a hold is past its time: its restart died, or never came. */
 export function holdOver(home, now = Date.now()) {

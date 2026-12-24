@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { claimHomeFor, inspectInstanceSession, listInstances, rebaseRetirementBaselineAround, releaseHomeClaim } from "./core.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
 import { hasNotices, homeRules, rememberRules, writeNotice } from "./home-notices.mjs";
@@ -23,13 +24,15 @@ import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-
 import { finishSwap, LIVE_DIR, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
-import { programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
+import { held, programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
 
 export const SOURCES_UNREACHABLE = "sources_unreachable";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const oneLine = (error) => String(error?.message ?? error).split("\n")[0].trim();
 const BUSY = new Set(["E_LIFECYCLE_BUSY", "E_SESSION_START_BUSY"]);
+/** How long a renewal waits for the homes that another command has: a restart takes less. */
+const BUSY_MS = 45_000, BUSY_LOOK_MS = 500;
 
 /** The homes of the deployment whose agent runs → `[{ name, home, meta }]`. */
 export function runningHomes(root, io) {
@@ -42,7 +45,7 @@ export function runningHomes(root, io) {
  *  deployment that runs. `status`: "done", "nothing" or "failed" (for one agent or more: the others are
  *  done). A row: `{ agent, status, reason?, told?, restart?, respawn? }` with status "renewed", "current" or
  *  "failed", `told` the count of what the notice names, `restart` what only a restart brings. */
-export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient } = {}) {
+export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient, busyMs = BUSY_MS } = {}) {
   let homes;
   if (name) {
     const found = resolveInstance(ctx, root, name, { home });
@@ -54,6 +57,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
   const agents = [];
   let unreachable = null;
   const renew = async (one) => {
+    if (held(one.home)) return { agent: one.name, status: "failed", busy: true, reason: "another command restarts it now" };
     try { return await renewHome(ctx, root, one, opts); }
     catch (error) {
       if (BUSY.has(error?.code)) return { agent: one.name, status: "failed", busy: true, reason: oneLine(error) };
@@ -71,8 +75,10 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
       try { recordFailure(one.home, unreachable); } catch { /* the row says it */ }
       agents.push({ agent: one.name, status: "failed", code: SOURCES_UNREACHABLE, reason: unreachable });
     }
-    // Another command had the home (a start, a stop): one more time, after all the others.
-    for (const [n, row] of agents.entries()) if (row.busy) agents[n] = await renew(homes[n]);
+    // Another command had the home (a restart, a stop): again, after all the others, until it is free.
+    for (const n of agents.keys()) {
+      for (const end = Date.now() + busyMs; agents[n].busy && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
   for (const row of agents) delete row.busy;
   const failed = agents.filter((row) => row.status === "failed");

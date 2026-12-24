@@ -37,6 +37,10 @@ const (
 	frameworkOldBridge = "old bridge"
 )
 
+// frameworkBusy are the framework's refusals of a stop beside another command
+// on the same agent: nothing was stopped, and the next run looks again.
+var frameworkBusy = []string{"E_LIFECYCLE_BUSY", "E_SESSION_START_BUSY", "E_INSTANCE_RETIRING"}
+
 const refreshLong = `Refresh an agent's soul body, member capabilities, and skills.
 
 The agent is stopped, its files are made again, and it starts with its conversation.

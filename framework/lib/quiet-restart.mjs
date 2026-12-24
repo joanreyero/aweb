@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { runningHomes } from "./live-renewal.mjs";
-import { hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
+import { held, hold, holdOver, ofProgram, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
@@ -85,11 +85,11 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
 /** Holds the agent's next turn back when it is due → its row. The runner writes that a turn runs before
  *  it reads the hold, and this writes the hold before it reads the turn: one of the two sees the other. */
 export function holdForRestart(ctx, root, name, { home, io } = {}) {
-  const [row] = restRows(ctx, root, { name, home, io });
-  if (!row) return { agent: name, needs: false, due: false, reason: "does not run" };
+  const [row] = restRows(ctx, root, { name, home, io }), at = resolveInstance(ctx, root, name, { home }).home;
+  const other = { agent: name, needs: true, due: false, reason: "another command restarts it now" };
+  if (!row) return held(at) ? other : { agent: name, needs: false, due: false, reason: "does not run" };
   if (!row.due || row.stopped) return row;
-  const at = resolveInstance(ctx, root, name, { home }).home;
-  hold(at);
+  if (!hold(at)) return other;
   const again = restRow({ name, home: at });
   if (!again.due) release(at);
   return again;

@@ -16,7 +16,7 @@ import { renewRunning, SOURCES_UNREACHABLE } from "../lib/live-renewal.mjs";
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
 import { holdForRestart, restRow } from "../lib/quiet-restart.mjs";
-import { OLD_BRIDGE, readRenewal, recordStart, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
+import { held, hold, HOLD_MS, OLD_BRIDGE, readRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const io = { exec: (bin, args) => (bin === "tmux" && args.includes("list-panes") ? "%1\t0\tfixture-agent\t999999\t80\t24\n" : "") };
@@ -271,6 +271,22 @@ test("renew: a step that fails puts every file back", async (t) => {
   assert.equal((await renew()).status, "done");
 });
 
+test("renew: beside a restart of the agent it waits for the restart's end, and changes nothing before", async (t) => {
+  const { fx, home, renew, rules } = await running(t);
+  runner(home);
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  assert.equal(hold(home), true);
+  assert.equal(hold(home), false, "one restart at a time");
+  const now = Date.now();
+  assert.deepEqual([held(home, now), held(home, now + HOLD_MS + 1000)], [true, false]);
+  const busy = await renew({ busyMs: 600 });
+  assert.deepEqual([busy.status, busy.agents], ["failed", [{ agent: "seat", status: "failed", reason: "another command restarts it now" }]]);
+  assert.match(rules(), /Be short/);
+  setTimeout(() => release(home), 700);
+  assert.equal((await renew()).status, "done");
+  assert.match(rules(), /Be loud/);
+});
+
 test("renew: no agent that runs is nothing to do", async (t) => {
   const { home, renew } = await running(t);
   stop(home);
@@ -302,4 +318,10 @@ test("rest: due only when quiet for an hour with nothing of its own running, or 
   assert.match(lost.reason, /conversation cannot be loaded .* left as it is/);
   assert.equal(await fx.inEnv(() => holdForRestart(fx.dep, fx.root, "seat", { io }).due), false);
   assert.equal(existsSync(join(home, LIVE_DIR, "hold.json")), false);
+  // Another restart has it, and stopped it: it is that one's, and its hold stays.
+  hold(home);
+  stop(home);
+  const other = await fx.inEnv(() => holdForRestart(fx.dep, fx.root, "seat", { io }));
+  assert.deepEqual([other.needs, other.due, other.reason], [true, false, "another command restarts it now"]);
+  assert.equal(held(home), true);
 });

@@ -344,6 +344,9 @@ agent does not count as quiet, and only the 24 hours make it due.
 
 What an agent needs is what the last renewal recorded, so run `--live` first.
 
+- **Two commands never work on one agent.** `--when-quiet` leaves an agent that
+  another command restarts, stops or upgrades (`waiting`). `--live` waits for it,
+  up to 45 seconds, and then names it as failed: the next run renews it.
 - **A restart that brings nothing is not made.** What only a new agent gets (a
   module whose upgrade hook refuses the move) is named, and the agent is left
   as it is.

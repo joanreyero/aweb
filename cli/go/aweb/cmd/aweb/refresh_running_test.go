@@ -198,7 +198,7 @@ func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
 	}
 	want := []string{
 		"instance rest --running",
-		"instance upgrade dev-1 --members --plan", "status", "instance rest dev-1 --hold", "stop dev-1 --no-recursive",
+		"instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive",
 		"instance upgrade dev-1 --members --plan-revision rev1", "start dev-1 --continue --no-turn", "status",
 		// Its files are current, and its program is old: only the restart. It waits for something of its
 		// own, so it gets a turn.
@@ -255,6 +255,24 @@ func TestRefreshWhenQuietLeavesTheAgentWhoseMomentPassed(t *testing.T) {
 		if strings.HasPrefix(call, "stop") {
 			t.Fatalf("it was stopped: %q", call)
 		}
+	}
+}
+
+func TestRefreshWhenQuietLeavesTheAgentThatAnotherCommandHas(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance upgrade":              `{"ok":true,"result":` + planOf(movedRules) + `}`,
+		"instance rest dev-1":           restRows(dueRow("dev-1", "")),
+		"instance rest dev-1 --hold":    holdAnswer(dueRow("dev-1", "")),
+		"instance rest dev-1 --release": `{"ok":true,"result":{}}`,
+		"stop":                          `{"ok":false,"error":{"code":"E_LIFECYCLE_BUSY","message":"a upgrade of dev-1 is already running"}}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 3 || doc.Agents[0].Status != "waiting" || doc.Agents[0].Reason != "another command works on it now" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	got := calls(t, logPath)
+	if last := got[len(got)-1]; last != "instance rest dev-1 --release" {
+		t.Fatalf("calls %q", got)
 	}
 }
 

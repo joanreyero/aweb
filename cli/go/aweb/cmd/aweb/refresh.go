@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -524,6 +525,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			}
 			var stopFWErr *frameworkError
 			if errors.As(stopErr, &stopFWErr) {
+				if opts.quiet != nil && slices.Contains(frameworkBusy, stopFWErr.Code) {
+					return &notDueError{reason: "another command works on it now", needs: true}
+				}
 				return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
 			}
 			return stopErr
@@ -619,7 +623,12 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	}
 
 	// If pre-stop plan succeeded while the agent was running, check status and stop before applying.
-	if !stopped {
+	if opts.quiet != nil && !stopped {
+		// The hold says whether it still runs.
+		if err := stopAgent(true); err != nil {
+			return nil, err
+		}
+	} else if !stopped {
 		running, statusErr := isAgentRunning(runFWRaw, statusArgs(), agent)
 		if statusErr != nil {
 			var fwErr *frameworkError
