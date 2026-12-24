@@ -87,7 +87,7 @@ class ServiceAccepts(unittest.TestCase):
         self.client("older", 0, {"inbound_mode": "open"})
         homes = {"newest": self.agent("ann", "newest"), "older": self.agent("bob", "older")}
         done = self.run_script()
-        self.assertEqual((done.returncode, done.stdout), (0, "0 refused, 0 no answer, 0 not asked, 2 accepted\n"), done.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, "0 refused, 0 restart, 0 no answer, 0 not asked, 2 accepted\n"), done.stderr)
         listed, *asked = self.calls()
         self.assertEqual(listed["words"], ["status", "--json"])
         self.assertEqual(
@@ -108,7 +108,7 @@ class ServiceAccepts(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(
             done.stdout.splitlines(),
-            [f"refused: bob (older): client_too_old HTTP 401: {TOO_OLD['message']}", "1 refused, 0 no answer, 0 not asked, 1 accepted"],
+            [f"refused: bob (older): client_too_old HTTP 401: {TOO_OLD['message']}", "1 refused, 0 restart, 0 no answer, 0 not asked, 1 accepted"],
         )
 
     def test_an_answer_of_the_service_is_not_printed(self):
@@ -133,13 +133,34 @@ class ServiceAccepts(unittest.TestCase):
         self.agent("gone", "no-such-build")
         done = self.run_script()
         self.assertEqual(done.returncode, 3, done.stdout)
-        self.assertEqual(done.stdout.splitlines()[-1], "0 refused, 6 no answer, 0 not asked, 0 accepted")
+        self.assertEqual(done.stdout.splitlines()[-1], "0 refused, 0 restart, 6 no answer, 0 not asked, 0 accepted")
 
-    def test_a_home_with_no_team_is_not_asked(self):
-        self.agent("scratch", "newest", seat=False)
+    def test_an_agent_that_cannot_be_asked_is_not_counted_as_accepted(self):
+        self.agent("ann", "newest")
+        self.agent("no-seat", "newest", seat=False)
+        self.agent("no-client", "newest")
+        del self.rows[-1]["capabilityRuntime"][1]["settings"]["client_path"]
         done = self.run_script()
-        self.assertEqual((done.returncode, len(self.calls())), (0, 1))
-        self.assertIn("not asked: scratch (no client): it has no seat in a team\n", done.stdout)
+        self.assertEqual(done.returncode, 3, "a caller that reads only the code must not take it as: all accepted")
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                "not asked: no-client (no client): its home names no client",
+                "not asked: no-seat (no client): it has no seat in a team",
+                "0 refused, 0 restart, 0 no answer, 2 not asked, 1 accepted",
+            ],
+        )
+        self.assertEqual(len(self.calls()), 2, "the list, and ann")
+
+    def test_the_help_says_the_exit_codes(self):
+        done = self.run_script("--help")
+        self.assertEqual(done.returncode, 0)
+        self.assertRegex(done.stdout, r"(?s)Exit codes:.* 0 .* 1 .* 2 .* 3 .*no seat or no client")
+
+    def test_no_agent_at_all_is_a_fault(self):
+        done = self.run_script()
+        self.assertEqual((done.returncode, done.stdout), (2, ""), "a wrong folder must not read as: all accepted")
+        self.assertIn("lists no agent", done.stderr)
 
     def test_agents_that_cannot_be_listed_are_a_fault(self):
         (self.root / "newest/aweb").write_text("#!/bin/sh\nexit 1\n")
@@ -149,20 +170,46 @@ class ServiceAccepts(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (2, ""))
         self.assertIn("did not list the agents", done.stderr)
 
-    @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
-    def test_an_older_program_that_still_runs_is_asked_too(self):
-        home = self.agent("ann", "newest")
-        # A program is known by its file, so the one that runs on is a copy of a real one, not a script.
-        older = self.root / "older/aweb"
-        older.parent.mkdir()
-        older.write_bytes(Path("/bin/sh").resolve().read_bytes())
-        older.chmod(0o755)
-        runs = subprocess.Popen([older, "-c", "read line", "--identity-home", f"{home}/.aweb-standing-seat"], stdin=subprocess.PIPE)
+    def runs_on(self, program, home):
+        """`program` runs as the agent of `home`, until the test ends. A running program is known by its file, so it is a
+        copy of a real one, not a script."""
+        program.parent.mkdir(exist_ok=True)
+        program.unlink(missing_ok=True)
+        program.write_bytes(Path("/bin/sh").resolve().read_bytes())
+        program.chmod(0o755)
+        words = [program, "-c", "read line", "--identity-home", f"{home}/.aweb-standing-seat"]
+        runs = subprocess.Popen(words, stdin=subprocess.PIPE)
         self.addCleanup(runs.communicate)
+        return runs
+
+    @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
+    def test_another_program_that_still_runs_is_asked_too(self):
+        runs = self.runs_on(self.root / "older/aweb", self.agent("ann", "newest"))
         done = self.run_script()
         self.assertEqual(done.returncode, 3, done.stdout)
-        self.assertIn("no answer: ann (older): this older program still runs: restart the agent.", done.stdout)
+        self.assertIn("no answer: ann (older): this other program still runs: restart the agent.", done.stdout)
         self.assertIn("1 accepted", done.stdout)
+        self.assertIsNone(runs.poll(), "it stops nothing")
+
+    @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
+    def test_a_program_that_was_replaced_while_it_runs_is_not_asked_as_the_new_one(self):
+        self.client("moved", 0, {"inbound_mode": "open"})
+        program = self.root / "moved/aweb"
+        new = program.read_bytes()
+        runs = self.runs_on(program, self.agent("ann", "moved"))
+        program.unlink()
+        program.write_bytes(new)
+        program.chmod(0o755)
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                "restart: ann (moved): an old program still runs, and its file was replaced: restart the agent",
+                "0 refused, 1 restart, 0 no answer, 0 not asked, 1 accepted",
+            ],
+        )
+        self.assertEqual([call["build"] for call in self.calls()], ["newest", "moved"], "the new client is asked once, for itself")
         self.assertIsNone(runs.poll(), "it stops nothing")
 
 
