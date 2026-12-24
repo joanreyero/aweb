@@ -36,7 +36,14 @@ func CheckNames(t testing.TB, where string, names map[string]bool) {
 // decoded into, that an older client refuses in it.
 func CheckKeys(t testing.TB, file string, record any) {
 	t.Helper()
-	for _, key := range keys(reflect.TypeOf(record), "") {
+	CheckMembers(t, file, keys(reflect.TypeOf(record), ""))
+}
+
+// CheckMembers is CheckKeys for a file whose reader has its own list of the
+// members it knows.
+func CheckMembers(t testing.TB, file string, members []string) {
+	t.Helper()
+	for _, key := range members {
 		if !accepted(t, file, key) {
 			t.Errorf("%s: %q is a new member. The clients already installed refuse the whole file, and an agent keeps the client it started with. "+
 				"Keep it in a file of its own: beside a machine's or a seat's home, or inside a person's home, where no client refuses a name. Otherwise every running agent must first be started again with a client that knows the member; "+

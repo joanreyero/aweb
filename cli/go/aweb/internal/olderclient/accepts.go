@@ -53,4 +53,8 @@ var accepts = map[string]string{
 	"selected person":               "address did_aw domain home kind origin registry v",
 	"id-standing.json":              "certificate_sha256 did_aw did_key registry_url statement version",
 	"team-creates/DOMAIN/NAME.json": "acting_team instruction_id original person person_did_key registry request sends service team_id",
+	"workspace.yaml": `
+		active_team agent_type api_key aweb_tmux_tmpdir aweb_url canonical_origin hostname human_name
+		memberships repo_id updated_at workspace_path`,
+	"workspace.yaml memberships": "alias cert_path joined_at role_name team_id workspace_id",
 }
