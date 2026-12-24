@@ -399,7 +399,7 @@ const oldClientCursor = "s1.b9e091518a4a462e.hpa8qcglxc"
 // from its cursor prints each quiet line that the old one did not see, however
 // long the two ran side by side; the next start reads nothing whole again.
 func TestMailSyncStartsFromAnOldClientsCursorWithItsMissedLines(t *testing.T) {
-	scope := syncCursorScope("did:aw:person", "example.com", "admin:example.com")
+	scope := syncCursorScope("did:aw:person", "example.com", "admin:example.com", "https://aweb.example")
 	at, ok := parseSyncCursor(oldClientCursor, scope)
 	if !ok || !at.Equal(syncTime(syncTestTime(41))) || !cursorBeforeLines(oldClientCursor) {
 		t.Fatalf("the old client's cursor reads as %s, %v", at, ok)

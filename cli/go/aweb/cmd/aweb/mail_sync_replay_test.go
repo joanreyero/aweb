@@ -18,11 +18,12 @@ func kindsOf(t *testing.T, out *syncBuffer) (kinds []string) {
 	return kinds
 }
 
-// A start with no cursor, with one that is not of this person and team, or
+// A start with no cursor, with one that is not of this person, team and service, or
 // with the cursor of nothing reads every thread whole, and says so before the
 // first of them. So does one with a cursor of a client that did not know quiet
 // lines, which reads each thread that has one whole. A start with any other
-// cursor says nothing: what follows is newer.
+// cursor, one that names no service among them, says nothing: what follows is
+// newer.
 func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 	mails := []awid.InboxMessage{syncMailAt("m-1", "c-1", 1, awid.Verified)}
 	whole := []string{"thread", "mail", "synced"}
@@ -31,11 +32,12 @@ func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 		name, since string
 		want        []string
 	}{
-		{"a cursor of another team", syncCursor("fedcba9876543210", syncTime(syncTestTime(1))), append([]string{"replay"}, whole...)},
-		{"a cursor of upstream's sync", "s2." + s.scope + ".abc", append([]string{"replay"}, whole...)},
+		{"a cursor of another team", syncCursor(syncScope{current: "fedcba9876543210"}, syncTime(syncTestTime(1))), append([]string{"replay"}, whole...)},
+		{"a cursor of upstream's sync", "s2." + s.scope.current + ".abc", append([]string{"replay"}, whole...)},
 		{"its own cursor", syncCursor(s.scope, syncTime(syncTestTime(1))), whole},
+		{"a cursor that names no service", "s3." + strings.TrimPrefix(syncCursor(syncScope{current: s.scope.older}, syncTime(syncTestTime(1))), "s4."), whole},
+		{"a cursor of before quiet lines", "s1." + strings.TrimPrefix(syncCursor(syncScope{current: s.scope.older}, syncTime(syncTestTime(1))), "s4."), append([]string{"replay"}, whole...)},
 		{"its own cursor of nothing", syncCursor(s.scope, time.Time{}), append([]string{"replay"}, whole...)},
-		{"a cursor of before quiet lines", syncCursorFormBeforeLines + strings.TrimPrefix(syncCursor(s.scope, syncTime(syncTestTime(1))), syncCursorForm), append([]string{"replay"}, whole...)},
 		{"no cursor", " ", append([]string{"replay"}, whole...)},
 	} {
 		s, out, errOut := testSync()

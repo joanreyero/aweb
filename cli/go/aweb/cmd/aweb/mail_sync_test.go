@@ -555,7 +555,7 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 // A cursor is for one person in one team, and says the time of the newest
 // activity that the program holds.
 func TestMailSyncCursor(t *testing.T) {
-	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example")
+	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://aweb.example")
 	at := time.Date(2026, 12, 13, 22, 59, 1, 47531000, time.UTC)
 	cursor := syncCursor(scope, at)
 	if got, ok := parseSyncCursor(cursor, scope); !ok || !got.Equal(at) {
@@ -564,14 +564,22 @@ func TestMailSyncCursor(t *testing.T) {
 	if got, ok := parseSyncCursor(syncCursor(scope, time.Time{}), scope); !ok || !got.IsZero() {
 		t.Fatalf("the cursor of an empty copy is read as %v, %v", got, ok)
 	}
+	// The cursor of a client that did not name the service in it.
+	if got, ok := parseSyncCursor(strings.Replace(oldClientCursor, "s1.", "s3.", 1), syncCursorScope("did:aw:person", "example.com", "admin:example.com", "https://aweb.example")); !ok || !got.Equal(syncTime(syncTestTime(41))) {
+		t.Fatalf("the cursor that names no service is read as %v, %v", got, ok)
+	}
 	for name, other := range map[string]string{
-		"another person": syncCursor(syncCursorScope("did:aw:other", "acme.example", "main:acme.example"), at),
-		"another team":   syncCursor(syncCursorScope("did:aw:person", "acme.example", "crew:acme.example"), at),
-		"another form":   "s2." + scope + ".abc",
-		"no time":        "s1." + scope + ".",
-		"a negative":     "s1." + scope + ".-5",
-		"too long":       "s1." + scope + "." + strings.Repeat("1", mailSyncMaxCursor),
-		"nothing":        "",
+		"another person":  syncCursor(syncCursorScope("did:aw:other", "acme.example", "main:acme.example", "https://aweb.example"), at),
+		"another team":    syncCursor(syncCursorScope("did:aw:person", "acme.example", "crew:acme.example", "https://aweb.example"), at),
+		"another service": syncCursor(syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://other.example"), at),
+		"another form":    "s2." + scope.current + ".abc",
+		"an older scope":  "s4." + scope.older + ".1",
+		"no form":         "." + scope.current + ".1",
+		"no scope":        "s2..1",
+		"no time":         "s4." + scope.current + ".",
+		"a negative":      "s4." + scope.current + ".-5",
+		"too long":        "s4." + scope.current + "." + strings.Repeat("1", mailSyncMaxCursor),
+		"nothing":         "",
 	} {
 		if got, ok := parseSyncCursor(other, scope); ok {
 			t.Errorf("the cursor of %s was read as %v", name, got)
@@ -619,6 +627,9 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		code string
 	}{
 		"the service refused it":       {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 403, Body: "no"}), syncRefused},
+		"the service failed":           {fmt.Errorf("send: %w", &awid.APIError{StatusCode: 500}), syncUnknownOutcome},
+		"a proxy answered for it":      {&awid.APIError{StatusCode: 502, Body: "bad gateway"}, syncUnknownOutcome},
+		"nobody has the address":       {fmt.Errorf("send: %w", &awid.RecipientResolutionError{}), syncNotSent},
 		"the registry was not reached": {fmt.Errorf("standing: %w", &awid.RegistryError{}), syncNotSent},
 		"nothing answered":             {&awid.OutcomeUnknownError{}, syncUnknownOutcome},
 		"the connection broke":         {io.ErrUnexpectedEOF, syncUnknownOutcome},

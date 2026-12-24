@@ -279,7 +279,7 @@ type mailSync struct {
 	// the cursor that the program gave, zero for none: the program holds
 	// everything up to it. newest is the time of the newest activity that a
 	// catch-up printed, which the next cursor says.
-	scope         string
+	scope         syncScope
 	since, newest time.Time
 	caughtUp      bool
 	lastCatchUp   time.Time
@@ -434,7 +434,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}
 	started := membershipOf(m)
 	s.team, s.membership = started.team, &started
-	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team)
+	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team, started.base)
 	s.startFrom(since)
 	if !s.emit(syncReadyLine{Type: "ready", V: mailSyncVersion, Team: s.team}) {
 		m.Close()
@@ -1770,30 +1770,36 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 }
 
 // syncSendFailure is the code of a send that the client gave to the service
-// and that failed. Only an answer of the service says that nothing was sent.
+// and that failed. Only a refusal of the service says that nothing was sent: a
+// failure of the service, or of what stands before it, can come after the mail
+// is stored.
 func syncSendFailure(err error) string {
-	var api *awid.APIError
-	if errors.As(err, &api) {
-		return syncRefused
-	}
-	// The member's standing is read at the registry before the mail goes.
+	// Whom the mail goes to, and the member's standing, are read before it
+	// goes.
+	var unresolved *awid.RecipientResolutionError
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
-	if errors.As(err, &standing) || errors.As(err, &registry) {
+	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) {
 		return syncNotSent
+	}
+	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		return syncRefused
 	}
 	return syncUnknownOutcome
 }
 
-// A cursor is "s3.", the scope, ".", and a time: the microseconds since 1970
+// A cursor is "s4.", the scope, ".", and a time: the microseconds since 1970
 // of the newest activity that a catch-up printed, in base 36. The scope is 16
-// hexadecimal digits of the SHA-256 of the person's ID, their domain and the
-// team, so a cursor is used only for the copy that it was made for. A client
-// that did not know quiet thread lines wrote "s1.": everything up to its time
-// is in the copy but such lines (cursorBeforeLines). "s2." is upstream's.
-
+// hexadecimal digits of the SHA-256 of the person's ID, their domain, the team
+// and its service, so a cursor is used only for the copy that it was made for.
+//
+// Two older forms are taken too, whose scope does not name the service: "s3.",
+// and "s1." of a client that did not know quiet thread lines: everything up to
+// its time is in the copy but such lines (cursorBeforeLines). "s2." is a
+// position in the change stream, of another sync, and is not taken.
 const (
-	syncCursorForm            = "s3"
+	syncCursorForm            = "s4"
+	syncCursorFormNoService   = "s3"
 	syncCursorFormBeforeLines = "s1"
 )
 
@@ -1808,12 +1814,13 @@ func (s *mailSync) startFrom(since string) {
 		s.dueReplay()
 	}
 	if !taken && since != "" {
-		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
+		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person, team and service; catching up on everything")
 	}
 }
 
 // takeCursor starts the process from the program's cursor since. It returns
-// false for one that is not of this person and team, and starts from nothing.
+// false for one that is not of this person, team and service, and starts from
+// nothing.
 func (s *mailSync) takeCursor(since string) bool {
 	at, ok := parseSyncCursor(since, s.scope)
 	s.since, s.newest, s.beforeLines = at, at, ok && cursorBeforeLines(since)
@@ -1826,28 +1833,48 @@ func cursorBeforeLines(cursor string) bool {
 	return strings.HasPrefix(cursor, syncCursorFormBeforeLines+".")
 }
 
-func syncCursorScope(personID, personDomain, team string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(personID) + "\x00" + strings.TrimSpace(personDomain) + "\x00" + strings.TrimSpace(team)))
-	return hex.EncodeToString(sum[:8])
+// syncScope is what a cursor is for, as its form names it: older is without
+// the service.
+type syncScope struct{ current, older string }
+
+func syncCursorScope(personID, personDomain, team, service string) syncScope {
+	names := []string{strings.TrimSpace(personID), strings.TrimSpace(personDomain), strings.TrimSpace(team), strings.TrimSpace(service)}
+	hash := func(names []string) string {
+		sum := sha256.Sum256([]byte(strings.Join(names, "\x00")))
+		return hex.EncodeToString(sum[:8])
+	}
+	return syncScope{current: hash(names), older: hash(names[:3])}
 }
 
-func syncCursor(scope string, newest time.Time) string {
+// of is the scope that a cursor of this form names, empty for a form that is
+// not taken.
+func (s syncScope) of(form string) string {
+	switch form {
+	case syncCursorForm:
+		return s.current
+	case syncCursorFormNoService, syncCursorFormBeforeLines:
+		return s.older
+	}
+	return ""
+}
+
+func syncCursor(scope syncScope, newest time.Time) string {
 	micros := int64(0)
 	if !newest.IsZero() {
 		micros = newest.UnixMicro()
 	}
-	return syncCursorForm + "." + scope + "." + strconv.FormatInt(micros, 36)
+	return syncCursorForm + "." + scope.current + "." + strconv.FormatInt(micros, 36)
 }
 
 // parseSyncCursor is the time of cursor, for scope. A cursor of another
 // scope, or one that this process did not make, is no cursor: ok is false,
 // and the catch-up is of everything.
-func parseSyncCursor(cursor, scope string) (at time.Time, ok bool) {
+func parseSyncCursor(cursor string, scope syncScope) (at time.Time, ok bool) {
 	if len(cursor) > mailSyncMaxCursor {
 		return time.Time{}, false
 	}
 	parts := strings.Split(cursor, ".")
-	if len(parts) != 3 || (parts[0] != syncCursorForm && parts[0] != syncCursorFormBeforeLines) || parts[1] != scope {
+	if len(parts) != 3 || parts[1] == "" || parts[1] != scope.of(parts[0]) {
 		return time.Time{}, false
 	}
 	micros, err := strconv.ParseInt(parts[2], 36, 64)

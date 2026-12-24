@@ -699,14 +699,18 @@ may be sent: the next catch-up shows whether it is there.
    (below).
 3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
    is at most 200 characters, and means something only to this command, for
-   this person in this team. A start with the newest cursor reads again from
+   this person in this team on its service. A cursor of an earlier client
+   (`s1.` or `s3.`) names no service and is taken as it is: after a move of the
+   team to another service, start with no `--since`. A start with the newest
+   cursor reads again from
    2 minutes before it, so a mail line can come two times. After the cursor
    of a client of before the quiet lines (6), the first catch-up also reads
    each thread that has one whole, because that client printed none of them.
    **`{"type":"replay"}`** comes first, before the first line of a catch-up,
    in these cases:
    - a start with no `--since`, or with one that is not a cursor of this
-     command for this person in this team: every thread follows, whole;
+     command for this person in this team on its service: every thread
+     follows, whole;
    - a start with a cursor that holds nothing, which a `synced` line gives
      when there was no mail yet, and when a mail that waits for its evidence
      (below) has no time that the client can read: every thread follows, whole;
@@ -900,9 +904,9 @@ program beside the `code`:
 | `code` | Meaning |
 |---|---|
 | `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
-| `not_sent` | The send failed before the mail went to the service. The `reason`, or else the `message`, says why. |
-| `refused` | The service refused the mail. |
-| `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
+| `not_sent` | The send failed before the mail went to the service, also when nobody has the recipient's address. The `reason`, or else the `message`, says why. |
+| `refused` | The service refused the mail (it answered 4xx). |
+| `unknown_outcome` | The service did not answer, or it failed (5xx): the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
 | `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines now come only with a catch-up, and each catch-up looks for them in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
