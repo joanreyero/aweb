@@ -15,11 +15,19 @@ import (
 // (threadTree.holder). It is the one way to count the threads under a thread;
 // a resolve where threads do not close by themselves still has its own
 // (openChildrenOf). It leaves out a thread that the person is not in, when
-// they are in root's: the app sees none of those.
-func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, person string, withPerson bool) ([]*countedThread, []untoldThing) {
+// they are in root's: the app sees none of those. newest is the first page of
+// the agent's threads.
+func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, person string, withPerson bool, newest func() (*awid.ConversationsResponse, error)) ([]*countedThread, []untoldThing) {
 	reader, now := c.identity(), time.Now()
 	return threadsUnder(root, func(cursor string) (*awid.ConversationsResponse, error) {
-		return listMailThreads(ctx, c, childPageSize, cursor)
+		if cursor != "" {
+			return listMailThreads(ctx, c, childPageSize, cursor)
+		}
+		page, err := newest()
+		if err == nil {
+			readEncryptedThreadTitles(ctx, c, page)
+		}
+		return page, err
 	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 		return readThreads(ctx, c, page)
 	}, func(item mailThreadItem) *countedThread {

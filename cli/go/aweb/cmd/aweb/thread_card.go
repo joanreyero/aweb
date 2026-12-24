@@ -191,12 +191,15 @@ func newThreadCardCommand() *cobra.Command {
 type cardReads struct {
 	organisation func() (*orgDefinition, error)
 	agents       func() ([]statusRow, error)
+	// newest is the first page of the agent's threads, as the service lists
+	// them (listMailThreadRows).
+	newest func() (*awid.ConversationsResponse, error)
 	// folder is the organisation's, or "", and self the agent's name.
 	folder, self string
 }
 
-// startCardReads starts the reads of the organisation of c's agent, and that
-// of the person, whom c then knows.
+// startCardReads starts the reads of the organisation of c's agent, that of
+// its newest threads, and that of the person, whom c then knows.
 func startCardReads(ctx context.Context, c messaging) cardReads {
 	record, recordErr := agentRecordOf(c.Home)
 	folder, folderErr := cardFolder(record, recordErr)
@@ -214,6 +217,9 @@ func startCardReads(ctx context.Context, c messaging) cardReads {
 			}
 			return agentsNow(ctx, folder)
 		}),
+		newest: started(ctx, func() (*awid.ConversationsResponse, error) {
+			return listMailThreadRows(ctx, c, childPageSize, "")
+		}),
 	}
 	if record != nil {
 		reads.self = record.Instance
@@ -226,16 +232,32 @@ func startCardReads(ctx context.Context, c messaging) cardReads {
 // read is an error.
 func readThreadCard(ctx context.Context, c messaging, conversationID string) (threadCard, cardReads, error) {
 	reads := startCardReads(ctx, c)
-	rows, state, err := readThread(ctx, c, conversationID, nil)
+	fetched := fetchConversation(ctx, c, conversationID)
+	rows, state, err := checkThread(ctx, c, conversationID, fetched, reads.indexed(conversationID))
 	if err != nil {
 		return threadCard{}, reads, err
 	}
 	return cardOf(ctx, c, conversationID, rows, state, reads), reads, nil
 }
 
+// indexed is the row of the thread conversationID among the agent's newest
+// threads, or nil: its reader then looks for it.
+func (r cardReads) indexed(conversationID string) *awid.ConversationItem {
+	page, err := r.newest()
+	if err != nil {
+		return nil
+	}
+	for i := range page.Conversations {
+		if page.Conversations[i].ConversationID == conversationID {
+			return &page.Conversations[i]
+		}
+	}
+	return nil
+}
+
 // cardOf is the card of the thread conversationID, whose whole mail is rows
-// and whose state is state. The messaging client reads one thing at a time;
-// what is not its own is read beside it.
+// and whose state is state. The senders of its mails are checked one at a
+// time; a read that checks none runs beside the others.
 func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid.InboxMessage, state threadState, reads cardReads) threadCard {
 	known := c.threadPersonID(ctx)
 	person, pair := resolveThreadPersonID(rows, known), state.partyPair()
@@ -251,7 +273,7 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 	})
 	tree := &threadTree{self: reads.self}
 	withPerson := agentThreadWithPerson(c, rows, person)
-	threads, untold := readThreadsUnder(ctx, c, root, person, withPerson)
+	threads, untold := readThreadsUnder(ctx, c, root, person, withPerson, reads.newest)
 	tree.threads = threads
 	parents := map[string]string{}
 	for _, thread := range threads[1:] {

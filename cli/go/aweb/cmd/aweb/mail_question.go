@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -378,6 +379,11 @@ type mailThreadItem struct {
 	mail []awid.InboxMessage
 }
 
+// wholeThreadReads is how many whole threads are read at the same time. Only
+// the reads run side by side (fetchConversation): the senders of their mail
+// are checked after them, one thread at a time.
+const wholeThreadReads = 4
+
 // readThreads is each thread of the page with its state, which reads the
 // whole of each. A thread whose chain of parents comes back to it reads as a
 // top thread (walkThreadParents).
@@ -385,10 +391,11 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	knownParents := make(map[string]string)
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
 	reader := c.identity()
-	for _, conversation := range page.Conversations {
+	fetched := fetchConversations(ctx, c, page.Conversations)
+	for i, conversation := range page.Conversations {
 		item := mailThreadItem{ConversationItem: conversation, Thread: threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
-			messages, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
+			messages, state, err := checkThread(ctx, c, conversation.ConversationID, fetched[i], &conversation)
 			if ctx.Err() != nil {
 				return mailThreadsAnswer{}, ctx.Err()
 			}
@@ -416,10 +423,16 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 // readThread is the whole mail of a conversation, in the server's order, and
 // the state of its thread. It marks nothing read.
 func readThread(ctx context.Context, c messaging, conversationID string, indexed *awid.ConversationItem) ([]awid.InboxMessage, threadState, error) {
+	return checkThread(ctx, c, conversationID, fetchConversation(ctx, c, conversationID), indexed)
+}
+
+// checkThread is readThread of a thread whose mail was fetched already. Like
+// each check of a sender, it runs one at a time.
+func checkThread(ctx context.Context, c messaging, conversationID string, fetched fetchedConversation, indexed *awid.ConversationItem) ([]awid.InboxMessage, threadState, error) {
 	if !conversationUUID.MatchString(conversationID) {
-		return nil, threadState{}, usage("%q is not a conversation ID", conversationID)
+		return nil, threadState{}, notConversationID(conversationID)
 	}
-	messages, err := readConversation(ctx, c, conversationID)
+	messages, err := fetched.check(ctx, c)
 	if err != nil {
 		if errors.Is(err, errInvalidContinuation) {
 			return nil, threadState{}, err
@@ -448,29 +461,79 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	return messages, state, nil
 }
 
+func notConversationID(conversationID string) error {
+	return usage("%q is not a conversation ID", conversationID)
+}
+
 var errInvalidContinuation = errors.New("mail conversation: invalid continuation")
 
 // readConversation is the whole mail of a conversation, in the server's
 // order, with the service's own error when a read fails. It marks nothing
 // read.
 func readConversation(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, error) {
-	var messages []awid.InboxMessage
+	return fetchConversation(ctx, c, conversationID).check(ctx, c)
+}
+
+// fetchedConversation is the whole mail of a conversation as the service sent
+// it, with no sender checked (check does), or the error of its read.
+type fetchedConversation struct {
+	unchecked awid.InboxResponse
+	err       error
+}
+
+// check is the mail with each sender checked. It can write the client's pins:
+// it runs one at a time.
+func (f fetchedConversation) check(ctx context.Context, c messaging) ([]awid.InboxMessage, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	checked, err := c.CheckMailConversation(ctx, &f.unchecked, true)
+	if err != nil {
+		return nil, err
+	}
+	return checked.Messages, nil
+}
+
+// fetchConversation reads the whole mail of a conversation. It checks no
+// sender and writes no state of the client, so several can run at one time.
+func fetchConversation(ctx context.Context, c messaging, conversationID string) fetchedConversation {
+	if !conversationUUID.MatchString(conversationID) {
+		return fetchedConversation{err: notConversationID(conversationID)}
+	}
+	var all awid.InboxResponse
 	cursor, seen := "", map[string]bool{}
 	for {
-		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
+		page, err := c.UncheckedMailConversation(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor})
 		if err != nil {
-			return nil, err
+			return fetchedConversation{err: err}
 		}
-		messages = append(messages, page.Messages...)
+		all.Messages = append(all.Messages, page.Messages...)
 		if !page.HasMore {
-			return messages, nil
+			return fetchedConversation{unchecked: all}
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
-			return nil, errInvalidContinuation
+			return fetchedConversation{err: errInvalidContinuation}
 		}
 		seen[cursor] = true
 	}
+}
+
+// fetchConversations is fetchConversation of each of items, in their order,
+// wholeThreadReads at a time. Each read writes only its own entry.
+func fetchConversations(ctx context.Context, c messaging, items []awid.ConversationItem) []fetchedConversation {
+	fetched := make([]fetchedConversation, len(items))
+	slots := make(chan struct{}, wholeThreadReads)
+	var all sync.WaitGroup
+	for i := range items {
+		slots <- struct{}{}
+		all.Go(func() {
+			defer func() { <-slots }()
+			fetched[i] = fetchConversation(ctx, c, items[i].ConversationID)
+		})
+	}
+	all.Wait()
+	return fetched
 }
 
 // nativeThreadPair accepts only the caller and one exact native peer from
