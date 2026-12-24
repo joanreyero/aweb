@@ -35,7 +35,6 @@ from uuid import uuid4
 import asyncpg
 import httpx
 import dns.asyncresolver
-from aweb import identity_binding
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
 from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
@@ -227,15 +226,14 @@ LEASED = {
     "AW_COMMAND_EVIDENCE_SECONDS",
 }
 
-# How long the services use what they read of a team's revocations, an ID's
-# status and an ID's binding before they read it again: the product's constants.
+# How long the services use what they read of a team's revocations and of an
+# ID's status before they read it again: the product's constants.
 EVIDENCE_WINDOWS = {
     (module, name): getattr(module, name)
     for module, name in (
         (awid_registry, "_TEAM_REVOCATIONS_CACHE_TTL_SECONDS"),
         (awid_registry, "_ID_STATUS_FRESH_SECONDS"),
         (id_certificates, "_STATUS_FRESH_SECONDS"),
-        (identity_binding, "_BINDING_TTL"),
     )
 }
 

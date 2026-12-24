@@ -486,10 +486,9 @@ var leasedSettings = []string{
 }
 
 // shortEvidence, with shortEvidenceSetting among a test's settings, is how
-// long its services use what they read of a revocation, an ID's status or an
-// ID's binding before they read it again, for a test that waits for that. The
-// product's 60 seconds are held by awid/tests/test_registry_client.py and
-// server/tests/test_identity_binding_http.py.
+// long its services use what they read of a revocation or of an ID's status
+// before they read it again, for a test that waits for that. The product's 60
+// seconds are held by awid/tests/test_registry_client.py.
 const shortEvidence = 5 * time.Second
 
 var shortEvidenceSetting = fmt.Sprintf("AW_COMMAND_EVIDENCE_SECONDS=%d", int(shortEvidence.Seconds()))
