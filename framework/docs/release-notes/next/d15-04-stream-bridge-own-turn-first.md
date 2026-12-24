@@ -1,12 +1,16 @@
 ## Fixed
 
-- **The stream bridge no longer sends the text of Claude's own turn as the
-  reply to a mail.** Claude starts a turn by itself when a background task
-  ends. When it did so right after a start, before it had confirmed any
-  message, and the bridge had just given it a mail, the bridge took that turn
-  for the mail's: the sender got its text, each later mail got the answer to
-  the mail before it, and the last answer reached nobody. Now the bridge waits
-  up to 30 s for Claude's confirmation before it decides, and a confirmation
-  that comes later still puts the next mails right
-  ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent that runs
+- **The stream bridge never guesses whose turn a turn of Claude's is.** A turn
+  that Claude started by itself, right after a start, was taken as the turn of
+  the mail that the bridge had just given: its text went out as the reply, each
+  later mail got the answer to the mail before it, and the last answer reached
+  nobody. Now only a turn that Claude opened with the mail's echo answers that
+  mail, also when the echo comes late.
+- **A mail that Claude did not say it took is not lost in silence.** When
+  Claude runs no turn for 2 minutes and did not echo the mail, the bridge sends
+  nothing to its reader. The agent gets a notice that names the mail and asks
+  for the reply by command. Until it is answered, the mail stays unread, its
+  thread gets no `state: idle`, and the next start gives it again
+  ([aweb.messaging](../aweb-messaging.md#the-stream-form)). Before, one lost
+  echo stopped the bridge for good, and nothing said so. An agent that runs
   gets it with a refresh.
