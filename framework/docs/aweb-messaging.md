@@ -513,8 +513,10 @@ What the bridge does with each thing that arrives:
     reaches nobody: "This thread closes now. To keep it, ask a question or name
     its Task." (`notice="thread_closes"`). That turn sends no `state: working`,
     which would keep the thread open, and has no end read of its own. Nothing is
-    said when something is owed, when that cannot be told, and in a thread that
-    moved. The line gives way to another turn on the thread as the gate does.
+    said when something is owed, when that cannot be told, in a thread that
+    moved, and to an agent whose record says `threadStays: true` (its soul's
+    `threads: { stays: true }`): the app keeps one of its threads, and only the
+    app knows which. The line gives way to another turn on the thread as the gate does.
   - The bridge sends no `state: idle` and no `state: waiting` again: the app
     closes the thread by its own count.
   - In place of the rule on the gate, and of the one on a refused resolve, the

@@ -4475,8 +4475,10 @@ its absence.
   (`threads: { stays: true }`), `false` when it says that none does: the home's
   record in `instance.json`, written and refreshed as `topLevelThreads` is. A
   home without the record, or whose record is not a boolean, has no
-  `threadStays` key on its row, which an app takes as `false`. The kernel and
-  the aweb client do nothing by it. The text rows do not show it.
+  `threadStays` key on its row, which an app takes as `false`. The kernel does
+  nothing by it; the stream bridge reads the record, and tells such an agent no
+  closing line ([aweb.messaging](aweb-messaging.md#the-stream-form)). The text
+  rows do not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
   thread the agent works for, as its spawn's `--for-thread` recorded it
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):
