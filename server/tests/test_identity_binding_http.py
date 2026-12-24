@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from aweb import identity_binding
 from awid.address_names import address_name_key
 from awid.did import stable_id_from_did_key
 from awid.registry import CachedRegistryClient
@@ -87,6 +88,13 @@ async def register(env, registry, actor, name="bob"):
         identity.did_aw,
     )
     return identity.did_aw, f"identity.test/{name}"
+
+
+def test_a_binding_is_used_for_at_most_60_seconds():
+    """docs/id-certificates.md: the key binding keeps its own 60-second rule. The
+    real-stack tests of the client run with a shorter one, so the product's is
+    held here."""
+    assert identity_binding._BINDING_TTL <= 60
 
 
 @pytest.mark.asyncio
