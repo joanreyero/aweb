@@ -54,10 +54,6 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
 
-# Last on the path: only for the test server that the server's tests use too.
-sys.path.append(str(Path(__file__).resolve().parents[2] / "server/tests"))
-from prompt_server import PromptServer  # noqa: E402
-
 
 # A command-test stack can run two registries and two aweb servers. Keep
 # each pool small so one test process can retain several stacks and still
@@ -358,7 +354,7 @@ async def serve_fixture_app(
         if certificates
         else {}
     )
-    server = PromptServer(
+    server = uvicorn.Server(
         uvicorn.Config(app, lifespan="off", log_level="warning", ws="none", **tls)
     )
     task = asyncio.create_task(server.serve(sockets=[sock]))

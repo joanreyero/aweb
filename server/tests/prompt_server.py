@@ -3,9 +3,10 @@
 uvicorn looks every 0.1 s whether it must stop, sleeps 0.1 s more, and then
 looks every 0.1 s whether its connections are closed. That is 0.2 to 0.3 s
 asleep at the end of each test that serves HTTP. PromptServer takes the same
-steps without those pauses. The client's real stack uses it too
-(scripts/test-egress/aweb_fixture.py). A test of uvicorn's own stop uses
-uvicorn.Server.
+steps without those pauses. A test of uvicorn's own stop uses uvicorn.Server,
+and so does the client's real stack (scripts/test-egress/aweb_fixture.py): a
+stop signal can reach that process twice, and it must still be there for the
+second.
 """
 
 import asyncio
