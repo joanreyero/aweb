@@ -1210,7 +1210,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const endOfTurn = async (turn, own) => {
       if (!threadsClose(cwd)) return gate(turn, own);
       const thread = turn.thread;
-      if (turn.gateTurn || gateGivesWay(thread, own)) return;
+      // Once the bridge ends there is nobody to tell, and its end would wait for the read.
+      if (turn.gateTurn || ended || gateGivesWay(thread, own)) return;
       const answer = await readCard(thread, END_CARD_WITHIN, clientTimeoutMs);
       if (answer === null) return;
       const end = endOf(answer);

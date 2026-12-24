@@ -531,7 +531,8 @@ What the bridge does with each thing that arrives:
     `threads: { stays: true }`): the app keeps one of its threads, and only the
     app knows which. The line gives way to another turn on the thread as the gate does.
     A turn that ended in an error, or that still owes its reply (Claude took another
-    message in the middle of it), reads no card at its end and gets no line.
+    message in the middle of it), reads no card at its end and gets no line. Nor
+    does one whose reply was sent only after the bridge was stopped.
   - The bridge sends no `state: idle` and no `state: waiting` again: the app
     closes the thread by its own count.
   - In place of the rule on the gate, and of the one on a refused resolve, the

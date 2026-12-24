@@ -2789,7 +2789,7 @@ test("what the card could not read in time at a turn's start is said from the en
 test("a slow card at a turn's end holds no reply back", async (t) => {
   const r = await bridge(t, {
     awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail({ message_id: SECOND, ...FROM_AGENT, conversation_id: "33333333-3333-4333-8333-333333333333" }, "A note.")], laterAfterMs: 300,
-    turns: [[START, text(0, "Fixed.")], [START, text(0, "Thanks.")]], cards: [{ card: startCard() }, { card: cardAnswer(false), wait: 3000 }],
+    turns: [[START, text(0, "Fixed.")], [START, { ran: "card", times: 2 }, text(0, "Thanks.")]], cards: [{ card: startCard() }, { card: cardAnswer(false), wait: 20_000 }],
   });
   const all = runs(r);
   assert.deepEqual(replies(r), [[FIRST, "Fixed.\n"], [SECOND, "Thanks.\n"]], r.shown);
@@ -2800,6 +2800,13 @@ test("a slow card at a turn's end holds no reply back", async (t) => {
 test("an organisation's file that the client does not take as on: the turn's end is as before", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Noted.")]], cards: [{ card: { threads_close_by_themselves: false } }, { card: { threads_close_by_themselves: false } }], shows: [OPEN, OPEN], stopAfterMs: 8000 });
   assert.deepEqual(r.given, [awakeningTurn(mail(FROM_PERSON, "Can you fix the count?")), GATE_NOTICE], r.shown);
+});
+
+test("a bridge that ends before the turn's reply is sent reads no card after it: its end does not wait for one", async (t) => {
+  // Claude ends while the client sends the reply.
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], files: ["slow-reply"], cards: [{ card: startCard() }, { card: cardAnswer(false), wait: 20_000 }], cardWaitMs: 20_000 });
+  assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]], r.shown);
+  assert.deepEqual(runs(r).filter((run) => run.startsWith("card")), ["card start"], r.shown);
 });
 
 test("an agent's mail, a chat and a check mail get no card", async (t) => {
@@ -2815,14 +2822,14 @@ test("an agent's mail, a chat and a check mail get no card", async (t) => {
 test("a turn that Claude starts by itself while the card is read is not the mail's: its text reaches nobody, and the mail is given after it", async (t) => {
   for (const files of [[], ["no-echo"]]) {
     const r = await bridge(t, {
-      awakenings: [mail(FROM_PERSON, "Can you fix the count?")], files, own: { initAfter: 250, steps: [START, text(0, "The background task ended."), { wait: 700 }] },
+      awakenings: [mail(FROM_PERSON, "Can you fix the count?")], files, own: { steps: [START, text(0, "Up.")], after: [{ ran: "card", times: 1 }, { line: INIT }, START, text(0, "The background task ended."), { wait: 1200 }, { line: RESULT }] },
       turns: [[START, text(0, "Fixed.")]], cards: [{ card: startCard(), wait: 600 }, { card: cardAnswer(true) }],
     });
     // A Claude that never says that it took a mail answers none by its text.
     assert.deepEqual(replies(r), files.length ? [] : [[MAIL, "Fixed.\n"]], r.shown);
     assert.equal(r.given.length, 1, r.shown);
     assert.ok(r.given[0].endsWith(asCard(CARD)), r.given[0]);
-    assert.deepEqual(r.claudeOrder.slice(0, 3), ["init", "result", "read"], "the mail is given when Claude's own turn has ended");
+    assert.deepEqual(r.claudeOrder.slice(0, 5), ["init", "result", "init", "result", "read"], "the mail is given when Claude's own turn has ended");
   }
 });
 
