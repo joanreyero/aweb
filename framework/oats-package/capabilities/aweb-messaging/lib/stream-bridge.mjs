@@ -178,8 +178,17 @@ const WAIT_ON_FORMS = {
 };
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
-/** The client's line for a draft that the server refused because its mail is sent. */
-const LATE_DRAFT = /This mail is sent: it has no more drafts/;
+/** The service's refusal of a draft whose mail is sent: its code, and its sentence, which is all that a
+ *  service before the code says. */
+const MAIL_ALREADY_SENT = "mail_already_sent", LATE_DRAFT = /This mail is sent: it has no more drafts/;
+/** Whether a line of the drafts' client is that refusal. The client writes the service's answer (409) at
+ *  the end of its line as it came. Where the answer has a code, the code alone decides. */
+export function isLateDraft(line) {
+  const status = line.indexOf("http 409"), answer = status < 0 ? -1 : line.indexOf(": {", status);
+  let code = "";
+  if (answer >= 0) try { code = JSON.parse(line.slice(answer + 2)).detail?.code; } catch { /* no whole answer: the sentence decides */ }
+  return code ? code === MAIL_ALREADY_SENT : LATE_DRAFT.test(line);
+}
 /** The shortest time between two drafts of one mail. */
 export const DRAFT_INTERVAL_MS = 100;
 /** The longest text of a `step` draft, in characters (docs/mail-and-chat.md). */
@@ -861,7 +870,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         createInterface({ input: child.stderr }).on("line", (line) => {
           // A draft's message ID is its turn's own, and only that turn's reply is sent under it: a
           // draft that the server refuses because that mail is sent came after the reply, and is done.
-          if (line.trim() && !LATE_DRAFT.test(line)) say(`draft: ${oneLine(line)}`);
+          if (line.trim() && !isLateDraft(line)) say(`draft: ${oneLine(line)}`);
         });
         child.stdin.on("error", () => {});
         child.once("error", (error) => { say(`drafts are off: ${error.message}`); if (drafter === child) drafter = null; });
