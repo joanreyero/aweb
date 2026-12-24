@@ -2,7 +2,7 @@ package olderclient
 
 // accepts is what the clients of releases 0.1.5 to 0.1.8 accept: the names at
 // the top level of a home, and, as 0.1.8 has them, the members of each file that
-// a client decodes with unknown members refused.
+// a client reads with unknown members refused.
 var accepts = map[string]string{
 	"standing home": `
 		admissions app-approvals.json controllers credential-generation.json credential-reader.lock
@@ -49,6 +49,8 @@ var accepts = map[string]string{
 		registration_receipt registration_verified registry scopes session session.account_id
 		session.audience session.expires_at session.idle_expires_at session.scopes session.session_id
 		subject subject.did_aw subject.did_key subject.domain v`,
-	"seat-create.json": "attempt_key binding_id did_key intent_sha256 seat_home state version",
-	"selected person":  "address did_aw domain home kind origin registry v",
+	"seat-create.json":              "attempt_key binding_id did_key intent_sha256 seat_home state version",
+	"selected person":               "address did_aw domain home kind origin registry v",
+	"id-standing.json":              "certificate_sha256 did_aw did_key registry_url statement version",
+	"team-creates/DOMAIN/NAME.json": "acting_team instruction_id original person person_did_key registry request sends service team_id",
 }

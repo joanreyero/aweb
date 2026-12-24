@@ -11,4 +11,5 @@ func TestAnOlderClientAcceptsTheNamesOfAHome(t *testing.T) {
 	olderclient.CheckNames(t, "standing home", entries)
 	olderclient.CheckNames(t, "grant seat's home", seatEntries)
 	olderclient.CheckKeys(t, GrantRegistryFile, grantRegistry{})
+	olderclient.CheckKeys(t, MachineStatementFile, MachineStatement{})
 }
