@@ -21,12 +21,16 @@ An old program that still runs is refused, also when the agent's client is new. 
 for the agent (Linux only), another build that runs is asked too. A program whose file was replaced since it started
 cannot be asked, because its path now holds the new one: the agent is named, to be restarted.
 
+A start that failed before the agent joined its team can leave a home behind. That home is no agent: it was never
+launched, nothing runs for it, and it holds no part of a membership. It is listed by itself as "no seat, not asked", and
+it does not change the exit code. An agent that has lost its seat is not one of these: it is "not asked", an error.
+
 It starts, stops and refreshes no agent. It prints the agent's name, the client's build and the refusal, and never a key
 or what an accepted call answered.
 
 Exit codes:
 
-  0  the service accepts every agent
+  0  the service accepts every agent (homes that never got a seat do not count)
   1  one or more need a mend: the service refuses it, or it still runs a program that was replaced
   2  wrong use, or no agents can be listed
   3  none of these, but one or more are not known: no answer came, or the agent has no seat or no client to ask with
@@ -43,6 +47,7 @@ from pathlib import Path
 
 MODULE = "aweb.messaging"
 SEAT = ".aweb-standing-seat"
+MEMBERSHIP = ("teams.yaml", "team-certs", "workspace.yaml")  # what a seat holds once its agent is in a team
 AT_ONCE = 6
 CALL_SECONDS = 60
 STATUS_SECONDS = 120
@@ -132,6 +137,13 @@ def ask(client, home, seat):
     return "no answer", f"HTTP {status}: {said}" if status else said
 
 
+def never_had_a_seat(row, running):
+    """Whether this home is what a failed start left, and no agent. In doubt it is one: a lost seat must not pass."""
+    if row.get("launched") or row.get("running") or running:
+        return False
+    return not any((Path(row["home"]) / SEAT / name).exists() for name in MEMBERSHIP)
+
+
 def check(row, running):
     """One line for each client of the agent, and for each replaced program that still runs."""
     name, home = row["instance"], row["home"]
@@ -172,18 +184,24 @@ def main():
     if not rows:
         fail(f"`{options.aweb} status` lists no agent in {options.dir}")
     running = running_clients({str(Path(row["home"]) / SEAT) for row in rows})
+    homes = [(row, running[str(Path(row["home"]) / SEAT)]) for row in rows]
+    no_seat = sorted(row["instance"] for row, runs in homes if never_had_a_seat(row, runs))
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        asked = pool.map(lambda row: check(row, running[str(Path(row["home"]) / SEAT)]), rows)
+        asked = pool.map(lambda one: check(*one), [one for one in homes if not never_had_a_seat(*one)])
         lines = sorted((line for one in asked for line in one), key=lambda line: line["agent"])
 
     by = {word: [line for line in lines if line["answer"] == word] for word in ANSWERS}
     if options.json:
-        print(json.dumps({"schemaVersion": 1, "agents": lines}, indent=2))
+        print(json.dumps({"schemaVersion": 1, "agents": lines, "homesWithNoSeat": no_seat}, indent=2))
     else:
+        for name in no_seat:
+            print(f"no seat, not asked: {name}: its start failed before it joined a team")
         for word in ANSWERS[:-1]:
             for line in by[word]:
                 print(f"{word}: {line['agent']} ({line['client'] or 'no client'}): {line['why']}")
         print(", ".join(f"{len(by[word])} {word}" for word in by))
+    if not lines:
+        fail("no home that is listed ever got a seat: nobody was asked")
     if by["refused"] or by["restart"]:
         return 1
     return 3 if by["no answer"] or by["not asked"] else 0

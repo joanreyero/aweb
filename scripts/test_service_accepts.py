@@ -52,7 +52,7 @@ class ServiceAccepts(unittest.TestCase):
         text = out if isinstance(out, str) else json.dumps(out)
         (path.parent / "answer.json").write_text(json.dumps({"exit": code, "out": text}))
 
-    def agent(self, name, build, *, seat=True):
+    def agent(self, name, build, *, seat=True, launched=True):
         home = self.root / "agents" / name
         (home / ".aweb-standing-seat").mkdir(parents=True)
         if seat:
@@ -61,6 +61,7 @@ class ServiceAccepts(unittest.TestCase):
             {
                 "instance": name,
                 "home": str(home),
+                "launched": launched,
                 # The launcher's build, which a refresh leaves as it is: never the one to ask.
                 "launch": {"executable": str(self.root / "launcher/claude-stream")},
                 "capabilityRuntime": [
@@ -151,6 +152,70 @@ class ServiceAccepts(unittest.TestCase):
             ],
         )
         self.assertEqual(len(self.calls()), 2, "the list, and ann")
+
+    def test_a_home_that_never_got_a_seat_is_listed_and_is_no_error(self):
+        self.agent("ann", "newest")
+        self.agent("left-over", "newest", seat=False, launched=None)
+        del self.rows[-1]["capabilityRuntime"]
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                "no seat, not asked: left-over: its start failed before it joined a team",
+                "0 refused, 0 restart, 0 no answer, 0 not asked, 1 accepted",
+            ],
+        )
+        self.assertEqual(len(self.calls()), 2, "the list, and ann")
+        answer = json.loads(self.run_script("--json").stdout)
+        self.assertEqual([line["agent"] for line in answer["agents"]], ["ann"])
+        self.assertEqual(answer["homesWithNoSeat"], ["left-over"])
+
+    def test_a_home_that_never_got_a_seat_hides_no_refusal(self):
+        self.client("older", 2, {"error": TOO_OLD})
+        self.agent("bob", "older")
+        self.agent("left-over", "newest", seat=False, launched=None)
+        self.assertEqual(self.run_script().returncode, 1)
+
+    def test_a_seat_that_cannot_be_asked_stays_an_error(self):
+        self.agent("ann", "newest")
+        whole = list(self.rows)
+
+        def lost_its_seat():
+            self.agent("lost", "newest", seat=False)
+
+        def has_a_seat_and_no_client():
+            self.agent("no-client", "newest", launched=None)
+            del self.rows[-1]["capabilityRuntime"]
+
+        def has_half_a_membership():
+            home = self.agent("half", "newest", seat=False, launched=None)
+            (home / ".aweb-standing-seat/team-certs").mkdir()
+
+        def runs_now():
+            self.agent("runs", "newest", seat=False, launched=None)
+            self.rows[-1]["running"] = True
+
+        def a_client_runs_for_it():
+            self.runs_on(self.root / "older/aweb", self.agent("client-runs", "newest", seat=False, launched=None))
+
+        cases = [lost_its_seat, has_a_seat_and_no_client, has_half_a_membership, runs_now]
+        if Path("/proc/self/exe").exists():
+            cases.append(a_client_runs_for_it)
+        for case in cases:
+            with self.subTest(case.__name__):
+                self.rows = list(whole)
+                case()
+                done = self.run_script()
+                self.assertEqual(done.returncode, 3, done.stdout)
+                self.assertRegex(done.stdout, r"(?m)^not asked: ")
+                self.assertNotIn("no seat, not asked", done.stdout)
+
+    def test_only_homes_that_never_got_a_seat_is_a_fault(self):
+        self.agent("left-over", "newest", seat=False, launched=None)
+        done = self.run_script()
+        self.assertEqual(done.returncode, 2, "nobody was asked: it must not read as: all accepted")
+        self.assertIn("nobody was asked", done.stderr)
 
     def test_the_help_says_the_exit_codes(self):
         done = self.run_script("--help")
