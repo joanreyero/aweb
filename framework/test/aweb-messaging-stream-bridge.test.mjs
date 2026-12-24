@@ -1460,6 +1460,7 @@ test("a sender that no longer passes the client's check is given as such: with n
     "the registry could not be read": [{ message: { ...human, verification_status: "verification_stale" } }, "verification_stale", true],
     "the ID chain is refused": [{ message: key, verdict: verdict("did:key:z6MkSender", "certificate_revoked", { identity_valid: false }) }, "failed", false],
     "the verdict is on another sender": [{ message: key, verdict: verdict("did:key:z6MkOther", "verified") }, "failed", false],
+    "the person's ID, whose evidence cannot be read": [{ message: human, verdict: verdict(PERSON, "evidence_unavailable", { outcome: "unavailable" }) }, "unverified", true],
     "a registered ID whose evidence cannot be read": [{ message: named, verdict: verdict("did:aw:Somebody", "evidence_unavailable", { outcome: "unavailable" }) }, "unverified", true],
   };
   await Promise.all(Object.entries(cases).map(async ([name, [change, status, shown]]) => {
