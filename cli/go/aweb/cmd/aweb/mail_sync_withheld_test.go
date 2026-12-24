@@ -121,7 +121,7 @@ func testSync() (*mailSync, *syncBuffer, *syncBuffer) {
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	return &mailSync{
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut,
-		cancel: func() {}, scope: "0123456789abcdef",
+		cancel: func() {}, scope: syncScope{current: "0123456789abcdef", older: "89abcdef01234567"},
 		arrived: make(chan syncArrival, 8), asked: make(chan struct{}, 1),
 		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		held: map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},

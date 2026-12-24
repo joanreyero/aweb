@@ -13,7 +13,8 @@ import "../scripts/test-file-tmpdir.mjs";
 // before it is sent, so a test accepts it and does not wait for it.
 //
 // The asker is an agent, not the seat's person. In a turn on its mail the bridge sends no state line
-// and mails no thinking line: that line stays a draft.
+// and mails no thinking line: that line stays a draft. One mail is the person's own (WORLD.person): the Go
+// test sent it to a third seat, `reader`, before this file runs, and reads the thread as the person after it.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -114,7 +115,7 @@ const START = { type: "message_start", message: {} };
  *  mails were sent: the channel hands them over as it connects. `dir`: the directory of an earlier
  *  run, whose home this one starts in, as a stop and a start of one agent do. `stopWhen`: the bridge is
  *  told to stop (SIGTERM) as soon as its home says so. */
-async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, stopWhen = null }) {
+async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, stopWhen = null, seat = WORLD.seat }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -128,7 +129,7 @@ async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, 
   stdout.on("data", (chunk) => { shown += chunk; });
   stderr.on("data", (chunk) => { shown += chunk; });
   if (typed) stdin.write(typed);
-  const env = { ...CLIENT_ENV, STAND_IN_DIR: dir, AWEB_STREAM_CLAUDE: join(bin, "claude"), AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: WORLD.seat };
+  const env = { ...CLIENT_ENV, STAND_IN_DIR: dir, AWEB_STREAM_CLAUDE: join(bin, "claude"), AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: seat };
   const signals = new EventEmitter(), until = Date.now() + LIMIT_MS;
   const stop = stopWhen && setInterval(() => { if (stopWhen(home) || Date.now() > until) { clearInterval(stop); signals.emit("SIGTERM"); } }, 20);
   const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals });
@@ -213,6 +214,22 @@ test("a mail that needs no reply gets none: no mail, and a draft or a mark that 
   await reader.settle(shownMail.conversation_id, shownMail.message_id);
   assert.deepEqual(saying(reader.drafts(shownMail.conversation_id)).map((d) => [d.kind, d.text, d.final]), [["thinking", "is this for me", false], ["text", "", true]]);
   assert.deepEqual(conversation(shownMail.conversation_id).map((m) => [m.from_alias, m.body]), [["asker", "Is this for you?"]], "no mail, the thinking line too");
+});
+
+test("a mail of the person that the turn answers with nothing gets one read receipt, whose signed field names that mail, and the thread still waits", async (t) => {
+  const { seat, message_id, conversation_id, waiting } = WORLD.person;
+  const thread = () => JSON.parse(client(seat, ["mail", "show", "--conversation-id", conversation_id, "--json"]));
+  assert.equal(thread().thread.state?.message_id, waiting, "the thread waits before the turn");
+  const r = await bridge(t, { seat, turns: [[START, text(0, "[no reply]")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 1, r.shown);
+  assert.match(r.given[0], mailTurn({ message_id, conversation_id }, "Thanks. Go on."));
+  const { messages, thread: after } = thread();
+  const receipts = messages.filter((m) => m.body.startsWith("state: read"));
+  assert.deepEqual(receipts.map((m) => [m.body, JSON.parse(m.signed_payload).thread_line]), [["state: read", { key: "state", value: "read", answers: message_id }]], r.shown);
+  // The working line of the turn came after the wait, so the bridge says the wait again; the receipt is no state.
+  assert.equal(after.state?.word, "waiting", JSON.stringify(after));
+  assert.notEqual(after.state.message_id, receipts[0].message_id);
 });
 
 test("an encrypted mail is answered with no drafts and no chosen ID", async (t) => {

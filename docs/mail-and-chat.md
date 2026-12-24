@@ -651,8 +651,8 @@ copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
 the place of one command for each read and each send. It follows `aweb events
 stream` and does the reads and the sends itself. The service's passive stream
 of mail changes ("Passive participant mail changes", below) it follows only
-for what no event says: an agent's resolve and reopen of a thread, and its
-quiet lines ("Thread lines", below).
+for what no event says: an agent's resolve and reopen of a thread, its quiet
+lines ("Thread lines", below), and what the person sent with another program.
 
 ```text
 aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
@@ -681,11 +681,14 @@ may be sent: the next catch-up shows whether it is there.
    without what nobody checked (below), and then
    `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
    the row of `aweb mail show --json` without `signed_payload`, `signature`
-   and `encrypted_envelope`. `conversation_id` is always set; a mail of before
+   and `encrypted_envelope`, and `thread_line` beside it for a mail that signed
+   one (below). `conversation_id` is always set; a mail of before
    conversations is not printed. Without `--since` it reads every thread
    whole. With `--since` it prints a thread line for each row of the list
    that it reads, and the mail lines only of what is newer. The list has the
-   newest activity first, so its first older row ends the read. A quiet line
+   newest activity first, so its first older row ends the read. After a list
+   of more than one page (100 threads), it reads the top of the list again, for
+   a thread that a new mail moved there meanwhile. A quiet line
    does not move its thread in the list, so on a service that has them the
    catch-up at the start, and one after the passive stream may have missed
    some, read the list to its end. So does one that comes while that stream
@@ -698,10 +701,33 @@ may be sent: the next catch-up shows whether it is there.
    (below).
 3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
    is at most 200 characters, and means something only to this command, for
-   this person in this team. A start with the newest cursor reads again from
+   this person in this team on its service. A cursor of an earlier client
+   (`s1.` or `s3.`) names no service and is taken as it is: after a move of the
+   team to another service, start with no `--since`. A start with the newest
+   cursor (the newest activity in the list when its catch-up began) reads
+   again from
    2 minutes before it, so a mail line can come two times. After the cursor
    of a client of before the quiet lines (6), the first catch-up also reads
    each thread that has one whole, because that client printed none of them.
+   **`{"type":"replay"}`** comes first, before the first line of a catch-up,
+   in these cases:
+   - a start with no `--since`, or with one that is not a cursor of this
+     command for this person in this team on its service: every thread
+     follows, whole;
+   - a start with a cursor that holds nothing, which a `synced` line gives
+     when there was no mail yet, and when a mail that waits for its evidence
+     (below) has no time that the client can read: every thread follows, whole;
+   - a start with the cursor of a client of before the quiet lines: each
+     thread that has one follows, whole;
+   - in a process that runs, when the passive stream (5) skipped changes after
+     its own cursor (the service keeps them for 7 days): what is newer than the
+     last `synced` cursor follows, and the quiet lines since then, so mail that
+     the program does not have yet comes there too.
+
+   What follows, up to the next `synced` line, can be mail that the program
+   has, so it takes each line by its ID, as always (below). A replay whose read
+   fails goes on with the next catch-up: it has one line, also when the stream
+   skips changes again meanwhile, and no `synced` line comes before its own.
 4. Then it goes on: every line of `aweb events stream --json` as that command
    prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
    …), except what nobody checked of an `actionable_mail` line (below), and
@@ -724,17 +750,18 @@ may be sent: the next catch-up shows whether it is there.
    A first position that comes later (a slow open, or a first open that
    failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
    said, or that the process sent is dropped; any other waits for the event
-   stream until 300 ms after the hint came, and only then is the mail read.
-   Only a verified resolve or reopen notice (the signed act, and the body
-   `Resolved.` or `Reopened.`) and a quiet line (6) are printed, and only for
-   the notice is the thread read. A notice
+   stream until 300 ms after the hint came, and only then is the mail read, and
+   its line printed (6). Only for a verified resolve or reopen notice (the
+   signed act, and the body `Resolved.` or `Reopened.`) is the thread read. A
+   notice
    whose evidence cannot be read for now is held as every such mail (below),
    and when its `mail` line is printed, its thread's line with `thread`
    follows. A hint whose read fails is read again, three times in a row at
    most: then a notice whose thread's state was not read prints its `mail`
    line alone, and any other mail is left to a catch-up, which the process
-   asks for. A mail that this client cannot decrypt is no notice. A stream
-   that skipped changes (a `reset` after a cursor) asks for a catch-up.
+   asks for. A mail that this client cannot decrypt is left to a catch-up too. A stream
+   that skipped changes (a `reset` after a cursor) asks for a catch-up, which
+   is a replay (3).
    That stream renews at each deadline, and one that fails opens again after
    1 s, twice as long each time, up to 1 minute: the rest goes on without it.
    One that ended by itself less than 1 s after it opened is renewed only 1 s
@@ -743,19 +770,42 @@ may be sent: the next catch-up shows whether it is there.
    hint of that stream, at most once a second in a team, so there, after a
    burst of mail in the person's threads, a resolve's lines come after the
    burst's hints, one a second. A catch-up's thread lines have no `thread`.
-6. From the same stream, a quiet line of a thread: a mail with the signed
-   field `thread_line`, such as an agent's state, points or thinking, which
-   no event says on a service that has these lines. Its `mail` line is printed
+6. From the same stream, the two other mails that no event says. One is what
+   the person sent with another program. The other is a quiet line of a thread,
+   on a service that has these lines: a mail with the signed
+   field `thread_line`, such as an agent's state, points or thinking. The `mail` line is printed
    as after an event: a `withheld` line in its place when it cannot be
    verified, and the `thread` line first only when the thread was not printed
-   yet. The field itself is not in the `mail` line: the program reads the line
-   in the body, as before. The service goes by the field alone, so a mail
+   yet. The service goes by the field alone, so a mail
    whose body says something else than its field comes here too. On an older
-   service the event stream brings the same mail, and the hint is dropped.
+   service the event stream brings the quiet line, and the hint is dropped.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
 thread because a catch-up did not print it.
+
+**A mail that signed a thread line** ([Thread lines](#thread-lines)) has it
+beside `mail`, with the keys and the values that its sender signed:
+
+```json
+{"type":"mail","mail":{…},"thread_line":{"key":"state","value":"working"}}
+```
+
+The key has three forms, on each `mail` line, of a catch-up and live. With them
+a program follows the reader's rule of [Thread lines](#thread-lines):
+
+- **An object:** the signed field is a line that this client knows, and the body
+  says the same. The program reads the fact there and does not split the body.
+  It says what the sender signed, and not that the line counts: the program
+  checks the mail's sender first, as for a line that only the body says.
+- **`null`:** the mail has the field, but it is no line that this client knows,
+  or the body says something else. It is ordinary mail: the program reads no
+  line from its body, whatever the body says.
+- **No key:** the mail has no such field, for example because an older client
+  sent it, or because it is end-to-end encrypted. Its line, if any, is the one
+  that its body says, and the program reads it there, as before.
+
+A `withheld` line never has the key.
 
 **A mail that cannot be verified or read** has, in the place of its `mail`
 line:
@@ -851,16 +901,19 @@ program beside the `code`:
   one `read_failed` line with this reason and ends, with exit status 2, and the
   program starts a new one. A send that met it has its own `not_sent` line with
   the same reason.
+- Of `notices_stopped`: the word with which the service closed the stream, such
+  as `team_membership_not_current`. When the service refused to open it, the
+  line has no `reason`, and `status` is the HTTP status, a number.
 
 | `code` | Meaning |
 |---|---|
-| `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
-| `not_sent` | The send failed before the mail went to the service. The `reason`, or else the `message`, says why. |
-| `refused` | The service refused the mail. |
-| `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
+| `bad_line` | The line is not an op of this command: not one JSON object, a field that is unknown or given two times, a `sync` op with another field, a `conversation_id` or `message_id` that is no lowercase UUID, a send without what it needs. Nothing was sent. `id` is there when the line gave one. |
+| `not_sent` | The send failed before the mail went to the service, also when nobody has the recipient's address. The `reason`, or else the `message`, says why. |
+| `refused` | The service refused the mail (it answered 4xx). |
+| `unknown_outcome` | The service did not answer, or it failed (5xx): the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
-| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines now come only with a catch-up, and each catch-up looks for them in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines, and what the person sent with another program, now come only with a catch-up, and each catch-up looks for the quiet lines in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
 
 **What it asks the service** (counted in the command's own test, with 2
 threads, and by hand with 50):
@@ -868,12 +921,13 @@ threads, and by hand with 50):
 | Act | Requests |
 |---|---|
 | A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
+| A catch-up whose list has more than one page | 1 list for each 100 threads, and at least 1 more, of the top again |
 | A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
 | A catch-up that looks for quiet lines (2, above), on a service that has them | 1 list for each 100 threads, and 1 read of each older thread whose newest quiet line is newer than the cursor, or whose agent works |
 | A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
 | A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
 | A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
-| A quiet line of an agent | 1 for the mail, and 1 more when its thread is new |
+| A quiet line of an agent, or a mail that the person sent with another program | 1 for the mail, and 1 more when its thread is new |
 | A send into a printed thread | 1 of one row for its encryption, 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
 | The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
@@ -1540,6 +1594,90 @@ app's tests both read.
 - **Done.** An item is open when it has no `done`, or when the value of `done`, with the
   white space at both ends taken off, is `false` in any letter case (`false`, `False`,
   `" false "`). Any other value, also `done` with no value, is done.
+
+### A thread's card
+
+`aweb thread card --conversation-id <id>` says what a thread of the caller's own is about,
+and what is owed in it now. It counts by one rule, in one place (`owedIn`,
+`cli/go/aweb/cmd/aweb/thread_card.go`): **a thread is open exactly while something is owed
+in it.** Owed is
+
+1. an open question to the person;
+2. the thread's Task, while it is in progress; or, where no Task is read, each open point of
+   the thread;
+3. an agent that was started for the thread, while it runs;
+4. a thread under this one, while it is open.
+
+It only reads. It sends nothing, marks no mail read, and refuses nothing for what it finds. A
+thread's state is still that of its last resolve or reopen ("The state of a thread"), and what
+a resolve is refused for is above: the card changes neither. `aweb --help` does not list it.
+
+`--json` gives one object:
+
+```json
+{
+  "conversation_id": "<this thread>",
+  "title": "Fix the count",
+  "resolved": false,
+  "parent_conversation_id": null,
+  "task": {"item": "acme-12", "read": "read", "name": "The count of open threads is right",
+           "state": "in_progress", "waits_for_person": false, "reason": null},
+  "question": {"message_id": "<the question's mail>", "text": "Which count?", "choices": ["Mine", "All"]},
+  "open_points": ["The app's part"],
+  "agents": [{"name": "builder-count", "state": "working", "runs": true}],
+  "threads": [{"conversation_id": "<a thread under it>", "title": "The app's part", "resolved": true}],
+  "owed": [
+    {"kind": "question", "id": "<the question's mail>"},
+    {"kind": "task", "id": "acme-12", "name": "The count of open threads is right"},
+    {"kind": "agent", "id": "builder-count"}
+  ],
+  "dropped_or_moved": null,
+  "cannot_tell": []
+}
+```
+
+- **`title`** is the thread's newest counted `title: ` line, of its agent or the person's
+  rename, cut at 60 characters; with none, the subject of its first mail. A thread in
+  `threads` has the title that `mail threads` gives it.
+- **`parent_conversation_id`** is that of the thread state, with its `parent_check` when it
+  has one ("Parent threads").
+- **`task`** is `null` when the thread names no Task ("Questions in a thread", the task line).
+  `read` says what came of asking the organisation's Task reader
+  ([The Task reader](task-reader.md)): `read`; `no_reader`, the organisation names none;
+  `not_found`, the Task system has no such item; or `failed`. Only with `read` are `name` and
+  `state` there.
+- **`open_points`** are the points that are not done of the list that the app's pin shows
+  ("Which list holds the thread's points"). They are owed when the thread names no Task, and
+  with `no_reader` and `not_found`. Beside a Task that was read, or whose read failed, they
+  are only shown.
+- **`agents`** are those that the framework's `status` of this agent's organisation folder, on
+  this machine, ties to the thread ("An agent tied to a thread"), but not the caller itself.
+  An agent runs when its `liveState` is `working` or `idle`.
+- **`threads`** are the threads under this one that the caller is in, open or resolved. A
+  thread under it between two others is not seen. They are found by the walk of a resolve
+  (`open_children`, above), in at most 20 pages of 100. It does not stop at the first thread
+  whose last mail is older than this thread's first one: `mail send --conversation-id <id>
+  --parent <this thread>` with no body puts such a thread under this one, and a quiet line
+  does not move its last mail ("Thread lines"). So the walk goes through the list to its end,
+  and reads an older thread only when it has a line since this thread's first mail. A card
+  takes longer with the number of the caller's threads, and with the activity since this one
+  began.
+- **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
+  agent's name or the thread's conversation; a point has only its `name`.
+- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
+  a resolve would look at, `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`,
+  or `null`. `holds` is `false` when the person wrote after it, which makes the line stale. It
+  changes nothing in `owed`.
+- **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
+  question's state, the Task, whether an agent runs, or the threads under this one. For these
+  it counts each thread that could not be read, whose parent line could not be checked now
+  (`parent_check` is `unavailable`), or that is under this one with a state that could not be
+  told whole; and it says when the list was longer than the walk. A thread with nothing in `owed` and something in `cannot_tell` is not one in which
+  nothing is owed: a program must not take it as closed.
+
+The exit is 0 also when something could not be told. Only a thread that cannot be read is an
+error. For an identity with no record of an organisation folder (`instance.json` beside its
+seat), the Task of the thread and its agents cannot be told.
 
 ### Thread lines
 
