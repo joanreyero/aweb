@@ -321,7 +321,7 @@ func later(run func(...string) commandRun, args ...string) func() commandRun {
 func TestThreadOpenAndAskOnTheService(t *testing.T) {
 	w := newVerbsWorld(t)
 	parent := w.sent(w.verb("open", "--title", "The app", "--parent", "none", "--task", "none", "--body", "I start.")).ConversationID
-	const chosen = "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"
+	chosen := newMessageID(t)
 	opens := later(w.verb, "open", "--title", "Colour and size", "--parent", parent, "--task", "task-1", "--body", "It is ready.", "--message-id", chosen,
 		"--question", "Which colour?", "--choice", "Red", "--choice", "Blue", "--question", "Which size?", "--choice", "Small", "--choice", "Large")
 	opened := w.sent(opens())
@@ -407,7 +407,7 @@ func TestThreadUpdatePlanAndTitleOnTheService(t *testing.T) {
 		t.Fatalf("the plan: %+v", plan)
 	}
 	w.person("answer", plan.MessageID, "1").thread(t)
-	update := later(w.verb, "update", "--conversation-id", thread, "--body", "The card is done.", "--done", "The card", "--done", "The list", "--message-id", "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93")
+	update := later(w.verb, "update", "--conversation-id", thread, "--body", "The card is done.", "--done", "The card", "--done", "The list", "--message-id", newMessageID(t))
 	both := w.sent(update())
 	before := len(w.mails(thread))
 	if again := w.sent(update()); again.MessageID != both.MessageID || len(w.mails(thread)) != before {
