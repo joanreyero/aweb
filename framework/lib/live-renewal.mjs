@@ -19,16 +19,12 @@ import { providerHomeTrust } from "./home-integrity.mjs";
 import { hasNotices, homeRules, rememberRules, writeNotice } from "./home-notices.mjs";
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
-import { derivedMetadata, prepare, sharedReads } from "./instance-upgrade.mjs";
+import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
 import { finishSwap, LIVE_DIR, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { OLD_BRIDGE, readRunner, recordFailure, recordRenewal } from "./renewal-record.mjs";
-import { memberRowByKey } from "./workspace.mjs";
 
-/** The switch: `AWEB_LIVE_RULES=off` stops every renewal of a running agent and every quiet restart. */
-export const switchedOff = (env = process.env) => env.AWEB_LIVE_RULES === "off";
-export const SWITCHED_OFF = "live rules are switched off (AWEB_LIVE_RULES=off): nothing was done";
 export const SOURCES_UNREACHABLE = "sources_unreachable";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -61,7 +57,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     try { return await renewHome(ctx, root, one, opts); }
     catch (error) {
       if (BUSY.has(error?.code)) return { agent: one.name, status: "failed", busy: true, reason: oneLine(error) };
-      const source = unreadSource(error, one, opts.shared.discovery);
+      const source = unreadSource(error);
       // Without the organisation's own file no agent can be read: it is not asked for again for each.
       if (source && !opts.shared.discovery) unreachable = source;
       const row = { agent: one.name, status: "failed", ...(source ? { code: SOURCES_UNREACHABLE } : {}), reason: source ?? oneLine(error) };
@@ -85,18 +81,6 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     ...(failed.some((row) => row.code === SOURCES_UNREACHABLE) ? { code: SOURCES_UNREACHABLE } : {}),
     agents,
   };
-}
-
-/** Why the rules could not be read when the network is the cause (GitHub does not answer), else null: a
- *  fault that the next run may not have, and no fault of the agent or of its rules. */
-function unreadSource(error, { home }, discovery) {
-  const TRANSIENT = /^(?:network|timeout|killed|unknown)$/;
-  if (error?.code === "E_REMOTE_UNREADABLE" && TRANSIENT.test(error.details?.reason ?? error.provenance?.reason ?? "")) return `sources unreachable: ${oneLine(error)}`;
-  if (error?.code !== "E_UPGRADE_SOUL" || !discovery) return null;
-  let key;
-  try { key = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).workspace?.soul?.repoKey; } catch { return null; }
-  const row = memberRowByKey(discovery.members ?? [], key);
-  return row?.reason === "cannot-read" && /\((?:network|timeout|killed|unknown)\)$/.test(row.detail ?? "") ? `sources unreachable: ${row.detail}` : null;
 }
 
 async function renewHome(ctx, root, { name, home }, opts) {

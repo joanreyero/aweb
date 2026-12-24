@@ -662,6 +662,14 @@ function heldByProgram(meta, id, manifests) {
 export function sharedReads(dir) {
   return { dir, trees: new Map(), packages: new Map(), lock: null, discovery: null };
 }
+const TRANSIENT = "(?:network|timeout|killed|unknown)";
+/** Why the plan could not be made when the network is the cause (a repository does not answer), else null:
+ *  a fault that the next run may not have, and none of the home or of its rules. */
+export function unreadSource(error) {
+  const said = () => `sources unreachable: ${String(error.message).split("\n")[0].trim()}`;
+  if (error?.code === "E_REMOTE_UNREADABLE") return new RegExp(`^${TRANSIENT}$`).test(error.details?.reason ?? error.provenance?.reason ?? "") ? said() : null;
+  return error?.code === "E_UPGRADE_SOUL" && new RegExp(`\\(${TRANSIENT}\\)$`).test(error.details?.unread ?? "") ? said() : null;
+}
 /** A plan of the upgrade with all that its application needs. With `opts.live` (feature live-rules) it is
  *  a plan for a home whose agent runs (lib/live-renewal.mjs): a module that the running program holds, and
  *  one that no upgrade can add, remove or move, stays in it as it is, named in `kept` with
@@ -803,6 +811,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
           throw fail(
             "E_UPGRADE_SOUL",
             `${name}'s soul member ${soulMeta.repoKey} cannot be read (${member?.reason || "unconfirmed"}); restore access or respawn`,
+            member?.reason === "cannot-read" ? { unread: member.detail } : undefined,
           );
         }
         const soulEntry = soulCandidates(discovery)

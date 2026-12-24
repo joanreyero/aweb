@@ -1633,9 +1633,9 @@ async function instanceUpgradeCmd(name, bail) {
   const planOnly = args.includes("--plan"), undo = args.includes("--undo"), members = args.includes("--members");
   if (revision === true || key === true || (planOnly && (revision !== undefined || key !== undefined))) return bail("E_BAD_ARGS", usage);
   dropAmbientRoot();
+  const { planUpgrade, applyUpgrade, unreadSource } = await import("../lib/instance-upgrade.mjs");
   try {
     const root = ensureRoot(dirFlag());
-    const { planUpgrade, applyUpgrade } = await import("../lib/instance-upgrade.mjs");
     const result = planOnly ? await planUpgrade(dirFlag(), root, name, { home, undo, members })
       : await applyUpgrade(dirFlag(), root, name, { home, undo, members, planRevision: revision, idempotencyKey: key });
     if (JSON_MODE) { jsonOk(result); return; }
@@ -1658,7 +1658,7 @@ async function instanceUpgradeCmd(name, bail) {
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
     if (planOnly) console.log(`apply with: oats instance upgrade ${name}${members ? " --members" : ""}${undo ? " --undo" : ""} --plan-revision ${result.planRevision} --idempotency-key <key>`);
-  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
+  } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", { ...e.details, ...(unreadSource(e) ? { sourcesUnreachable: true } : {}), ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) }); }
 }
 
 /** `oats instance suggest-name` (feature instance-suggest-name, awebai/oats#1490 §2): the name a

@@ -11,7 +11,7 @@ import { briefingCore } from "./helpers/briefing-core.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { findRetirementBaseline, rebaseUpgradeRetirementBaseline, retirementHomeChanged } from "../lib/core.mjs";
-import { applyUpgrade, planUpgrade } from "../lib/instance-upgrade.mjs";
+import { applyUpgrade, planUpgrade, unreadSource } from "../lib/instance-upgrade.mjs";
 import { renewRunning, SOURCES_UNREACHABLE } from "../lib/live-renewal.mjs";
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
@@ -199,6 +199,9 @@ test("renew: when the repositories do not answer, every home stays as it is and 
   const down = await renew({ remoteOptions: { ...fx.remoteOptions, cacheDir: join(fx.base, "empty-cache"), exec } });
   assert.deepEqual([down.status, down.code, down.agents.length], ["failed", SOURCES_UNREACHABLE, 1]);
   assert.match(down.agents[0].reason, /^sources unreachable: /);
+  const offline = { members: true, remoteOptions: { ...fx.remoteOptions, cacheDir: join(fx.base, "empty-cache"), exec } };
+  await assert.rejects(fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", offline)), (e) => /^sources unreachable: /.test(unreadSource(e)), "the plan of the quiet restart says it too");
+  assert.equal(unreadSource(Object.assign(new Error("x"), { code: "E_REMOTE_UNREADABLE", details: { reason: "not-found" } })), null);
   assert.equal(contentDigest(home, { allowSymlinks: () => true, omit: (path) => path.startsWith(LIVE_DIR) }), before);
   assert.equal(rulesRow(home).state, "behind");
   assert.equal((await renew()).status, "done", "the next run catches up");
