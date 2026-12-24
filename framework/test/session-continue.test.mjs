@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation without changing `--resume`'s `E_RESUME_NOT_LOST` contract. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -268,18 +268,24 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.equal(existsSync(live("swap.json")), true);
   oats("instance", "rest", "--running");
   assert.deepEqual([existsSync(live("swap.json")), /Answer in blue/.test(rules())], [false, true], "SIGKILL: the next run ends the swap");
-  // What the killed one left is one folder. A renewal leaves it while it can be somebody's, and removes it after an hour.
+  // What the killed one left is one folder. A renewal removes it after an hour: only one of a process that is
+  // gone, and no link, no other name.
   const renew = () => assert.equal(spawnSync(process.execPath, [CLI, "instance", "renew", "seat"], { cwd: fx.dep, env: { ...fx.env, TMPDIR }, encoding: "utf8" }).status, 0);
   const [folder, ...more] = readdirSync(TMPDIR);
-  assert.match(folder, /^oats-renew-/);
+  assert.match(folder, /^oats-renew-\d+-/);
   assert.deepEqual(more, []);
   renew();
   assert.deepEqual(readdirSync(TMPDIR), [folder]);
-  const old = new Date(Date.now() - 2 * 3_600_000), others = ["oats-renew-notes", "oats-upgrade-plan-aaaaaa"];
+  const old = new Date(Date.now() - 2 * 3_600_000), others = [`oats-renew-${process.pid}-aaaaaa`, "oats-renew-notes", "oats-upgrade-plan-aaaaaa"], link = folder.replace(/.{6}$/, "linked"), linked = join(fx.base, "linked");
   for (const name of others) mkdirSync(join(TMPDIR, name));
+  mkdirSync(linked);
+  symlinkSync(linked, join(TMPDIR, link));
   for (const name of [folder, ...others]) utimesSync(join(TMPDIR, name), old, old);
+  lutimesSync(join(TMPDIR, link), old, old);
   renew();
-  assert.deepEqual(readdirSync(TMPDIR).sort(), others, "only a renewal's own");
+  assert.deepEqual(readdirSync(TMPDIR).sort(), [...others, link].sort(), "only a renewal's own");
+  // A temporary folder that cannot be listed stops no renewal. (No folder is closed to root.)
+  if (process.getuid?.() !== 0) { chmodSync(TMPDIR, 0o300); try { renew(); } finally { chmodSync(TMPDIR, 0o700); } }
 });
 
 test("session start --continue: refuses bad flag combinations without starting", async (t) => {

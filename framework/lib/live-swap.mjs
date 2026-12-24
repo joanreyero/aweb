@@ -18,7 +18,8 @@ export const LIVE_DIR = join(".oats", "live");
 /** A renewal's own folder: its process fills it with no claim on the home. */
 const STAGING = /^staging-(\d+)-[a-f0-9]+$/;
 export const stagingName = (random) => `staging-${process.pid}-${random}`;
-const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
+/** Whether the process lives (another user's too). */
+export const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
 const journalOf = (home) => join(home, LIVE_DIR, "swap.json");
 const there = (path) => { try { lstatSync(path); return true; } catch (e) { if (e.code === "ENOENT") return false; throw e; } };
 

@@ -21,7 +21,7 @@ import { hasNotices, homeRules, RENDERED, renderedBytes, rememberRules, writeNot
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
-import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
+import { finishSwap, LIVE_DIR, runs, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
@@ -43,16 +43,20 @@ export function runningHomes(root, io) {
     .map((row) => ({ name: row.instance, home: row.home }));
 }
 
-/** A run that was killed (SIGKILL) left its folder: a later one removes it. Only a renewal has this name, and
- *  each agent that it works on makes the folder new, so one that is old for an hour is nobody's. */
-const LEFT_MS = 3_600_000;
+/** The temporary folder of a run names its process. A run that was killed (SIGKILL) left it: a later one
+ *  removes it when that process is gone and the folder is old for an hour (a process of another container
+ *  that shares the folder looks gone too). No fault here stops a renewal. */
+const FOLDER = "oats-renew-", LEFT = /^oats-renew-(\d+)-[A-Za-z0-9]{6}$/, LEFT_MS = 3_600_000;
 function removeLeft(now = Date.now()) {
-  for (const name of readdirSync(tmpdir()).filter((one) => /^oats-renew-[A-Za-z0-9]{6}$/.test(one))) {
-    const dir = join(tmpdir(), name);
+  let names = [];
+  try { names = readdirSync(tmpdir()); } catch { /* a folder that this user can write in and not list */ }
+  for (const name of names) {
+    const pid = LEFT.exec(name)?.[1], dir = join(tmpdir(), name);
     try {
+      if (!pid || runs(Number(pid))) continue;
       const at = lstatSync(dir);
       if (at.isDirectory() && at.uid === process.getuid?.() && now - at.mtimeMs > LEFT_MS) rmSync(dir, { recursive: true, force: true });
-    } catch { /* gone, or not to be removed: it stops no renewal */ }
+    } catch { /* gone, or it cannot be removed */ }
   }
 }
 
@@ -68,7 +72,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
   } else homes = runningHomes(root, io);
   if (!homes.length) return { status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" };
   removeLeft();
-  const dir = mkdtempSync(join(tmpdir(), "oats-renew-")), clean = () => rmSync(dir, { recursive: true, force: true });
+  const dir = mkdtempSync(join(tmpdir(), `${FOLDER}${process.pid}-`)), clean = () => rmSync(dir, { recursive: true, force: true });
   process.once("exit", clean);
   const opts = { live: true, members: true, io, remoteOptions, catalog, runningClient, shared: sharedReads(dir) };
   const agents = [];
