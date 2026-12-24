@@ -443,9 +443,13 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	}
 
 	verifyAliveAfterStart := func() error {
-		if refreshPostStartSettle > 0 {
+		settle := refreshPostStartSettle
+		if opts.quiet != nil {
+			settle = quietStartSettle
+		}
+		if settle > 0 {
 			select {
-			case <-time.After(refreshPostStartSettle):
+			case <-time.After(settle):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
@@ -467,13 +471,15 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil
 		}
 		if opts.quiet != nil {
+			opts.quiet.down = true
 			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); err != nil {
 				recordStep("start", "failed", err.Error())
-				return refuse(codeRefreshContinueFailed, "%s is stopped: it could not start again with its conversation (%v), and it is never started with an empty one; the next run tries again", agent, err)
+				return refuse(codeRefreshContinueFailed, "%s is stopped: it could not start again with its conversation (%v), and it is never started with an empty one", agent, err)
 			}
 			if err := verifyAliveAfterStart(); err != nil {
 				return err
 			}
+			opts.quiet.down = false
 			started, conversation = true, "continued"
 			recordStep("start", "started", "continued conversation; keeps name, identity, home and threads")
 			return nil

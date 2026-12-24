@@ -4,11 +4,11 @@ import "../scripts/test-file-tmpdir.mjs";
 // notice in its home, is in aweb-messaging-stream-bridge.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RuleNotices, RunnerRecord } from "../oats-package/capabilities/aweb-messaging/lib/notices.mjs";
-import { noticeOf, rememberRules, writeNotice } from "../lib/home-notices.mjs";
+import { HeldLines, RuleNotices, RunnerRecord } from "../oats-package/capabilities/aweb-messaging/lib/notices.mjs";
+import { noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
 import { hold, readRunner, recordStart, release } from "../lib/renewal-record.mjs";
 
 function home(t) {
@@ -19,7 +19,8 @@ function home(t) {
   rememberRules(dir);
   return dir;
 }
-const rules = (dir, text) => writeFileSync(join(dir, "AGENTS.md"), `# Rules\n\n## Answer\n\n${text}\n`);
+/** The kernel renders the home's rules. */
+const rules = (dir, text) => { writeFileSync(join(dir, "AGENTS.md"), `# Rules\n\n## Answer\n\n${text}\n`); recordRendered(dir); };
 const said = [];
 const say = (text) => said.push(text);
 
@@ -107,6 +108,35 @@ test("the record says whether a turn runs, and what a restart would end", (t) =>
   now += 60_000;
   runner.turn(false);
   assert.deepEqual(readRunner(dir).turn, { running: false, since: "2026-12-24T10:01:05.000Z" });
+});
+
+test("a record that cannot be written says nothing, never the old word, and the next change writes it again", (t) => {
+  const dir = home(t), runner = new RunnerRecord(dir, say), blocked = join(dir, ".oats", "live", "runner.json.tmp");
+  assert.equal(readRunner(dir).turn.running, false);
+  mkdirSync(blocked);
+  runner.begin();
+  assert.equal(readRunner(dir), null, "a turn runs, and nothing says that none does");
+  rmSync(blocked, { recursive: true });
+  runner.line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a" }] });
+  assert.deepEqual([readRunner(dir).turn.running, readRunner(dir).waits.background], [true, 1]);
+  if (process.getuid?.() === 0) return; // (no folder is closed to root)
+  const live = join(dir, ".oats", "live");
+  chmodSync(live, 0o500);
+  try { runner.turn(false); } finally { chmodSync(live, 0o700); }
+  assert.equal(readRunner(dir), null, "a file that cannot go is emptied");
+});
+
+test("the typed lines that wait are kept until their turn, and a file that is none stops nothing", (t) => {
+  const dir = home(t), file = join(dir, ".aweb-stream", "typed.json");
+  new HeldLines(dir, say).keep(["one", "two"]);
+  const lines = new HeldLines(dir, say);
+  assert.deepEqual(lines.kept, ["one", "two"]);
+  lines.keep(["two"]);
+  assert.deepEqual(new HeldLines(dir, say).kept, ["two"]);
+  lines.keep([]);
+  assert.equal(existsSync(file), false);
+  writeFileSync(file, "{");
+  assert.deepEqual(new HeldLines(dir, say).kept, []);
 });
 
 test("a Claude that does not list its background commands: after the first, nobody knows what runs", (t) => {

@@ -11,7 +11,11 @@
  *                  oats-package/capabilities/aweb-messaging/lib/notices.mjs)
  *    known.json    that turn had a result: the agent was told
  *
- *  The runner makes the last two; the kernel writes waiting.json, and known.json when there is none
+ *    rendered.json the rules that the kernel last put in the home, written with them. A notice tells
+ *                  these and never what AGENTS.md says now: the agent can write there, and a text of
+ *                  its own, or of a mail that it noted, must not come back as the machine's word
+ *
+ *  The runner makes given.json and known.json; the kernel writes waiting.json, and known.json when there is none
  *  yet. Its text is also a file of its own beside them (`rules-<id>.md`), which the notice names:
  *  only the machine writes in the home's `.oats`, so a text in a mail that looks like a notice has no
  *  such file. Every writer here holds the home's lifecycle claim. */
@@ -48,6 +52,12 @@ export function homeRules(home) {
   return { rules: readFileSync(join(home, "AGENTS.md"), "utf8"), skills };
 }
 
+export const RENDERED = join(NOTICES_DIR, "rendered.json");
+/** The bytes of rendered.json for these rules. A live swap moves them in with the files themselves. */
+export const renderedBytes = (rules) => `${JSON.stringify({ api: API, to: rules }, null, 2)}\n`;
+/** Records the rules that the kernel has just put in the home of a stopped agent. */
+export function recordRendered(home) { writeFileAtomic(join(home, RENDERED), renderedBytes(homeRules(home)), { mode: 0o600 }); }
+
 /** What waits for the agent → `{ id, at, restart }`, or null; `given` when a turn has it now. */
 export function noticeOf(home) {
   for (const [name, given] of [["waiting.json", false], ["given.json", true]]) {
@@ -73,25 +83,27 @@ function noticeText({ home, file, at, restart, changes }) {
   ].filter(Boolean).join("\n\n");
 }
 
-/** The home's rules, kept as what its agent knows, when nothing says yet what that is. Called before the
- *  first change of a home: after it, nobody can say what the agent read. */
+/** The home's rules, kept as what its agent knows, when nothing says yet what that is: the ones that the
+ *  kernel last rendered, else (a home from before that record) its files. Called before the first change
+ *  of a home: after it, nobody can say what the agent read. */
 export function rememberRules(home) {
   mkdirSync(join(home, NOTICES_DIR), { recursive: true, mode: 0o700 });
-  if (!read(home, "known.json") && !read(home, "given.json")) write(home, "known.json", { at: new Date().toISOString(), to: homeRules(home) });
+  if (!read(home, "known.json") && !read(home, "given.json")) write(home, "known.json", { at: new Date().toISOString(), to: read(home, "rendered.json")?.to ?? homeRules(home) });
 }
 
-/** Brings the home's notice up to what the home is now → `{ id, file, changes, restart }`, or null when
+/** Brings the home's notice up to what the kernel last rendered into it → `{ id, file, changes, restart }`, or null when
  *  there is nothing to tell. `restart`: `{ at }` when its program was started again. `stopped`: no
  *  program runs, so a notice that a turn had is one that a stop cut, and it is told again. Running it
  *  twice leaves the same one notice. */
 export function writeNotice(home, { restart = null, stopped = false, now = () => new Date().toISOString() } = {}) {
   if (stopped && read(home, "known.json")) rmSync(pathOf(home, "given.json"), { force: true });
   rememberRules(home);
-  const to = homeRules(home);
+  const rendered = read(home, "rendered.json")?.to;
   // The runner may take waiting.json for a turn while this reads: what the agent knows is then
   // another, and the notice is made again from that.
   for (;;) {
     const known = read(home, "given.json") ?? read(home, "known.json");
+    const to = rendered ?? known.to;
     const old = read(home, "waiting.json");
     const again = restart ?? old?.restart ?? null;
     const rules = ruleChanges(known.to.rules, to.rules), skills = skillChanges(known.to.skills, to.skills);

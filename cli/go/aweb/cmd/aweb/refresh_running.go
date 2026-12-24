@@ -62,6 +62,10 @@ Exit codes of --live and --when-quiet: 0 done, 1 failed for one agent or more, 2
 // restarts. A timer's run has a limit, and the next run does the rest.
 var quietRestartBudget = 3 * time.Minute
 
+// quietStartSettle is how long a new program must live before the next agent is
+// stopped: one that cannot load its conversation or sign in ends within seconds.
+var quietStartSettle = 5 * time.Second
+
 // continueRetryWait is the wait before the second try of a start with the
 // conversation.
 var continueRetryWait = 3 * time.Second
@@ -132,6 +136,8 @@ type restRow struct {
 	// Turn: it may wait for something that the restart ends, so it gets a turn.
 	Turn    bool     `json:"turn"`
 	Reasons []string `json:"reasons"`
+	// down: this run left it with no program that runs (refreshAgent sets it).
+	down bool
 }
 
 func runRunningRefresh(ctx context.Context, out, errOut io.Writer, args []string, r runningRefresh) error {
@@ -224,13 +230,37 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		return nil, fmt.Errorf("parse the agents that need a restart: %w", err)
 	}
 	answer := &runningRefreshOutput{Status: "nothing", Reason: "no agent needs a restart"}
-	begun := time.Now()
+	// An agent that an earlier run left with no program comes first, and alone: it can be the sign
+	// that no program starts here now, and then each further stop would end one more agent.
+	unfinished := func(row restRow) bool { return row.Stopped && row.Due }
+	slices.SortStableFunc(rest.Agents, func(a, b restRow) int {
+		switch {
+		case unfinished(a) == unfinished(b):
+			return 0
+		case unfinished(a):
+			return -1
+		default:
+			return 1
+		}
+	})
+	begun, wait := time.Now(), ""
 	for _, row := range rest.Agents {
 		if !row.Needs {
 			continue
 		}
 		answer.Reason = "no agent that needs a restart is due"
-		answer.Agents = append(answer.Agents, restartWhenQuiet(ctx, fw, out, errOut, r, row, time.Since(begun) < quietRestartBudget))
+		switch {
+		case wait != "":
+		case time.Since(begun) >= quietRestartBudget:
+			wait = "it is due, and the time of this run is over: the next run restarts it"
+		case !row.Stopped && slices.ContainsFunc(rest.Agents, unfinished):
+			wait = "it is due, and a restart that did not end comes first: the next run restarts it"
+		}
+		agent := restartWhenQuiet(ctx, fw, out, errOut, r, &row, wait)
+		answer.Agents = append(answer.Agents, agent)
+		if row.down {
+			wait = "it is due, and " + row.Agent + " did not start again: no further agent is stopped in this run"
+		}
 	}
 	fault := false
 	for _, agent := range answer.Agents {
@@ -247,9 +277,9 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 	return answer, nil
 }
 
-// restartWhenQuiet restarts one agent when it is due. `inTime`: this run still
-// begins restarts.
-func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Writer, r runningRefresh, row restRow, inTime bool) refreshedAgent {
+// restartWhenQuiet restarts one agent when it is due. `wait`: why this run
+// begins no further restart, or "".
+func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Writer, r runningRefresh, row *restRow, wait string) refreshedAgent {
 	agent := refreshedAgent{Agent: row.Agent, Status: "waiting", Reason: row.Reason, Restart: row.Reasons}
 	switch {
 	case row.Failed:
@@ -257,8 +287,8 @@ func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		return agent
 	case !row.Due:
 		return agent
-	case !inTime:
-		agent.Reason = "it is due, and the time of this run is over: the next run restarts it"
+	case wait != "":
+		agent.Reason = wait
 		return agent
 	}
 	begun := time.Now()
@@ -268,7 +298,7 @@ func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		unreachable = unreachable || sourcesUnreachable(err)
 		return raw, err
 	}}
-	done, err := refreshAgent(ctx, seen, out, errOut, row.Agent, refreshOptions{dir: r.dir, home: r.home, jsonOutput: r.jsonOutput, quiet: &row})
+	done, err := refreshAgent(ctx, seen, out, errOut, row.Agent, refreshOptions{dir: r.dir, home: r.home, jsonOutput: r.jsonOutput, quiet: row})
 	var held *notDueError
 	switch {
 	case errors.As(err, &held):
@@ -281,6 +311,10 @@ func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		agent.Status, agent.Reason = "failed", oneLine(err.Error())
 		if unreachable {
 			agent.Reason, agent.Code = "sources unreachable: "+agent.Reason, codeSourcesUnreachable
+		}
+		if row.down {
+			// Never "the next run mends it": somebody must look at a program that does not start.
+			agent.Reason, agent.Code = agent.Reason+" (it is stopped: the next run starts it with its conversation)", ""
 		}
 	default:
 		agent.Status, agent.Reason, agent.Steps = "restarted", row.Why, done.Steps

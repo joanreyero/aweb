@@ -715,7 +715,9 @@ Its limits:
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
   changes none. A mail with the same text stays inside its own tag: a
-  `</channel>` in its body is escaped, so it ends nothing.
+  `</channel>` in its body, in any case of its letters, is escaped, so it ends
+  nothing. In a typed line and in the start's prompt, `<channel` and
+  `</channel` are escaped too: only the bridge writes such a tag.
 - **What a restart would end.** The bridge writes in `.oats/live/runner.json`
   whether a turn runs and since when, how many background commands and monitors
   Claude lists (`background_tasks_changed`), how many timers the agent set and
@@ -723,7 +725,9 @@ Its limits:
   (`ScheduleWakeup`). A Claude that lists no background commands makes that
   number unknown. While the kernel holds the next turn
   ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
-  what comes waits in the home.
+  what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
+  until its turn starts. When `runner.json` cannot be written, the bridge removes
+  it: nothing said is not quiet, and an old word could be.
 - **A turn that a stop cuts.** A stop, a refresh or a crash can end Claude
   after it took a mail and before the turn's result. The mail is not given
   again, so the bridge keeps the turn instead:

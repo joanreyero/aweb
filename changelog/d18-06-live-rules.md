@@ -8,4 +8,5 @@
   for one agent or more, 2 for a wrong use, 3 with nothing to do (also where no
   deployment is) and 4 when `AWEB_LIVE_RULES=off` stops them, and `--json` names
   each agent. `aweb status` says for each running agent whether its rules are
-  current.
+  current. An ordinary `aweb refresh AGENT` whose plan changed before the stop
+  plans once more, where it ended with `E_PLAN_STALE`.

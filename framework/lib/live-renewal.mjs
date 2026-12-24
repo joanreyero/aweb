@@ -13,15 +13,15 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { claimHomeFor, inspectInstanceSession, listInstances, rebaseRetirementBaselineAround, releaseHomeClaim } from "./core.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
-import { hasNotices, homeRules, rememberRules, writeNotice } from "./home-notices.mjs";
+import { hasNotices, homeRules, RENDERED, renderedBytes, rememberRules, writeNotice } from "./home-notices.mjs";
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
-import { finishSwap, LIVE_DIR, swapBegun, swapRows } from "./live-swap.mjs";
+import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, UNTOLD } from "./renewal-record.mjs";
@@ -32,7 +32,7 @@ export const SOURCES_UNREACHABLE = "sources_unreachable", AGENT_BUSY = "busy";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const oneLine = (error) => String(error?.message ?? error).split("\n")[0].trim();
-const BUSY = new Set(["E_LIFECYCLE_BUSY", "E_SESSION_START_BUSY"]);
+const BUSY = new Set(["E_LIFECYCLE_BUSY", "E_SESSION_START_BUSY", "home-moved"]);
 /** How long a renewal waits for the homes that another command has: a restart takes less. */
 const BUSY_MS = 45_000, BUSY_LOOK_MS = 500;
 
@@ -153,7 +153,7 @@ export function mendSwap(name, home) {
 
 /** The home's new files, whole, beside the old ones → `{ dir, next }`; `next` is its record. */
 async function stage(home, plan) {
-  const dir = join(home, LIVE_DIR, `staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const dir = join(home, LIVE_DIR, stagingName(randomBytes(4).toString("hex")));
   mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });
   try {
     const tx = await stageMaterialize(plan.resolution, home, { replace: true, staging: dir, existingModules: plan.existingModules, soulAgentsMd: plan.soulAgentsMd, blocks: plan.blocks, workBriefing: plan.workBriefing, lock: plan.lock });
@@ -171,30 +171,34 @@ function swapStaged(home, plan, { dir, next }) {
   const merged = { ...now };
   for (const key of new Set([...Object.keys(plan.meta), ...Object.keys(next)])) {
     if (same(plan.meta[key], next[key])) continue;
-    if (!same(plan.meta[key], now[key])) throw new Error(`the record of ${plan.plan.instance} changed (${key}) while its new files were made; the next run makes them again`);
+    if (!same(plan.meta[key], now[key])) throw Object.assign(new Error(`the record of ${plan.plan.instance} changed (${key}) while its new files were made; the next run makes them again`), { code: "home-moved" });
     if (next[key] === undefined) delete merged[key]; else merged[key] = next[key];
   }
   const digest = (path) => (existsSync(path) ? contentDigest(path, { allowSymlinks: OATS_ALIAS_SYMLINK }) : null);
   const rows = [], from = [];
-  const tree = (path, staged) => {
+  // A part goes only when the new record does not name it: a staged one that is not there is a fault.
+  const tree = (path, staged, named) => {
     const new_ = digest(staged);
+    if (named !== (new_ !== null)) throw new Error(`the new files of ${plan.plan.instance} are not whole (${path}): nothing was changed`);
     if (new_ === digest(join(home, path))) return;
     rows.push(new_ === null ? { path, gone: true } : { path });
     from.push(staged);
   };
-  for (const id of new Set([...Object.keys(plan.meta.modules), ...Object.keys(next.modules)])) tree(join(".oats", "modules", id), join(dir, "modules", id));
-  const skills = homeRules(home).skills;
-  for (const name of new Set([...Object.keys(skills), ...next.skills.map((skill) => skill.name)])) tree(join(".agents", "skills", name), join(dir, "skills", name));
+  for (const id of new Set([...Object.keys(plan.meta.modules), ...Object.keys(next.modules)])) tree(join(".oats", "modules", id), join(dir, "modules", id), id in next.modules);
+  const skills = new Set(next.skills.map((skill) => skill.name));
+  for (const name of new Set([...Object.keys(homeRules(home).skills), ...skills])) tree(join(".agents", "skills", name), join(dir, "skills", name), skills.has(name));
   if (existsSync(join(home, ".oats", "previous"))) { rows.push({ path: join(".oats", "previous"), gone: true }); from.push(null); }
-  const file = (path, text) => {
-    if (text === readFileSync(join(home, path), "utf8")) return;
-    const staged = join(dir, `${path}.next`);
+  const file = (path, text, mode = statSync(join(home, path)).mode & 0o777) => {
+    if (existsSync(join(home, path)) && text === readFileSync(join(home, path), "utf8")) return;
+    const staged = join(dir, `${basename(path)}.next`);
     writeFileSync(staged, text);
-    chmodSync(staged, statSync(join(home, path)).mode & 0o777);
+    chmodSync(staged, mode);
     rows.push({ path, file: true });
     from.push(staged);
   };
-  file("AGENTS.md", readFileSync(join(dir, "AGENTS.md"), "utf8"));
+  const rules = readFileSync(join(dir, "AGENTS.md"), "utf8");
+  file(RENDERED, renderedBytes({ rules, skills: Object.fromEntries([...skills].sort().map((name) => [name, digest(join(dir, "skills", name))])) }), 0o600);
+  file("AGENTS.md", rules);
   file("instance.json", `${JSON.stringify(merged, null, 2)}\n`);
   mkdirSync(join(dir, "new"), { mode: 0o700 });
   from.forEach((staged, n) => { if (!rows[n].gone) renameSync(staged, join(dir, "new", String(n))); });

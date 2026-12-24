@@ -20,9 +20,9 @@ import (
 // answer of its nth call.
 func restingOats(t *testing.T, answers map[string]string) (logPath string) {
 	t.Helper()
-	prevSettle, prevRetry := refreshPostStartSettle, continueRetryWait
-	refreshPostStartSettle, continueRetryWait = 0, 0
-	t.Cleanup(func() { refreshPostStartSettle, continueRetryWait = prevSettle, prevRetry })
+	prevSettle, prevRetry := quietStartSettle, continueRetryWait
+	quietStartSettle, continueRetryWait = 0, 0
+	t.Cleanup(func() { quietStartSettle, continueRetryWait = prevSettle, prevRetry })
 	dir := t.TempDir()
 	all := map[string]string{
 		"instance upgrade": `{"ok":true,"result":` + planOf("") + `}`,
@@ -344,6 +344,41 @@ func TestRefreshWhenQuietEndsARestartThatWasKilled(t *testing.T) {
 	want := []string{"instance rest --running", "instance upgrade dev-1 --members --plan", "start dev-1 --continue --no-turn", "status"}
 	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls %q", got)
+	}
+}
+
+func TestRefreshWhenQuietStopsNoFurtherAgentWhenOneDoesNotStart(t *testing.T) {
+	first, second := dueRow("dev-1", `,"program":true`), dueRow("dev-2", `,"program":true`)
+	dead := `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false},{"instance":"dev-2","running":true}]}]}`
+	logPath := restingOats(t, map[string]string{
+		"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
+		"status --json": dead,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+	if code != 1 || doc.Code != "" || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "it is stopped: the next run starts it") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	if doc.Agents[1].Status != "waiting" || !strings.Contains(doc.Agents[1].Reason, "dev-1 did not start again") {
+		t.Fatalf("%+v", doc.Agents[1])
+	}
+	for _, call := range calls(t, logPath) {
+		if strings.HasPrefix(call, "stop dev-2") || strings.HasPrefix(call, "instance rest dev-1 --release") {
+			t.Fatalf("calls %q", call)
+		}
+	}
+
+	// The next run starts the one that is down, and stops nobody, whether or not it lives.
+	logPath = restingOats(t, map[string]string{
+		"instance rest --running": restRows(second, dueRow("dev-1", `,"why":"unfinished","stopped":true`)), "instance rest dev-2 --hold": holdAnswer(second),
+	})
+	code, doc = runJSON(t, "refresh", "--when-quiet", "--all")
+	if code != 0 || doc.Agents[0].Agent != "dev-1" || doc.Agents[0].Status != "restarted" || doc.Agents[1].Status != "waiting" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	for _, call := range calls(t, logPath) {
+		if strings.HasPrefix(call, "stop") {
+			t.Fatalf("calls %q", call)
+		}
 	}
 }
 

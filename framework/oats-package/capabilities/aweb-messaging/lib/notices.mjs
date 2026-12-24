@@ -14,11 +14,15 @@
  *
  * A file that cannot be read or written is said, and never stops the bridge.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const RULES_NOTICE = "rules_changed";
 const API = 1;
+
+/** A text that starts a turn and is not the bridge's own, with no tag of the channel's in it: only the
+ *  bridge and the machine write one, so a typed line in the form of a notice stays a typed line. */
+export const untagged = (text) => text.replace(/<(\/?channel)/gi, "<\\$1");
 
 const read = (file) => {
   try {
@@ -64,6 +68,24 @@ export class RuleNotices {
   }
 }
 
+/** The lines typed while the kernel holds the next turn, `.aweb-stream/typed.json`: the restart ends the
+ *  program that has them, and the next one gives them. A line goes from it when its turn starts. */
+export class HeldLines {
+  constructor(home, say) { this.dir = join(home, ".aweb-stream"); this.file = join(this.dir, "typed.json"); this.say = say; this.kept = this.load(); }
+  load() {
+    const { lines } = read(this.file) ?? {};
+    return Array.isArray(lines) ? lines.filter((line) => typeof line === "string" && line) : [];
+  }
+  keep(lines) {
+    if (JSON.stringify(lines) === JSON.stringify(this.kept)) return;
+    try {
+      if (lines.length) { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); write(this.file, { lines }); }
+      else rmSync(this.file, { force: true });
+      this.kept = lines;
+    } catch (error) { this.say(`the typed lines that wait could not be written in the home (${error.message}): a restart loses them`); }
+  }
+}
+
 /** Tools of Claude Code whose timer lives in the program and ends with it. */
 const TIMER = "CronCreate", TIMER_GONE = "CronDelete", WAKE = "ScheduleWakeup";
 const TIMER_TOOLS = new Set([TIMER, TIMER_GONE, WAKE]);
@@ -77,16 +99,23 @@ export class RunnerRecord {
     this.say = say;
     this.now = now;
     this.startedAt = now();
-    this.value = { notices: true, pid: process.pid, turn: { running: false, since: this.time() }, waits: { background: 0, timers: 0, wakeAt: null } };
+    this.value = { notices: true, turn: { running: false, since: this.time() }, waits: { background: 0, timers: 0, wakeAt: null } };
     this.calls = new Map();
     this.lists = false;
     this.save();
   }
   time(at = this.now()) { return new Date(at).toISOString(); }
+  /** An old word is worse than none: it can say that a working agent is quiet. So when a write fails the
+   *  file goes, or is emptied where it cannot go, and the next change writes it again. */
   save() {
     if (!this.on) return;
-    try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); write(join(this.dir, "runner.json"), this.value); }
-    catch (error) { this.on = false; this.say(`what this program does could not be written in the home, and is not tried again: ${error.message}`); }
+    const file = join(this.dir, "runner.json");
+    try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); write(file, this.value); this.failed = false; }
+    catch (error) {
+      if (!this.failed) this.say(`what this program does could not be written in the home: ${error.message}`);
+      this.failed = true;
+      try { rmSync(file, { force: true }); } catch { try { truncateSync(file); } catch { /* nothing can be written here, and so no hold: nobody stops this program for a restart */ } }
+    }
   }
 
   /** A turn starts now, unless the kernel holds it → how long it holds it (ms), 0 when the turn may

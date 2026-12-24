@@ -298,8 +298,12 @@ nothing new does nothing.
   next turn ([The stream form](aweb-messaging.md#the-stream-form)). It wakes no
   agent. A change of more than about 8,000 tokens names its parts only, and
   tells the agent to read them in its home.
+- **Only the kernel's own text is told.** The kernel keeps what it last rendered
+  (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
+  and the skills as they are now: the agent can write there, and a text that it
+  noted from a mail must not come back as a rule.
 - **Several changes are one notice:** the difference between what the agent was
-  last told and what its home says now. A change that was taken back before the
+  last told and what the kernel rendered last. A change that was taken back before the
   agent's next turn is no notice.
 - **A home is never half new.** The new files are made beside the old ones, and
   a journal swaps them, in some milliseconds. A SIGTERM waits for the end of the
@@ -369,8 +373,12 @@ What an agent needs is what the last renewal recorded, so run `--live` first.
   when, and that its timers and background commands ended. A quiet agent gets
   no turn for it (`oats start --continue --no-turn`). One that can have had a
   timer or a background command gets a turn, so that it can start it again.
-- **A restart that was killed** after the stop is finished by the next run: the
-  hold stays in the home until the program started. A stop by hand ends it.
+- **A restart that was killed** after the stop, or whose new program died, is
+  finished by the next run: the hold stays in the home until a run finds the
+  program alive. A stop by hand ends it.
+- **A program that does not start stops no other agent.** The new program must
+  live for some seconds before the next agent is stopped. When it does not, the
+  run stops nobody else, and the next run first starts that one again.
 
 `oats instance rest (<instance> | --running)` only says which agents need a
 restart, which are due, and why the others are not.

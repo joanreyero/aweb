@@ -6,9 +6,10 @@
  *    runner.json   written by what runs the agent (the stream bridge): that it gives notices, whether a
  *                  turn runs and since when, and what the agent waits for (timers, background commands).
  *                  A start removes it, so it is always of the program that runs now
- *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. It
- *                  goes when the program started again, so one that is past its time in a home where
- *                  nothing runs says that a restart died between its stop and its start */
+ *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. The
+ *                  start with the conversation marks it (`started`), and it goes when, past its time, the
+ *                  program is found to run. So one that is past its time in a home where nothing runs
+ *                  says that a restart died before its start, or its new program after it */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOf } from "./home-notices.mjs";
@@ -88,17 +89,25 @@ export function hold(home, now = Date.now()) {
   catch (error) { if (error.code === "EEXIST") return false; throw error; }
   return true;
 }
-/** Whether a restart holds the home now. */
-export function held(home, now = Date.now()) { return Date.parse(read(home, "hold.json")?.until) > now; }
+/** Whether a restart holds the home now, and did not start its program yet. */
+export function held(home, now = Date.now()) {
+  const value = read(home, "hold.json");
+  return Date.parse(value?.until) > now && !value.started;
+}
+/** The restart started the program: from now a stop is somebody's, and a program that is gone died. */
+export function markStarted(home, at) {
+  const value = read(home, "hold.json");
+  if (value) write(home, "hold.json", { ...value, started: at });
+}
 export function release(home) { rmSync(join(home, LIVE_DIR, "hold.json"), { force: true }); }
-/** Whether a hold is past its time: its restart died, or never came. */
+/** Whether a hold is past its time: its restart died, its new program died, or it never came. */
 export function holdOver(home, now = Date.now()) {
   const held = read(home, "hold.json");
   return held !== null && !(Date.parse(held.until) > now);
 }
-/** Somebody stopped the home: a restart that never came starts it no more. The restart's own stop comes
- *  inside its time, and leaves the hold. */
-export function dropHold(home) { if (holdOver(home)) release(home); }
+/** Somebody stopped the home: a restart that never came, or that ended, starts it no more. The restart's
+ *  own stop comes inside its time and before its start, and leaves the hold. */
+export function dropHold(home) { if (!held(home)) release(home); }
 
 /** The status row's `rules` of an agent that runs:
  *    state    "current", "waiting" (it is told at its next turn), "restart" (a part of it is old until

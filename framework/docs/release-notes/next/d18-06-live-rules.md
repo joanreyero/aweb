@@ -30,5 +30,8 @@
 - `aweb.messaging`'s stream bridge gives the notice, holds the next turn while
   a restart is near, and says in `.oats/live/runner.json` whether a turn runs
   and what the agent waits for ([The stream form](../aweb-messaging.md#the-stream-form)).
+- A typed line and a start's prompt reach the agent with `<channel` and
+  `</channel` escaped, and a mail's body with `</channel` escaped in any case of
+  its letters: nothing but the bridge writes such a tag.
 - A start with the conversation, behind that bridge, no longer watches 20
   seconds for a dialog of Claude's screen: there is no screen.

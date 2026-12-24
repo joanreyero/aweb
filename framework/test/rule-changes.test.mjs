@@ -8,9 +8,9 @@ const where = { rulesFile: "/home/a/AGENTS.md", skillFile: (name) => `/home/a/.a
 const told = (before, after, skills = []) => renderChanges({ rules: ruleChanges(before, after), skills }, where);
 
 test("a text is read as parts: each heading with its path, in the block of its capability", () => {
-  const text = `# weasley\n\nYou build.\n\n## Where\nHere.\n\n${block("acme.rules", "## Mail (`acme.rules`)\n\n### Send\nAlways.\n\n```sh\n# not a heading\nrun\n```")}`;
+  const text = `# dev\n\nYou build.\n\n## Where\nHere.\n\n${block("acme.rules", "## Mail (`acme.rules`)\n\n### Send\nAlways.\n\n```sh\n# not a heading\nrun\n```")}`;
   assert.deepEqual(ruleParts(text).map(({ from, path }) => [from, path.join(" > ")]), [
-    [null, "weasley"], [null, "weasley > Where"], ["acme.rules", "Mail (`acme.rules`) > Send"],
+    [null, "dev"], [null, "dev > Where"], ["acme.rules", "Mail (`acme.rules`) > Send"],
   ]);
   assert.match(ruleParts(text)[2].text, /# not a heading/);
 });

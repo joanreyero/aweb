@@ -7,7 +7,8 @@
  *     would end. What runs the agent says so (runner.json); for a program that says nothing, nobody knows
  *     whether it waits for something, and it does not count as quiet;
  *   - or has needed the restart for a day, and is between two turns;
- *   - or was stopped for its restart and never started: that restart was killed (hold.json).
+ *   - or was stopped for its restart and does not run: that restart was killed, or its new program died
+ *     (hold.json).
  *  An agent whose conversation cannot be loaded is never due: a restart would begin an empty one. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,8 +54,8 @@ export function restRow({ name, home }, now = Date.now()) {
   return { ...row, due: true, why: quiet ? "quiet" : "overdue", turn: waits !== false };
 }
 
-/** The row of a home where nothing runs because its restart was killed after the stop: only the start is
- *  left of it. */
+/** The row of a home where nothing runs because its restart was killed after the stop, or its new program
+ *  died: only the start is left of it. */
 function unfinishedRow({ name, home }, now = Date.now()) {
   const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")), restart = readRenewal(home)?.restart;
   const row = { agent: name, needs: true, stopped: true, since: restart?.since ?? null, reasons: restart?.reasons ?? [], due: false };
@@ -66,7 +67,12 @@ function unfinishedRow({ name, home }, now = Date.now()) {
 /** The rows of one agent, or of every one of the deployment, that runs or was stopped for a restart that
  *  did not end. */
 export function restRows(ctx, root, { name = null, home, io } = {}) {
+  // A home that cannot be read, or whose swap cannot be finished, is that agent's row and nobody else's.
   const row = (one, running) => {
+    try { return rowsOf(one, running); }
+    catch (error) { return [{ agent: one.name, needs: true, due: false, failed: true, reasons: readRenewal(one.home)?.restart?.reasons ?? [], reason: String(error?.message ?? error).split("\n")[0] }]; }
+  };
+  const rowsOf = (one, running) => {
     if (!running) return holdOver(one.home) ? [unfinishedRow(one)] : [];
     // A hold that its restart left behind holds nothing: gone, a later stop is only a stop.
     if (holdOver(one.home)) release(one.home);

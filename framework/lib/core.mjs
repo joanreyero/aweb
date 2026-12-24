@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { dropHold, recordStart, release as releaseHold } from "./renewal-record.mjs";
+import { dropHold, markStarted, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -9096,7 +9096,8 @@ function startSession(home, o) {
   // voids the claims of the session it replaced; its adoption only completes a log it missed.
   // The planned recipe names the configuration (null: the bare harness), never the recorded recipe's.
   recordStartBoundary(realHome, { startId: id, startedAt, harness: launchPlan?.harness || harness, backend: "tmux", launchConfig: launchPlan?.recipe.launchConfig ?? null, phase: o.restart ? "restart" : "start" });
-  releaseHold(realHome);
+  // (A restart's hold stays until its program is seen to live: lib/renewal-record.mjs.)
+  if (o.continue === true) markStarted(realHome, startedAt); else releaseHold(realHome);
   // Keep launch evidence until the command exits or the target disappears.
   // A transient child (for example the native-start recorder) is not proof that startup
   // has finished. A later start reconciles the receipt without a watcher.

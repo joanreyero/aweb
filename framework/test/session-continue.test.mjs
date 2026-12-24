@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation without changing `--resume`'s `E_RESUME_NOT_LOST` contract. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -162,7 +162,7 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   const logFile = join(fx.base, "stream-args.log"), wrapperBin = join(fx.env.PATH.split(":")[0], "claude-stream");
   // The stand-in says what the bridge says of itself: it gives notices, and does nothing for two hours.
   const runner = JSON.stringify({ api: 1, notices: true, pid: 1, turn: { running: false, since: new Date(Date.now() - 2 * 3_600_000).toISOString() }, waits: { background: 0, timers: 0, wakeAt: null } });
-  writeFileSync(wrapperBin, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\necho "$* [$last]" >> "${logFile}"\nmkdir -p .oats/live\necho '${runner}' > .oats/live/runner.json\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
+  writeFileSync(wrapperBin, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\necho "$* [$last]" >> "${logFile}"\nmkdir -p .oats/live\necho '${runner}' > .oats/live/runner.json\n[ -e "${join(fx.base, "die")}" ] && sleep 1 && exit 1\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
   chmodSync(wrapperBin, 0o755);
   const oats = (...args) => {
     const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
@@ -205,8 +205,10 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.deepEqual([left.due, left.why, left.stopped, left.turn], [true, "unfinished", true, false]);
   const again = oats("start", "seat", "--continue", "--no-turn");
   assert.equal(again.resume.sessionId, sid);
-  assert.equal(existsSync(live("hold.json")), false, "the start ends the hold");
   await launched(2);
+  assert.equal(existsSync(live("hold.json")), true, "a start does not say that the program lives");
+  assert.deepEqual(oats("instance", "rest", "--running").agents.map((row) => row.why), ["quiet"]);
+  assert.equal(existsSync(live("hold.json")), false, "the next run found it running: the restart is over");
   assert.match(launches().at(-1), new RegExp(`--resume ${sid} .*\\[\\]$`), "it starts with no prompt, so with no turn");
   const { text } = JSON.parse(readFileSync(live("notices/waiting.json"), "utf8"));
   assert.match(text, /^Your program was started again at .* with your conversation/);
@@ -217,6 +219,20 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
   await launched(3);
   assert.equal(launches().length, 3);
+
+  // The new program dies after its start: the next run finds the home, and starts it again.
+  oats("stop", "seat");
+  late();
+  writeFileSync(join(fx.base, "die"), "");
+  oats("start", "seat", "--continue", "--no-turn");
+  const runs = () => JSON.parse(spawnSync(process.execPath, [CLI, "status", "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" }).stdout).agents.flatMap((agent) => agent.instances)[0].running;
+  for (const end = Date.now() + 60_000; runs();) assert.ok(Date.now() < end, "it did not die");
+  const [dead] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([dead.due, dead.why, dead.stopped], [true, "unfinished", true]);
+  rmSync(join(fx.base, "die"));
+  const starts = launches().length;
+  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  await launched(starts + 1);
 
   // Somebody's stop is a stop: a hold that a dead restart left does not start the agent again.
   late();

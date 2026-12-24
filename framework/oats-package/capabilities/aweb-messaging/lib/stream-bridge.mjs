@@ -58,7 +58,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { RuleNotices, RunnerRecord, RULES_NOTICE } from "./notices.mjs";
+import { HeldLines, RuleNotices, RunnerRecord, RULES_NOTICE, untagged } from "./notices.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
  *  launch runs the bridge, and then passes Claude no channel (isStreamBridge). */
@@ -333,7 +333,7 @@ const attribute = (value) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").repla
 export function awakeningTurn({ kind, content, meta }) {
   const attributes = Object.entries({ type: kind, ...meta }).filter(([name]) => /^[a-z_]+$/.test(name))
     .map(([name, value]) => ` ${name}="${attribute(value)}"`).join("");
-  return `<channel source="aweb"${attributes}>\n${content.replaceAll("</channel", "<\\/channel")}\n</channel>`;
+  return `<channel source="aweb"${attributes}>\n${content.replace(/<\/channel/gi, "<\\/channel")}\n</channel>`;
 }
 
 /** What the turn's text answers, or null when it answers nothing: a mail that was read. Drafts
@@ -732,7 +732,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   const scratch = mkdtempSync(join(tmpdir(), "aweb-stream-"));
   const unsent = join(cwd, ".aweb-stream", "unsent");
   const cutTurns = join(cwd, ".aweb-stream", "cut");
-  const notices = new RuleNotices(cwd, say), runner = new RunnerRecord(cwd, say, now);
+  const notices = new RuleNotices(cwd, say), runner = new RunnerRecord(cwd, say, now), lines = new HeldLines(cwd, say);
   const store = new WaitingStore(join(cwd, ".aweb-stream", "waiting"), say);
   // The texts lost before a tool call. Where Claude was asked for its reasoning's summaries, a
   // thinking block with text is mostly reasoning, and the bridge does not look for one.
@@ -814,7 +814,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The kernel holds the next turn: it restarts this program in a moment. When that restart does not
     // come, the turn starts.
     let holdTimer = null;
+    const typedTurn = (text) => ({ label: "typed here: its text reaches nobody", target: null, read: null, input: untagged(text), typed: text });
+    const keepTyped = () => lines.keep(turns.filter((turn) => turn.typed).map((turn) => turn.typed));
     const waitForRestart = (ms) => {
+      keepTyped();
       if (holdTimer) return;
       say("a restart is near: the next turn waits for it");
       holdTimer = setTimer(() => { holdTimer = null; startNext(); }, Math.min(ms, HOLD_LOOK_MS));
@@ -830,6 +833,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // The start's own prompt first, then the seat's person's messages, then the others: each
       // in the order they were sent.
       const [turn] = turns.splice(nextTurn(turns, humanId), 1);
+      if (lines.kept.length) keepTyped();
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId);
       if (thread) {
@@ -1461,7 +1465,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         typedTimer = null;
         const text = typed.join("\n").trim();
         typed = [];
-        if (text) enqueue({ label: "typed here: its text reaches nobody", target: null, read: null, input: text });
+        if (text) enqueue(typedTurn(text));
       }, TYPED_SETTLE_MS);
     });
     typedLines.on("error", () => {});
@@ -1593,7 +1597,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     checkEcho();
     const askWait = setTimer(() => { retryTimers.delete(askWait); if (!asked) { asked = true; startNext(); } }, PERSON_WAIT_MS);
     retryTimers.add(askWait);
-    if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: launch.prompt, prompt: true });
+    if (launch.prompt.trim()) enqueue({ label: "the first task: its text reaches nobody", target: null, read: null, input: untagged(launch.prompt), prompt: true });
+    for (const text of lines.kept) enqueue(typedTurn(text));
     // What an earlier run of the bridge in this home held when it stopped: the messages that
     // waited are given to Claude now, after the start's own prompt, with the new ones, in the
     // order they were sent (the person's first); the messages that Claude took are only marked read.

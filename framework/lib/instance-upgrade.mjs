@@ -84,7 +84,7 @@ import { parseConfigData } from "./config-data.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { runningClient } from "./seat-settings.mjs";
 import { isFrameworkPair } from "./framework-pair.mjs";
-import { rememberRules, writeNotice } from "./home-notices.mjs";
+import { recordRendered, rememberRules, writeNotice } from "./home-notices.mjs";
 import { finishSwap } from "./live-swap.mjs";
 import { recordUpgraded } from "./renewal-record.mjs";
 
@@ -2465,6 +2465,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       receipt.steps.baseline = true;
       save();
     }
+    recordRendered(home);
     const complete = {
       ...receipt,
       status: "complete",
