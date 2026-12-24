@@ -147,13 +147,24 @@ export function threadsClose(cwd) {
  *  what it has read (CARD_WITHIN), so that a slow read of a part is said as not known. */
 export const CARD_WAIT_MS = 2000;
 const CARD_WITHIN = "1700ms";
+/** Of how many threads the one line of the last card is kept. */
+const REMEMBERED_BRIEFS = 50;
 /** The time for the card of a turn's end, which nothing waits for. */
 const END_CARD_WITHIN = "20s";
-/** The card of the thread, as the agent gets it after the mail: `text` is the client's. */
+/** The card's text at a turn's start, from the client's answer (`aweb thread card --turn --json`), or
+ *  "" where threads do not close by themselves. What the client could not read in the time it had is
+ *  not in it: then `before`, the one line kept from the end of the last turn in the thread, follows. */
+export function startOf(answer, before = "") {
+  let value;
+  try { value = JSON.parse(answer); } catch { return ""; }
+  if (value?.threads_close_by_themselves !== true || typeof value.text !== "string" || !value.text.trim()) return "";
+  return before && value.card?.cannot_tell?.length ? `${value.text.trim()}\nWhen your last turn here ended: ${before}` : value.text.trim();
+}
+/** The card of the thread, as the agent gets it after the mail. */
 export const cardNotice = (text) => `<channel source="aweb" type="channel" notice="thread_card">\n${text.trim().replaceAll("</channel", "<\\/channel")}\n</channel>`;
 /** The one line at the end of a turn after which nothing is owed in its thread. */
 export const closesNotice = (conversationId) => `<channel source="aweb" type="channel" notice="thread_closes" conversation_id="${conversationId}">\nThis thread closes now. To keep it, ask a question or name its Task.\n</channel>`;
-/** What the card says at a turn's end (`aweb thread card --turn --json`): "off" where threads do not
+/** What the card says at a turn's end: "off" where threads do not
  *  close by themselves, "closes" when nothing is owed in the thread and it did not move, "stays" when
  *  something is, and null when that cannot be told. */
 export function endOf(answer) {
@@ -831,8 +842,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // back. Resolves with the client's answer, or null when it failed, came after `waitMs`, or the
     // bridge ended before it (cardReads).
     const cardReads = new Set();
-    const readCard = (conversationId, args, waitMs) => new Promise((resolve) => {
-      const child = spawnChild(seat.client, clientArgs(["thread", "card", "--turn", "--conversation-id", conversationId, ...args]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const readCard = (conversationId, within, waitMs) => new Promise((resolve) => {
+      const child = spawnChild(seat.client, clientArgs(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       let diagnostic = "", bytes = 0, settled = false;
       const out = [];
       const done = (answer, why) => {
@@ -896,7 +907,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const next = current;
       if (thread && !next.gateTurn && !next.short && threadsClose(cwd)) {
         next.ready = false;
-        readCard(thread, ["--within", CARD_WITHIN], cardWaitMs).then((card) => { next.card = card?.trim() ?? ""; next.ready = true; give(); });
+        readCard(thread, CARD_WITHIN, cardWaitMs).then((answer) => { next.card = startOf(answer, briefs.get(thread)); next.ready = true; give(); });
       }
       give();
     };
@@ -1002,14 +1013,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // The end of a turn, after its reply: today's gate, or, where threads close by themselves, one
     // read of the thread's card. When nothing is owed, the agent is told one time that the thread
     // closes; the app closes it by its own count, and the bridge sends nothing. It gives way as the
-    // gate does.
+    // gate does. The card's one line is kept for the start of the thread's next turn (startOf).
+    const briefs = new Map();
+    const keepBrief = (thread, answer) => {
+      let brief;
+      try { ({ brief } = JSON.parse(answer) ?? {}); } catch { /* no answer */ }
+      briefs.delete(thread);
+      if (typeof brief === "string" && brief) briefs.set(thread, oneLine(brief, 600));
+      if (briefs.size > REMEMBERED_BRIEFS) briefs.delete(briefs.keys().next().value);
+    };
     const endOfTurn = async (turn, generation) => {
       if (!threadsClose(cwd)) return gate(turn, generation);
       const thread = turn.thread;
       if (turn.gateTurn || gateGivesWay(thread, generation)) return;
-      const answer = await readCard(thread, ["--json", "--within", END_CARD_WITHIN], clientTimeoutMs);
+      const answer = await readCard(thread, END_CARD_WITHIN, clientTimeoutMs);
       if (answer === null) return;
       const end = endOf(answer);
+      keepBrief(thread, answer);
       if (end === "off") return gate(turn, generation);
       if (end === null) return say(`what is owed in the thread ${thread} cannot be told now`);
       if (end !== "closes" || ended || stopping || gateGivesWay(thread, generation)) return;

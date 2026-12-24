@@ -174,11 +174,7 @@ func newThreadCardCommand() *cobra.Command {
 				return err
 			}
 			if turn {
-				answer := turnCard{}
-				if definition, err := reads.organisation(); err == nil && definition != nil && definition.ThreadsCloseByThemselves && card.withPerson {
-					answer = turnCard{ThreadsClose: true, Card: &card}
-				}
-				return printOutput(cmd, answer, formatTurnCard)
+				return printOutput(cmd, turnCardOf(card, reads), formatTurnCard)
 			}
 			return printOutput(cmd, card, formatThreadCard)
 		},
@@ -195,7 +191,8 @@ func newThreadCardCommand() *cobra.Command {
 type cardReads struct {
 	organisation func() (*orgDefinition, error)
 	agents       func() ([]statusRow, error)
-	self         string
+	// folder is the organisation's, or "", and self the agent's name.
+	folder, self string
 }
 
 // startCardReads starts the reads of the organisation of c's agent, and that
@@ -204,6 +201,7 @@ func startCardReads(ctx context.Context, c messaging) cardReads {
 	record, recordErr := agentRecordOf(c.Home)
 	folder, folderErr := cardFolder(record, recordErr)
 	reads := cardReads{
+		folder: folder,
 		organisation: started(ctx, func() (*orgDefinition, error) {
 			if folderErr != nil {
 				return nil, folderErr

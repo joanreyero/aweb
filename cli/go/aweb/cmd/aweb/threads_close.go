@@ -5,9 +5,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -53,6 +55,20 @@ func mayCloseThreads(folder string) bool {
 	}
 	source, err := os.ReadFile(filepath.Join(folder, orgDefinitionFile))
 	return err == nil && bytes.Contains(source, []byte(threadsCloseKey))
+}
+
+// switchLine is the switch, on, in the text of the organisation's file, as the
+// stream bridge reads it too (threadsClose of its stream-bridge.mjs).
+var switchLine = regexp.MustCompile(`(?im)^[^#\n]*\b` + threadsCloseKey + `["']?\s*:\s*true\b`)
+
+// saysThreadsClose reports whether the text of folder's file has the switch on:
+// for a card whose time ended before the file was read as a whole.
+func saysThreadsClose(folder string) bool {
+	if folder == "" {
+		return false
+	}
+	source, err := os.ReadFile(filepath.Join(folder, orgDefinitionFile))
+	return err == nil && switchLine.Match(source)
 }
 
 // agentThreadsClose is threadsClose of the organisation of the agent whose
@@ -213,44 +229,74 @@ func defaultReadSpawnCard(ctx context.Context, conversationID string) *threadCar
 // turnCard is the answer of `thread card --turn`: what the stream bridge asks
 // at the start and at the end of an agent's turn on a mail of its thread. Card
 // is there only for a thread with the person, where threads close by
-// themselves.
+// themselves. Text is the card in the few lines that an agent gets, and Brief
+// its Task and what is owed in one line, which the bridge keeps from a turn's
+// end: the card of the next turn's start has less time.
 type turnCard struct {
 	ThreadsClose bool        `json:"threads_close_by_themselves"`
+	Text         string      `json:"text,omitempty"`
+	Brief        string      `json:"brief,omitempty"`
 	Card         *threadCard `json:"card,omitempty"`
 }
 
-// formatTurnCard is the card in the few lines that an agent gets at the start
-// of its turn. The message that the turn answers is owed until its end: it is
-// not said.
-func formatTurnCard(v any) string {
-	card := v.(turnCard).Card
-	if card == nil {
-		return ""
+// turnCardOf is the answer for card, of an agent whose organisation is read by
+// reads.
+func turnCardOf(card threadCard, reads cardReads) turnCard {
+	definition, err := reads.organisation()
+	on := err == nil && definition != nil && definition.ThreadsCloseByThemselves
+	if errors.Is(err, context.DeadlineExceeded) {
+		on = saysThreadsClose(reads.folder)
 	}
-	var text strings.Builder
-	line := func(name, value string) { fmt.Fprintf(&text, "%s: %s\n", name, value) }
-	line("Thread", cmp.Or(termtext.Line(card.Title), "(untitled)"))
-	if card.ParentConversationID != nil {
-		line("Under thread", termtext.Line(*card.ParentConversationID))
+	if !on || !card.withPerson {
+		return turnCard{}
 	}
-	if card.Task != nil {
-		line("Task", card.Task.said())
-	}
+	return turnCard{ThreadsClose: true, Text: card.turnText(), Brief: card.brief(), Card: &card}
+}
+
+// owedBeside is what is owed in the card's thread beside the person's message,
+// which the agent's turn answers: that one is owed until the turn's end.
+func (c threadCard) owedBeside() string {
 	var owed []string
-	for _, thing := range card.Owed {
+	for _, thing := range c.Owed {
 		if thing.Kind != owedMessage {
 			owed = append(owed, thing.said())
 		}
 	}
-	line("Owed now, beside your answer", cmp.Or(strings.Join(owed, "; "), "nothing"))
+	return cmp.Or(strings.Join(owed, "; "), "nothing")
+}
+
+// brief is the card's Task and what is owed, in one line.
+func (c threadCard) brief() string {
+	said := "Owed: " + c.owedBeside()
+	if c.Task != nil {
+		said = "Task " + c.Task.said() + ". " + said
+	}
+	return said
+}
+
+func formatTurnCard(v any) string { return v.(turnCard).Text }
+
+// turnText is the card in the few lines that an agent gets at the start of its
+// turn.
+func (c threadCard) turnText() string {
+	var text strings.Builder
+	line := func(name, value string) { fmt.Fprintf(&text, "%s: %s\n", name, value) }
+	line("Thread", cmp.Or(termtext.Line(c.Title), "(untitled)"))
+	if c.ParentConversationID != nil {
+		line("Under thread", termtext.Line(*c.ParentConversationID))
+	}
+	if c.Task != nil {
+		line("Task", c.Task.said())
+	}
+	line("Owed now, beside your answer", c.owedBeside())
 	var untold []string
-	for _, thing := range card.CannotTell {
+	for _, thing := range c.CannotTell {
 		untold = append(untold, thing.Kind+" ("+termtext.Line(thing.Why)+")")
 	}
 	if len(untold) > 0 {
 		line("Not known now", strings.Join(untold, "; "))
 	}
-	if moved := card.movedTo(); moved != "" {
+	if moved := c.movedTo(); moved != "" {
 		line("Its matter moved to thread", termtext.Line(moved))
 	}
 	text.WriteString(threadsCloseRule + "\n")

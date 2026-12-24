@@ -193,9 +193,6 @@ func TestOwnParentRefusal(t *testing.T) {
 // The card in the few lines that an agent gets: never the message that it
 // answers, and nothing at all where threads do not close by themselves.
 func TestFormatTurnCard(t *testing.T) {
-	if said := formatTurnCard(turnCard{}); said != "" {
-		t.Errorf("with the switch off: %q", said)
-	}
 	card := threadCard{Title: "Fix the\ncount", ParentConversationID: ptr("c0"),
 		Task:       &cardTask{Item: "task-1", Read: taskRead, Name: ptr("The count"), State: ptr("in_progress"), Step: ptr("Mend it")},
 		Owed:       []owedThing{{Kind: owedMessage, ID: "m1"}, {owedTask, "task-1", "The count"}, {Kind: owedAgent, ID: "dev"}},
@@ -206,13 +203,54 @@ Task: task-1, in_progress: The count. Now: Mend it
 Owed now, beside your answer: the Task task-1, which is in progress; the work of dev, which runs
 Not known now: thread (it was not read in time)
 ` + threadsCloseRule + "\n"
-	if said := formatTurnCard(turnCard{ThreadsClose: true, Card: &card}); said != want {
+	if said := card.turnText(); said != want {
 		t.Errorf("the card:\n%s\nwant:\n%s", said, want)
+	}
+	want = "Task task-1, in_progress: The count. Now: Mend it. Owed: the Task task-1, which is in progress; the work of dev, which runs"
+	if said := card.brief(); said != want {
+		t.Errorf("in one line: %q; want %q", said, want)
 	}
 	moved := threadCard{Owed: []owedThing{{Kind: owedMessage, ID: "m1"}}, DroppedOrMoved: &threadEscape{"moved", "c2", "m0", true}}
 	want = "Thread: (untitled)\nOwed now, beside your answer: nothing\nIts matter moved to thread: c2\n" + threadsCloseRule + "\n"
-	if said := formatTurnCard(turnCard{ThreadsClose: true, Card: &moved}); said != want {
-		t.Errorf("a short card:\n%s\nwant:\n%s", said, want)
+	if said := moved.turnText(); said != want || moved.brief() != "Owed: nothing" {
+		t.Errorf("a short card:\n%s\nwant:\n%s\nin one line: %q", said, want, moved.brief())
+	}
+}
+
+// The answer for a turn: nothing where threads do not close by themselves or
+// in a thread without the person, and by the file's text when its whole read
+// came too late.
+func TestTurnCardOf(t *testing.T) {
+	folder := t.TempDir()
+	says := func(rules string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(folder, orgDefinitionFile), []byte("organization: acme.com\n"+rules+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const on, off = "rules: { threads-close-by-themselves: true }", "rules: { threads-close-by-themselves: false }"
+	for _, c := range []struct {
+		name       string
+		rules      string
+		definition *orgDefinition
+		err        error
+		person     bool
+		want       bool
+	}{
+		{"on", on, &orgDefinition{ThreadsCloseByThemselves: true}, nil, true, true},
+		{"on, with no person", on, &orgDefinition{ThreadsCloseByThemselves: true}, nil, false, false},
+		{"off", off, &orgDefinition{}, nil, true, false},
+		{"no file", "", nil, nil, true, false},
+		{"a file that is not valid", on, nil, errors.New("not valid"), true, false},
+		{"on, read too late", on, nil, context.DeadlineExceeded, true, true},
+		{"off, read too late", off, nil, context.DeadlineExceeded, true, false},
+		{"a comment, read too late", "# " + on, nil, context.DeadlineExceeded, true, false},
+	} {
+		says(c.rules)
+		answer := turnCardOf(threadCard{Title: "The count", withPerson: c.person}, cardReads{folder: folder, organisation: func() (*orgDefinition, error) { return c.definition, c.err }})
+		if answer.ThreadsClose != c.want || (answer.Card != nil) != c.want || (answer.Text != "") != c.want || formatTurnCard(answer) != answer.Text {
+			t.Errorf("%s: %+v", c.name, answer)
+		}
 	}
 }
 
