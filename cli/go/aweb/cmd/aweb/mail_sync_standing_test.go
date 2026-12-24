@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
@@ -16,12 +18,18 @@ import (
 // its catch-up, its streams and its first send, which begin together, share
 // it, and a burst of sends that follows asks the registry nothing. A
 // statement serves for its lifetime (docs/team-auth-envelope-v2.md, "Ordinary
-// member standing"), as an agent's commands reuse the one in their home.
+// member standing"), as an agent's commands reuse the one in their home. When
+// the service refuses it, the sync fetches one new statement and sends on that.
 func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	requests := registryRequests{receipts: filepath.Join(t.TempDir(), "requests.jsonl")}
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+requests.receipts)
+	var backend string
+	proxy := &syncProxy{}
+	origin := proxy.serve(t, &backend)
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+requests.receipts,
+		"AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	founder, team, _ := w.mailing(t, ctx)
 
 	// The founder's teammate, as TestMailSyncWatchesAndSendsWithTheRetainedPerson
@@ -80,26 +88,56 @@ func TestMailSyncSendsABurstOnOneStandingStatement(t *testing.T) {
 	}
 	sent(strconv.Itoa(burst - 1))
 	// A statement fetch is the certificate read with its statement and the
-	// registry's signing key (teamStandingSource.Statements). The service's
-	// own reads of the registry are not the client's and are not counted.
-	fetched := 0
-	for _, request := range requests.since(t, before) {
-		switch request {
-		case "GET /v1/registry/signing-key", "GET /v1/namespaces/{}/teams/{}/certificates/{}":
-			fetched++
+	// registry's signing key (teamStandingSource.Statements): 2 requests. The
+	// service's own reads of the registry are not the client's and are not
+	// counted.
+	fetches := func(want int, what string) {
+		t.Helper()
+		fetched := 0
+		for _, request := range requests.since(t, before) {
+			switch request {
+			case "GET /v1/registry/signing-key", "GET /v1/namespaces/{}/teams/{}/certificates/{}":
+				fetched++
+			}
+		}
+		if fetched != 2*want {
+			t.Fatalf("%s: %d requests of a statement fetch, want the 2 of each of %d: %v", what, fetched, want, requests.since(t, before))
 		}
 	}
-	if fetched != 2 {
-		t.Fatalf("a mail sync with %d sends made %d requests of a statement fetch, want the 2 of one: %v", 1+burst, fetched, requests.since(t, before))
+	fetches(1, "a mail sync with "+strconv.Itoa(1+burst)+" sends")
+	// Each send opens a client, which starts with the statement kept on disk.
+	// While another command holds the person's lock, that stays the first one.
+	dir, err := awconfig.HumanRecordDir(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	lock, err := awconfig.TryLockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	for _, refused := range []string{"first", "second"} {
+		// A statement names its end in whole seconds: one fetched in the same
+		// second is the same statement.
+		time.Sleep(1100 * time.Millisecond)
+		proxy.refuseStanding()
+		for i := range 3 {
+			id := "after the " + refused + " refusal, " + strconv.Itoa(i)
+			send(syncOp{Op: "send", ID: id, ConversationID: thread, Body: id})
+			sent(id)
+		}
+	}
+	fetches(3, "and 6 sends after two refused statements")
 }
 
-// A statement that the service refused leaves the shared one, but a new one
-// that another client read since stays.
+// A statement that the service refused is shared no more, also when the client
+// that it was refused to has a copy of it from disk. A new one that another
+// client fetched since stays.
 func TestARefusedStandingStatementIsNotSharedAgain(t *testing.T) {
 	refused, renewed := &awid.CachedMemberStanding{Statement: "refused"}, &awid.CachedMemberStanding{Statement: "renewed"}
 	shared := &sharedStanding{cached: refused}
-	first, second := &teamStandingSource{shared: shared, cached: refused}, &teamStandingSource{shared: shared, cached: refused}
+	fromDisk := &awid.CachedMemberStanding{Statement: "refused"}
+	first, second := &teamStandingSource{shared: shared, cached: fromDisk}, &teamStandingSource{shared: shared, cached: refused}
 	first.Renew()
 	if shared.cached != nil || first.cached != nil {
 		t.Fatalf("after its refusal the statement is still shared: %+v, %+v", shared.cached, first.cached)

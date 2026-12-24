@@ -59,11 +59,14 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		return err == nil && time.Now().Add(time.Minute).Before(expiry)
 	}
 	fetched := func() {}
-	if !usable(s.cached) && s.shared != nil {
+	if s.shared != nil {
 		s.shared.mu.Lock()
 		fetched = sync.OnceFunc(s.shared.mu.Unlock)
 		defer fetched()
-		s.cached = s.shared.cached
+		// Before this source's own, which can be an older one from disk.
+		if usable(s.shared.cached) {
+			s.cached = s.shared.cached
+		}
 	}
 	if !usable(s.cached) {
 		registry := s.registry
@@ -140,8 +143,9 @@ func (s *teamStandingSource) Renew() {
 	defer s.mu.Unlock()
 	if s.shared != nil {
 		s.shared.mu.Lock()
-		// Another client may have read a new one since the refused one.
-		if s.shared.cached == s.cached {
+		// The refused one, which this source may have from disk; not a new one
+		// that another client fetched since.
+		if s.cached != nil && s.shared.cached != nil && s.shared.cached.Statement == s.cached.Statement {
 			s.shared.cached = nil
 		}
 		s.shared.mu.Unlock()
