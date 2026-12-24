@@ -4,14 +4,17 @@
 // echoes each message it takes, with its uuid, where it is asked to (`--replay-user-messages`).
 // It answers each message with the next scripted turn (lines of its stream, whole lines of its
 // own, and waits); it ends after the last. It records its arguments and each message it read.
-// `{ waitsFor: <message ID> }` is a turn that runs until that message waits in the bridge.
+// `{ waitsFor: <message ID> }` is a turn that runs until that message waits in the bridge, and
+// `{ ran: <command>, times: <n> }` one that runs until the bridge ran that command of the client
+// n times. `{ drafts: <n> }` goes on when the bridge has shown n drafts: it shows a text at most
+// each DRAFT_INTERVAL_MS, so a text that comes too soon after a draft is a part of the next one.
+// `{ term: true }` goes on when a SIGTERM came (with the file `linger-on-term`).
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
-// next turn. `{ ran: <command>, times: <n> }` goes on when the bridge ran that command of the client n
-// times. In such a turn,
+// next turn. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
 // turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' hook for the input's
 // event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
@@ -41,11 +44,14 @@ const take = () => {
 // A message with this ID waits in the bridge's store (Claude runs in the seat's home).
 const inStore = (id) => { try { return readdirSync(".aweb-stream/waiting").some((name) => readFileSync(".aweb-stream/waiting/" + name, "utf8").includes(id)); } catch { return false; } };
 const ran = (command) => { try { return readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[1] === command).length; } catch { return 0; } };
+const drafts = () => existsSync(dir + "/drafts.jsonl") ? readFileSync(dir + "/drafts.jsonl", "utf8").split("\\n").length - 1 : 0;
 const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
     else if (step.waitsFor) for (let i = 0; i < 2000 && !inStore(step.waitsFor); i++) await sleep(10);
     else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
+    else if (step.drafts) for (let i = 0; i < 2000 && drafts() < step.drafts; i++) await sleep(10);
+    else if (step.term) for (let i = 0; i < 2000 && !term; i++) await sleep(10);
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
