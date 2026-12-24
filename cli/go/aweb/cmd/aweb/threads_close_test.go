@@ -154,9 +154,9 @@ func TestOwnParentRefusal(t *testing.T) {
 		return messaging{Home: agentSeat(t, record)}
 	}
 	started := func(record map[string]any) {
-		record["spawnedBy"] = map[string]any{"instance": "kingsley-one", "home": "/k"}
+		record["spawnedBy"] = map[string]any{"instance": "starter-1", "home": "/k"}
 	}
-	under := func(record map[string]any) { started(record); record["parentInstance"] = "dumbledore-threads" }
+	under := func(record map[string]any) { started(record); record["parentInstance"] = "lead-1" }
 	opens := func(record map[string]any) {
 		under(record)
 		record["forThread"] = map[string]any{"conversationId": testParentUUID1, "opensThread": true}
@@ -174,9 +174,9 @@ func TestOwnParentRefusal(t *testing.T) {
 			says   string
 		}{
 			{"started for a thread, to open its own", opens, "needs its parent, the thread that you were started for: --parent " + testParentUUID1 + ";"},
-			{"works for a thread of its lead", works, "Ask your coordinator, dumbledore-threads, for it;"},
-			{"under a lead", under, "Ask your coordinator, dumbledore-threads, for it;"},
-			{"started by an agent, under nobody", started, "Ask your coordinator, kingsley-one, for it;"},
+			{"works for a thread of its lead", works, "Ask your coordinator, lead-1, for it;"},
+			{"under a lead", under, "Ask your coordinator, lead-1, for it;"},
+			{"started by an agent, under nobody", started, "Ask your coordinator, starter-1, for it;"},
 			{"started by a person", nobody, "Ask your coordinator (kingsley) for it;"},
 		} {
 			if !on {
@@ -210,6 +210,15 @@ Not known now: thread (it was not read in time)
 	if said := card.brief(); said != want {
 		t.Errorf("in one line: %q; want %q", said, want)
 	}
+	card.reopened = true
+	if said := card.turnText(); !strings.Contains(said, "\nThe person reopened this thread, and wrote nothing else.\n"+threadsCloseRule) {
+		t.Errorf("the card after a reopen:\n%s", said)
+	}
+	long := strings.Repeat("é", 500)
+	short := threadCard{Title: long, Owed: []owedThing{{Kind: owedPoint, Name: long}, {owedThread, "c2", long}}, CannotTell: []untoldThing{{owedAgent, long}}}
+	if said := []rune(short.turnText()); len(said) > 4*nameMax+400 {
+		t.Errorf("a card with long names has %d characters", len(said))
+	}
 	moved := threadCard{Owed: []owedThing{{Kind: owedMessage, ID: "m1"}}, DroppedOrMoved: &threadEscape{"moved", "c2", "m0", true}}
 	want = "Thread: (untitled)\nOwed now, beside your answer: nothing\nIts matter moved to thread: c2\n" + threadsCloseRule + "\n"
 	if said := moved.turnText(); said != want || moved.brief() != "Owed: nothing" {
@@ -217,9 +226,10 @@ Not known now: thread (it was not read in time)
 	}
 }
 
-// The answer for a turn: nothing where threads do not close by themselves or
-// in a thread without the person, and by the file's text when its whole read
-// came too late.
+// The answer for a turn: nothing where threads do not close by themselves, and
+// by the file's text when its whole read came too late. The switch is on also in
+// a thread without the person, which has no card, and when the person is not
+// known: then the text says so, and no card says what is owed.
 func TestTurnCardOf(t *testing.T) {
 	folder := t.TempDir()
 	says := func(rules string) {
@@ -238,7 +248,6 @@ func TestTurnCardOf(t *testing.T) {
 		want       bool
 	}{
 		{"on", on, &orgDefinition{ThreadsCloseByThemselves: true}, nil, true, true},
-		{"on, with no person", on, &orgDefinition{ThreadsCloseByThemselves: true}, nil, false, false},
 		{"off", off, &orgDefinition{}, nil, true, false},
 		{"no file", "", nil, nil, true, false},
 		{"a file that is not valid", on, nil, errors.New("not valid"), true, false},
@@ -251,6 +260,15 @@ func TestTurnCardOf(t *testing.T) {
 		if answer.ThreadsClose != c.want || (answer.Card != nil) != c.want || (answer.Text != "") != c.want || formatTurnCard(answer) != answer.Text {
 			t.Errorf("%s: %+v", c.name, answer)
 		}
+	}
+	says(on)
+	reads := cardReads{folder: folder, organisation: func() (*orgDefinition, error) { return &orgDefinition{ThreadsCloseByThemselves: true}, nil }}
+	if answer := turnCardOf(threadCard{Title: "To an agent"}, reads); !reflect.DeepEqual(answer, turnCard{ThreadsClose: true}) {
+		t.Errorf("a thread without the person: %+v", answer)
+	}
+	unknown := threadCard{Title: "The count", personUnknown: true, CannotTell: []untoldThing{{owedMessage, "who the person is, is not known now"}}}
+	if answer := turnCardOf(unknown, reads); !answer.ThreadsClose || answer.Card != nil || answer.Brief != "" || !strings.Contains(answer.Text, "Not known now: message (who the person is, is not known now)\n") {
+		t.Errorf("the person is not known: %+v", answer)
 	}
 }
 
@@ -347,7 +365,20 @@ func TestThreadsCloseOnTheService(t *testing.T) {
 		t.Fatalf("the refusal names no other way: %s", refused.stdout)
 	}
 	h.person("reopen", child).thread(t)
+	if answer := turn(child); !strings.Contains(answer.Text, "The person reopened this thread") || answer.Card == nil || answer.Card.Open == nil || !*answer.Card.Open {
+		t.Fatalf("the turn's card after a reopen: %+v", answer)
+	}
 	lead("ask", "--conversation-id", child, "--choice", "Yes", "--body", "Go?").thread(t)
+
+	// The person answers in words. The agent closes its question by them, and
+	// works on: the message is owed until its answer.
+	question = lead("ask", "--conversation-id", thread, "--choice", "Yes", "--body", "Go now?").thread(t).MessageID
+	said = h.person("send", "--conversation-id", thread, "--body", "Yes. Start a developer for it.").thread(t).MessageID
+	lead("answered", question, "--by", said).thread(t)
+	if card := turn(thread).Card; card == nil || debtsSaid(card.Owed, card.CannotTell) != "message "+said || checkSpawnForThread(card, forThreadParsed{doing: "Mends it"}) != nil {
+		t.Fatalf("the card in the turn on the person's words: %+v", card)
+	}
+	lead("send", "--conversation-id", thread, "--body", "It starts.").thread(t)
 
 	// The start of an agent reads the card as this agent does.
 	t.Setenv(standinghome.EnvVar, seat.Root)
@@ -365,7 +396,7 @@ func TestThreadsCloseOnTheService(t *testing.T) {
 	// Between two agents, all is as before.
 	agents := lead("send", "--to", "helper", "--subject", "To an agent", "--body", "Hello.").thread(t).ConversationID
 	lead("state", "waiting", "--on", "task:task-1", "--conversation-id", agents).ok(t)
-	if answer := turn(agents); answer.ThreadsClose {
+	if answer := turn(agents); !answer.ThreadsClose || answer.Card != nil || answer.Text != "" {
 		t.Fatalf("the turn's card of a thread between agents: %+v", answer)
 	}
 	lead("resolve", agents).ok(t)

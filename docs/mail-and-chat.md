@@ -1543,11 +1543,12 @@ in it.** Owed is
   message of the person after it), whatever else is in it, **nor in one that the person
   archived** (their resolve, with no message of theirs after it). A `dropped: ` line changes
   nothing.
-- **A message of the person** is any mail of theirs but a rename, a resolve and an app's own
-  system mail (its first line is one lowercase word in brackets, as `[check]`). `Reopened.`
-  and an answer to a question count as messages. The turn on it ends with the agent's next
-  mail that is no line of the thread, or with the `state: read` that names it ("Thread
-  lines"). A `state: working` of the last 3 minutes, after that end, says that a turn still
+- **A message of the person** is any mail of theirs but a rename, a resolve and the aweb app's
+  own check mail (its first line is exactly `[check]`). `Reopened.` and an answer to a question
+  count as messages, and so does a mail that starts with another word in brackets, as `[bug] …`.
+  The turn on it ends with the agent's next mail that is no line of the thread, or with the
+  `state: read` that names it ("Thread lines"). An agent's `answered_by`, withdraw and reopen
+  end no turn: the agent does them while it works on the message. A `state: working` of the last 3 minutes, after that end, says that a turn still
   runs.
 - **A Task is owed in one thread only.** Of the threads whose newest `task: ` line names it,
   and which did not move, that is the one whose first mail is the newest; of two at the same
@@ -1606,7 +1607,8 @@ themselves", below. `aweb --help` does not list the command.
   ([The Task reader](task-reader.md)): `read`; `no_reader`, the organisation names none;
   `not_found`, the Task system has no such item; `failed`; or `elsewhere`, the Task is owed
   in another thread, which `held_by` names, and it was not asked for. Only with `read` are
-  `name` and `state` there, and `step`, the name of its first step in progress, or `null`.
+  `name` and `state` there, and `step`, the name of its first step in progress, or `null`. A
+  long name or reason is cut at 200 characters, and a step's name at 120.
 - **`message`** is the person's message that the agent's turn has not ended on yet, or `null`.
 - **`open_points`** are the points that are not done of the list that the app's pin shows
   ("Which list holds the thread's points"). They are owed when the thread names no Task, and
@@ -1631,10 +1633,12 @@ themselves", below. `aweb --help` does not list the command.
   senders of their mail after that, one thread at a time.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
-- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
-  a resolve would look at, `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`,
-  or `null`. `holds` is `false` when the person wrote after it, which makes the line stale. With a
-  `moved` line that holds, `owed` is empty; a `dropped` line changes nothing in it.
+- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent,
+  `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`, or `null`: also when it
+  is not known who the person is. `holds` is `false` when a message of the person came after it,
+  by the count's own rule (so also `Reopened.`), which makes the line stale. With a `moved` line
+  that holds, `owed` is empty, and it is the line given, also when a `dropped` line came after
+  it; a `dropped` line changes nothing in `owed`.
 - **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
   question's state, the person's message, the Task, whether an agent runs, or the threads
   under this one. For these it counts each thread that could not be read, whose parent line

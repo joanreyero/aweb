@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -41,26 +40,51 @@ type personSide struct {
 	// message is the person's newest message, while the agent's turn on it has
 	// not ended, or "". messageUnknown says why that cannot be told, or "".
 	message, messageUnknown string
-	// movedTo is the thread that the agent moved the matter to, or "". A
-	// message of the person after the line makes it stale.
-	movedTo string
+	// reopened: that message is their reopen, and says no word.
+	reopened bool
+	// escape is the agent's newest dropped or moved line, or none. A moved line
+	// that holds stays it, whatever the agent wrote after it.
+	escape threadEscape
 	// archived: the person resolved it, and said nothing in it since. No act of
 	// the agent opens it again.
 	archived bool
 }
 
-// appSystemMessage is the first line of a mail that an app writes itself from
-// the person's address, and that is no word of the person: `[check]`,
-// `[desk] ...` (isAppSystemMessage of the stream bridge).
-var appSystemMessage = regexp.MustCompile(`^\[[a-z][a-z0-9-]{0,31}\](?: |$)`)
+// threadEscape is a dropped or a moved line of a thread's agent, as a card
+// gives it: Value is the reason, or the conversation that the matter moved to.
+// Holds says that no message of the person came after it.
+type threadEscape struct {
+	Line      string `json:"line"`
+	Value     string `json:"value"`
+	MessageID string `json:"message_id"`
+	Holds     bool   `json:"holds"`
+}
+
+// movedTo is the thread that the matter moved to, or "": the one rule for it,
+// of the count and of a card. A message of the person after the line makes it
+// stale.
+func (e threadEscape) movedTo() string {
+	if e.Line != "moved" || !e.Holds {
+		return ""
+	}
+	return e.Value
+}
+
+func (s personSide) movedTo() string { return s.escape.movedTo() }
+
+// checkMail is the first line of the mail that the aweb app writes itself from
+// the person's address, and that is no word of the person. Any other word in
+// brackets is the person's own.
+const checkMail = "[check]"
 
 // personSideOf reads rows, the whole mail of conversationID in the server's
 // order, as reader. A message of the person is one of theirs that is no rename,
-// no resolve and no app's system mail: their reopen and their answer are
-// messages. The agent's turn on it ends with the agent's next mail that is no
-// line of the thread, or with the stream bridge's `state: read`, which names
-// the message that it ends. A `state: working` after that end says that a
-// turn runs on another message: the one that came while the first was answered.
+// no resolve and no check mail: their reopen and their answer are messages. The
+// agent's turn on it ends with the agent's next mail that is no line of the
+// thread and no act that it does while it works (endsNoTurn), or with the
+// stream bridge's `state: read`, which names the message that it ends. A
+// `state: working` after that end says that a turn runs on another message: the
+// one that came while the first was answered.
 func personSideOf(conversationID string, rows []awid.InboxMessage, person string, pair [2]string, reader threadIdentity, now time.Time) personSide {
 	if person == "" {
 		return personSide{messageUnknown: "who the person is, is not known now"}
@@ -70,7 +94,9 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 	// ended is the place of the newest mail that the agent's ended turns had,
 	// and last that of the newest mail that ended one: a receipt ends the turn
 	// on the message that it names, and comes after it.
-	said, archived, moved, ended, last, worked, closed := -1, -1, -1, -1, -1, -1, -1
+	said, archived, ended, last, worked, closed := -1, -1, -1, -1, -1, -1
+	var moved, newest threadEscape
+	movedAt, newestAt := -1, -1
 	for i, row := range rows {
 		if row.ConversationID != conversationID || row.MessageID == "" || row.VerificationStatus == awid.Failed {
 			continue
@@ -82,14 +108,18 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 				if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
 					archived = i
 				}
-			case act == nil && row.DecryptError == "" && (isPersonRename(row.Body) || appSystemMessage.MatchString(firstLine(row.Body))):
+			case act == nil && row.DecryptError == "" && (isPersonRename(row.Body) || firstLine(row.Body) == checkMail):
 			default:
 				said, side.message, place[row.MessageID] = i, row.MessageID, i
+				side.reopened = act != nil && act.Act == awid.ThreadReopen
 			}
 			continue
 		}
 		if row.DecryptError != "" {
 			closed = i
+			continue
+		}
+		if act != nil && endsNoTurn(act.Act) {
 			continue
 		}
 		key := ""
@@ -99,9 +129,14 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 		switch key {
 		case "":
 			ended, last = i, i
+		case "dropped":
+			if reason, ok := droppedLineOf(row.Body); ok {
+				newest, newestAt = threadEscape{Line: key, Value: reason, MessageID: row.MessageID}, i
+			}
 		case "moved":
 			if target, ok := movedLineOf(row.Body); ok && target != conversationID {
-				moved, side.movedTo = i, target
+				moved, movedAt = threadEscape{Line: key, Value: target, MessageID: row.MessageID}, i
+				newest, newestAt = moved, i
 			}
 		case "state":
 			switch word, _, _, _ := stateLineOf(row.Body); word {
@@ -128,10 +163,19 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 	case closed > said && closed > ended:
 		side.message, side.messageUnknown = "", "message "+rows[closed].MessageID+" cannot be decrypted"
 	}
-	if moved < said {
-		side.movedTo = ""
+	side.reopened = side.reopened && side.message != ""
+	if side.escape = newest; movedAt > said {
+		side.escape = moved
 	}
+	side.escape.Holds = newestAt > said
 	return side
+}
+
+// endsNoTurn reports whether an agent does act while its turn on a message goes
+// on: it closes its question by the person's words, takes a question back, or
+// reopens the thread, and then works on.
+func endsNoTurn(act string) bool {
+	return act == awid.ThreadAnsweredBy || act == awid.ThreadWithdraw || act == awid.ThreadReopen
 }
 
 // firstLine is the first line of body, after the white space at its start.
@@ -189,7 +233,7 @@ func (t *threadTree) holder(item string) string {
 	}
 	var held *countedThread
 	for _, thread := range t.threads {
-		if thread.task != item || thread.movedTo != "" {
+		if thread.task != item || thread.movedTo() != "" {
 			continue
 		}
 		if held == nil || thread.began.After(held.began) || thread.began.Equal(held.began) && thread.id > held.id {
@@ -229,7 +273,7 @@ func (t *threadTree) debts(thread *countedThread) ([]owedThing, []untoldThing) {
 
 func (t *threadTree) debtsBelow(thread *countedThread, above map[string]bool) ([]owedThing, []untoldThing) {
 	owed, untold := []owedThing{}, []untoldThing{}
-	if thread.movedTo != "" || thread.archived {
+	if thread.movedTo() != "" || thread.archived {
 		return owed, untold
 	}
 	if thread.unknown != "" {
@@ -314,7 +358,7 @@ func (t *threadTree) tasksToRead(root *countedThread) []string {
 	seen := map[string]bool{}
 	var visit func(thread *countedThread)
 	visit = func(thread *countedThread) {
-		if seen[thread.id] || thread.movedTo != "" || thread.archived {
+		if seen[thread.id] || thread.movedTo() != "" || thread.archived {
 			return
 		}
 		seen[thread.id] = true

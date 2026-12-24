@@ -29,6 +29,12 @@ const (
 	// taskFailureMax is how much of a failed reader's stderr is read.
 	taskFailureMax = 2000
 
+	// nameMax and stepNameMax are the longest name or reason, and the longest
+	// name of a step, that a caller takes, in characters (docs/task-reader.md,
+	// "The answer"): a card goes into an agent's prompt.
+	nameMax     = 200
+	stepNameMax = 120
+
 	taskInProgress = "in_progress"
 )
 
@@ -59,7 +65,7 @@ type taskItem struct {
 // step is the name of the item's first step in progress, or nil.
 func (i *taskItem) step() *string {
 	for _, step := range i.Steps {
-		if name := strings.TrimSpace(step.Name); step.State == taskInProgress && name != "" {
+		if name := cutText(strings.TrimSpace(step.Name), stepNameMax); step.State == taskInProgress && name != "" {
 			return &name
 		}
 	}
@@ -135,7 +141,20 @@ func taskItemOf(answer []byte) (*taskItem, error) {
 	case !slices.Contains(taskStates, item.State):
 		return nil, fmt.Errorf("the Task reader answered with a state that is none of %s: %q", strings.Join(taskStates, ", "), item.State)
 	}
+	item.Name = cutText(item.Name, nameMax)
+	if item.Reason != nil {
+		*item.Reason = cutText(*item.Reason, nameMax)
+	}
 	return &item, nil
+}
+
+// cutText is text, or its start and `…`, at most most characters.
+func cutText(text string, most int) string {
+	said := []rune(text)
+	if len(said) <= most {
+		return text
+	}
+	return strings.TrimSpace(string(said[:most-1])) + "…"
 }
 
 // headBuffer keeps the first max bytes that are written to it, takes the

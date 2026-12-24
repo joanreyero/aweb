@@ -11,6 +11,9 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
+// awayTo is the line of a thread that moved to id.
+func awayTo(id string) threadEscape { return threadEscape{"moved", id, "v1", true} }
+
 // debtsSaid is what debts gives, short: `kind id-or-name` for each thing that
 // is owed, then `?kind` for each that cannot be told.
 func debtsSaid(owed []owedThing, untold []untoldThing) string {
@@ -72,7 +75,7 @@ func TestDebts(t *testing.T) {
 		"a Task that a newer thread holds":        {root: countedThread{task: "task-1", points: points}, task: read("in_progress"), under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(9, 0)}}},
 		"the same, and its read failed":           {root: countedThread{task: "task-1", points: points}, task: cardTask{Read: taskReadFails}, under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(9, 0)}}},
 		"a Task that an older thread names":       {root: countedThread{task: "task-1", began: time.Unix(9, 0)}, task: read("in_progress"), under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(8, 0)}}, want: "task task-1"},
-		"a Task that a newer, moved thread names": {root: countedThread{task: "task-1"}, task: read("in_progress"), under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(9, 0), personSide: personSide{movedTo: "v"}}}, want: "task task-1"},
+		"a Task that a newer, moved thread names": {root: countedThread{task: "task-1"}, task: read("in_progress"), under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(9, 0), personSide: personSide{escape: awayTo("v")}}}, want: "task task-1"},
 		"a Task that an archived thread holds":    {root: countedThread{task: "task-1"}, task: read("in_progress"), under: []*countedThread{{id: "u", task: "task-1", began: time.Unix(9, 0), personSide: personSide{archived: true}}}},
 		"a Task of two threads of one time":       {root: countedThread{task: "task-1"}, task: read("in_progress"), under: []*countedThread{{id: "s", task: "task-1"}}, want: "task task-1"},
 		"agents": {agents: []statusRow{runs("a", "working", "t"), runs("b", "idle", "t"), runs("c", "stopped", "t"), runs("me", "working", "t"), runs("d", "working", "u")},
@@ -81,14 +84,14 @@ func TestDebts(t *testing.T) {
 		"agents that were not read":          {agentsErr: errors.New("no status"), want: "?agent"},
 		"threads under it": {under: []*countedThread{child("a", question), child("b", countedThread{}), child("c", countedThread{resolved: true}), child("d", countedThread{question: "q2", resolved: true})},
 			want: "thread a, thread d"},
-		"a thread under it that moved":            {under: []*countedThread{child("a", countedThread{question: "q2", personSide: personSide{movedTo: "v"}})}},
+		"a thread under it that moved":            {under: []*countedThread{child("a", countedThread{question: "q2", personSide: personSide{escape: awayTo("v")}})}},
 		"a thread under it that was archived":     {under: []*countedThread{child("a", countedThread{question: "q2", personSide: personSide{archived: true}})}},
 		"a thread under it that cannot be told":   {under: []*countedThread{child("a", countedThread{unknown: "no"})}, want: "?thread"},
 		"a thread under it with an agent":         {under: []*countedThread{child("a", countedThread{})}, agents: []statusRow{runs("b", "working", "a")}, want: "thread a"},
 		"a thread two under it":                   {under: []*countedThread{child("a", countedThread{}), {id: "b", parent: "a", question: "q2"}}, want: "thread a"},
-		"a thread under one that moved":           {under: []*countedThread{child("a", countedThread{personSide: personSide{movedTo: "v"}}), {id: "b", parent: "a", question: "q2"}}},
+		"a thread under one that moved":           {under: []*countedThread{child("a", countedThread{personSide: personSide{escape: awayTo("v")}}), {id: "b", parent: "a", question: "q2"}}},
 		"threads in a loop":                       {under: []*countedThread{child("a", countedThread{}), {id: "b", parent: "a"}, {id: "a", parent: "b"}}},
-		"it moved, and all is owed":               {root: countedThread{question: "q1", points: points, unknown: "no", personSide: personSide{movedTo: "v"}}, agents: []statusRow{runs("a", "working", "t")}, under: []*countedThread{child("a", question)}},
+		"it moved, and all is owed":               {root: countedThread{question: "q1", points: points, unknown: "no", personSide: personSide{escape: awayTo("v")}}, agents: []statusRow{runs("a", "working", "t")}, under: []*countedThread{child("a", question)}},
 		"the person archived it, and all is owed": {root: countedThread{question: "q1", points: points, personSide: personSide{archived: true}}, agents: []statusRow{runs("a", "working", "t")}, under: []*countedThread{child("a", question)}},
 		"all of it, in the order of the rule":     {root: countedThread{question: "q1", points: points, personSide: personSide{message: "m1"}}, agents: []statusRow{runs("a", "working", "t")}, under: []*countedThread{child("a", question)}, want: "question q1, message m1, point One, point Two, agent a, thread a"},
 	} {
@@ -113,7 +116,7 @@ func TestTasksToRead(t *testing.T) {
 		return &countedThread{id: id, parent: parent, task: task, began: time.Unix(1, 0)}
 	}
 	asks, moved := under("b", "t", "asks"), under("c", "t", "moved")
-	asks.question, moved.movedTo = "q", "v"
+	asks.question, moved.escape = "q", awayTo("v")
 	for name, c := range map[string]struct {
 		threads []*countedThread
 		want    string
@@ -139,7 +142,7 @@ func TestPersonSide(t *testing.T) {
 	says := func(id, body string) awid.InboxMessage { return plainMailOf(id, person, agent, body) }
 	answers := func(id, body string) awid.InboxMessage { return plainMailOf(id, agent, person, body) }
 	act := func(id string, from, to threadIdentity, kind string) awid.InboxMessage {
-		return threadMailOf(id, from, to, awid.ThreadAct{Act: kind})
+		return threadMailOf(id, from, to, awid.ThreadAct{Act: kind, Choices: []string{"Yes"}, Question: "q", Choice: 1, Text: "Yes", By: "p"})
 	}
 	with := func(row awid.InboxMessage, change func(*awid.InboxMessage)) awid.InboxMessage {
 		change(&row)
@@ -160,7 +163,7 @@ func TestPersonSide(t *testing.T) {
 		"its answer":                                                    {rows: []awid.InboxMessage{answers("m2", "Done.")}},
 		"a message after the answer":                                    {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "And this?")}, want: personSide{message: "m3"}},
 		"a rename after the answer":                                     {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "title: My count")}},
-		"a system mail after the answer":                                {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[check] three things\nmore")}},
+		"a check mail after the answer":                                 {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", " [check] \r\nthree things")}},
 		"a message that starts as a link":                               {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[Check](https://example.com)")}, want: personSide{message: "m3"}},
 		"a choice":                                                      {rows: []awid.InboxMessage{answers("m2", "Done."), act("m3", person, agent, awid.ThreadAnswer)}, want: personSide{message: "m3"}},
 		"a message that cannot be decrypted":                            {rows: []awid.InboxMessage{answers("m2", "Done."), with(says("m3", "Hi"), hidden)}, want: personSide{message: "m3"}},
@@ -176,14 +179,29 @@ func TestPersonSide(t *testing.T) {
 		"archived":                                                      {rows: []awid.InboxMessage{resolved}, want: personSide{archived: true}},
 		"archived, and the agent wrote":                                 {rows: []awid.InboxMessage{resolved, answers("m3", "Done."), act("m4", agent, person, awid.ThreadReopen)}, want: personSide{archived: true}},
 		"archived, and the person wrote":                                {rows: []awid.InboxMessage{resolved, says("m3", "One more.")}, want: personSide{message: "m3"}},
-		"archived, and reopened":                                        {rows: []awid.InboxMessage{resolved, act("m3", person, agent, awid.ThreadReopen)}, want: personSide{message: "m3"}},
+		"archived, and reopened":                                        {rows: []awid.InboxMessage{resolved, act("m3", person, agent, awid.ThreadReopen)}, want: personSide{message: "m3", reopened: true}},
 		"archived, not to be checked now":                               {rows: []awid.InboxMessage{answers("m2", "Done."), with(resolved, unchecked)}},
 		"resolved by the agent":                                         {rows: []awid.InboxMessage{act("r", agent, person, awid.ThreadResolve)}},
-		"moved":                                                         {rows: []awid.InboxMessage{answers("m2", "moved: "+moved)}, want: personSide{message: "m0", movedTo: moved}},
-		"moved, and the person wrote":                                   {rows: []awid.InboxMessage{answers("m2", "moved: "+moved), says("m3", "No.")}, want: personSide{message: "m3"}},
-		"moved, and renamed":                                            {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: "+moved), says("m4", "title: Old")}, want: personSide{movedTo: moved}},
-		"moved, then dropped":                                           {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: "+moved), answers("m4", "dropped: Not needed")}, want: personSide{movedTo: moved}},
+		"moved":                                                         {rows: []awid.InboxMessage{answers("m2", "moved: "+moved)}, want: personSide{message: "m0", escape: threadEscape{"moved", moved, "m2", true}}},
+		"moved, and the person wrote":                                   {rows: []awid.InboxMessage{answers("m2", "moved: "+moved), says("m3", "No.")}, want: personSide{message: "m3", escape: threadEscape{"moved", moved, "m2", false}}},
+		"moved, and renamed":                                            {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: "+moved), says("m4", "title: Old")}, want: personSide{escape: threadEscape{"moved", moved, "m3", true}}},
+		"moved, then dropped":                                           {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: "+moved), answers("m4", "dropped: Not needed")}, want: personSide{escape: threadEscape{"moved", moved, "m3", true}}},
 		"moved, by no party":                                            {rows: []awid.InboxMessage{answers("m2", "Done."), plainMailOf("m3", other, person, "moved: "+moved)}},
+		"moved, and the person reopened":                                {rows: []awid.InboxMessage{answers("m2", "moved: "+moved), act("m3", person, agent, awid.ThreadReopen)}, want: personSide{message: "m3", reopened: true, escape: threadEscape{"moved", moved, "m2", false}}},
+		"the same, answered":                                            {rows: []awid.InboxMessage{answers("m2", "moved: "+moved), act("m3", person, agent, awid.ThreadReopen), answers("m4", "I look again.")}, want: personSide{escape: threadEscape{"moved", moved, "m2", false}}},
+		"reopened, and then a word":                                     {rows: []awid.InboxMessage{resolved, act("m3", person, agent, awid.ThreadReopen), says("m4", "It still fails.")}, want: personSide{message: "m4"}},
+		"moved, and a check mail":                                       {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: "+moved), says("m4", "[check]")}, want: personSide{escape: threadEscape{"moved", moved, "m3", true}}},
+		"moved to itself":                                               {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "moved: thread")}},
+		"dropped":                                                       {rows: []awid.InboxMessage{answers("m2", "Done."), answers("m3", "dropped: Not needed")}, want: personSide{escape: threadEscape{"dropped", "Not needed", "m3", true}}},
+		"dropped, and the person wrote":                                 {rows: []awid.InboxMessage{answers("m2", "dropped: Not needed"), says("m3", "I want it.")}, want: personSide{message: "m3", escape: threadEscape{"dropped", "Not needed", "m2", false}}},
+		"moved, the person wrote, dropped":                              {rows: []awid.InboxMessage{answers("m2", "moved: "+moved), says("m3", "No."), answers("m4", "dropped: Not needed")}, want: personSide{message: "m3", escape: threadEscape{"dropped", "Not needed", "m4", true}}},
+		"the agent closes its question":                                 {rows: []awid.InboxMessage{answers("m2", "state: working"), act("m3", agent, person, awid.ThreadAnsweredBy)}, now: at.Add(time.Hour), want: personSide{message: "m0"}},
+		"the agent takes its question back":                             {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadWithdraw)}, want: personSide{message: "m0"}},
+		"the agent reopens the thread":                                  {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadReopen)}, want: personSide{message: "m0"}},
+		"such an act, and then the answer":                              {rows: []awid.InboxMessage{act("m3", agent, person, awid.ThreadAnsweredBy), answers("m4", "Started.")}},
+		"such an act after the turn":                                    {rows: []awid.InboxMessage{answers("m2", "Done."), act("m3", agent, person, awid.ThreadWithdraw)}},
+		"a person's own word in brackets":                               {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[bug] The list is empty")}, want: personSide{message: "m3"}},
+		"a check mail with more on its line":                            {rows: []awid.InboxMessage{answers("m2", "Done."), says("m3", "[check] three things")}, want: personSide{message: "m3"}},
 		"no known person":                                               {person: "none", want: personSide{messageUnknown: "who the person is, is not known now"}},
 		"another person":                                                {person: "did:aw:somebody"},
 	} {
