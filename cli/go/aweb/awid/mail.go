@@ -75,8 +75,10 @@ type SendMessageRequest struct {
 	SettleByMessageID bool `json:"-"`
 
 	// conversationAddressed says that this request's conversation was already
-	// asked for its recipient (AddressMailConversation).
+	// asked for its recipient (AddressMailConversation), and
+	// conversationAddresses are the addresses that the conversation shows.
 	conversationAddressed bool
+	conversationAddresses []string
 }
 
 // ConfirmedRecipient is the identity the sender's team roster names for the
@@ -158,7 +160,7 @@ func (r *SendMessageRequest) addressTo(target mailConversationTarget) {
 	case "learned_e2ee":
 		r.E2EERecipient = target.recipient
 	}
-	r.conversationAddressed = true
+	r.conversationAddressed, r.conversationAddresses = true, target.addresses
 }
 
 func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, identityTarget bool) (*SendMessageResponse, error) {
@@ -273,6 +275,9 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	from := c.address
 	if c.canAttachPlainMessageSignature() {
 		from = c.signedPayloadFrom(identityTarget, payload.ToAlias != "" && !strings.Contains(payload.ToAlias, "/"))
+		if label := c.signedFromOutsideNamespace(append([]string{payload.ToAddress}, payload.conversationAddresses...)...); label != "" {
+			from = label
+		}
 	}
 	env := &MessageEnvelope{
 		From:                          from,
@@ -623,6 +628,7 @@ type mailConversationTarget struct {
 	kind      string
 	value     string
 	recipient *E2EERecipientKey
+	addresses []string // the addresses that the conversation shows
 	err       error
 }
 
@@ -656,6 +662,7 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 						break
 					}
 				}
+				target.addresses = item.ParticipantAddresses
 				return target, nil
 			}
 			break
@@ -667,6 +674,9 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 		if target := c.mailInboxTarget(resp.Messages, preferAddress); target.err != nil || target.value != "" || target.recipient != nil {
 			if target.err != nil {
 				return mailConversationTarget{}, target.err
+			}
+			for _, msg := range resp.Messages {
+				target.addresses = append(target.addresses, msg.FromAddress, msg.ToAddress)
 			}
 			return target, nil
 		}

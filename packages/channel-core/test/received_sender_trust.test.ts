@@ -130,6 +130,26 @@ describe("cross-team received local sender", () => {
   });
 });
 
+// The signed team label of a mail that left its sender's namespace, with the
+// status that its presentation starts from. Go reads the same cases.
+const labelVectors = (JSON.parse(readFileSync(
+  new URL("../../../test-vectors/message-presentation-v1.json", import.meta.url), "utf8",
+)) as { cases: Array<{ name: string; sender: string; status: string; attested_team_id?: string }> }).cases
+  .filter(row => row.attested_team_id);
+
+test("two presentation vectors sign a team label", () => { expect(labelVectors).toHaveLength(2); });
+
+test.each(labelVectors)("$name => $status", async ({ sender, status, attested_team_id }) => {
+  const env = setup();
+  const prepared = await env.trust.resolveTrustMetadata("verified", sender, undefined, initialKey, undefined, {
+    pinStore: env.store, fromDID: initialKey, projectedSenderDID: initialKey, verificationAddress: sender, senderTeamID: "",
+    senderMembership: { team_id: attested_team_id!, state: "active", member_did_aw: "" } });
+  const got = await env.trust.normalizeResolvedTrust(env.store, "verified", sender, initialKey, undefined, initialKey, undefined,
+    undefined, undefined, sender, prepared);
+  expect(got.status).toBe(status);
+  expect(env.requests).toEqual([]);
+  expect(env.store.pins.size).toBe(0); expect(env.store.addresses.size).toBe(0);
+});
 
 test("addressless chainless global sender keeps verified trust and unknown accountability through the same registry", async () => {
   const env = setup();

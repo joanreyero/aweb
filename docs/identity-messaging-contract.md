@@ -647,6 +647,18 @@ projection when it carries `member_did_key`, which must equal the signed
 roster path, as before. Global `did:aw` senders retain their existing key/log
 and address checks.
 
+A local sender with no address signs that label itself when its mail leaves its
+team's namespace. The signed `from` of a plaintext mail is then
+`<team domain>/<alias>`: when the recipient's address, or an address that the
+continued conversation shows, is in another namespace. Inside the namespace
+`from` is unchanged. The delivery service already gives such a sender this name
+and refuses a federated mail that signs another one. The label stays a
+display/routing label that no reader looks up. It is no address, gives the
+sender no authority, and does not open a conversation on another service. The
+[`message-presentation-v1` vector](../test-vectors/message-presentation-v1.json)
+has both results for a reader: the label of the attested team's namespace, and
+the label of another one.
+
 The [`sender-standing-v1` vector](../test-vectors/trust/sender-standing-v1.json)
 pins the same registered, unregistered and revoked evidence in the native
 Python server, Python AWID certificate helper and Go registry status reader.

@@ -230,6 +230,28 @@
       "responsibility_reason": "revoked",
       "responsibility_status": "",
       "recovery": "aw mail inbox"
+    },
+    {
+      "name": "a local sender in another namespace signs its team label",
+      "kind": "mail",
+      "status": "verified",
+      "trusted": true,
+      "sender": "sender.test/alice",
+      "presented_sender": "sender.test/alice",
+      "attested_team_id": "outbound:sender.test",
+      "recovery": ""
+    },
+    {
+      "name": "a local sender signs the label of a namespace that is not its team's",
+      "kind": "mail",
+      "status": "identity_mismatch",
+      "trusted": false,
+      "sender": "other.test/alice",
+      "presented_sender": "other.test/alice",
+      "attested_team_id": "outbound:sender.test",
+      "message_id": "07c45857-0798-4627-8430-3bd5b0002f86",
+      "session_id": "",
+      "recovery": "aw mail show --message-id 07c45857-0798-4627-8430-3bd5b0002f86"
     }
   ]
 }

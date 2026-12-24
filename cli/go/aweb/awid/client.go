@@ -362,6 +362,7 @@ type Client struct {
 	plainMessageSigner      PlainMessageSigner // optional local custody signer for grant-backed plaintext mail/chat
 	custodySubject          custodySubject     // durable subject metadata for custody proof construction
 	certAlias               string             // certificate alias, used for signed payloads in cert-auth mode
+	certTeamLabel           string             // <team domain>/<alias> of a certificate that names no address and no did:aw
 	address                 string             // namespace/alias, used in signed envelopes
 	e2eeSenderAddress       string             // explicit address for E2EE envelopes; empty for addressless local/team identities
 	e2eeSenderAddressSet    bool
@@ -460,6 +461,9 @@ func NewWithCertificate(baseURL string, signingKey ed25519.PrivateKey, cert *Tea
 	c.teamCertHeader = certHeader
 	c.teamID = cert.Team
 	c.certAlias = strings.TrimSpace(cert.Alias)
+	if domain, _, err := ParseTeamID(cert.Team); err == nil && c.certAlias != "" && strings.TrimSpace(cert.MemberAddress) == "" && strings.TrimSpace(cert.MemberDIDAW) == "" {
+		c.certTeamLabel = domain + "/" + c.certAlias
+	}
 	return c, nil
 }
 
@@ -604,6 +608,31 @@ func (c *Client) signedPayloadFrom(identityTarget, preferAlias bool) string {
 		return strings.TrimSpace(c.did)
 	}
 	return from
+}
+
+// signedFromOutsideNamespace is the name that a local sender with no address
+// signs in `from` when a mail leaves its team's namespace: its team routing
+// label, `<team domain>/<alias>`. The service names such a sender so
+// (server/src/aweb/messaging/sender_address.py) and refuses to deliver a mail
+// to another server that signs another name
+// (server/src/aweb/federation/envelope.py). addresses are those that the mail
+// goes to. It is empty when each of them is inside the namespace, and for a
+// sender that has an address or a did:aw: signedPayloadFrom then names it.
+// docs/identity-messaging-contract.md, "Received cross-team local senders".
+func (c *Client) signedFromOutsideNamespace(addresses ...string) string {
+	if c.certTeamLabel == "" || strings.TrimSpace(c.address) != "" || strings.TrimSpace(c.stableID) != "" {
+		return ""
+	}
+	own, _, _ := strings.Cut(c.certTeamLabel, "/")
+	for _, address := range addresses {
+		if _, _, member := splitTeamMemberReference(address); member {
+			continue
+		}
+		if domain, _, ok := splitRegistryAddress(address); ok && domain != own {
+			return c.certTeamLabel
+		}
+	}
+	return ""
 }
 
 // SetStableID sets the client's stable identifier (did:aw:...) for use

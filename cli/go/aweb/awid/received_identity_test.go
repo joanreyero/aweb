@@ -78,6 +78,8 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		name  string
 		want  VerificationStatus
 		state string
+		label string // the signed `from` of a vector, with the team that the service attests
+		team  string
 	}
 	cases := []testCase{
 		{name: "missing", want: VerificationStale}, {name: "unknown", want: VerificationStale},
@@ -90,6 +92,33 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 	for _, vector := range standing.Cases {
 		cases = append(cases, testCase{name: vector.ID, want: vector.Status, state: vector.State})
 	}
+	// The signed team label of a mail that left its sender's namespace, with
+	// the status that its presentation starts from.
+	raw, err = os.ReadFile(filepath.Join("..", "..", "..", "..", "test-vectors", "message-presentation-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var presentation struct {
+		Cases []struct {
+			Name   string             `json:"name"`
+			Sender string             `json:"sender"`
+			Team   string             `json:"attested_team_id"`
+			Status VerificationStatus `json:"status"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &presentation); err != nil {
+		t.Fatal(err)
+	}
+	labels := 0
+	for _, vector := range presentation.Cases {
+		if vector.Team != "" {
+			labels++
+			cases = append(cases, testCase{name: vector.Name, want: vector.Status, label: vector.Sender, team: vector.Team})
+		}
+	}
+	if labels != 2 {
+		t.Fatalf("%d presentation vectors sign a team label, want 2", labels)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Client{resolver: &ChainResolver{Team: &TeamRosterResolver{TeamID: "support:acme.com"}}}
@@ -99,6 +128,9 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 			status, address := Verified, ""
 			if tc.state != "" {
 				member.State = tc.state
+			}
+			if tc.team != "" {
+				member.TeamID, address, binding.TeamID = tc.team, tc.label, ""
 			}
 			switch tc.name {
 			case "missing":

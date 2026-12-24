@@ -1909,6 +1909,15 @@ binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity
 claims and the service verifies the route.
 
+A team member with no address of its own signs its team label,
+`<team domain>/<alias>`, in `from` when the mail leaves its team's namespace, a
+reply included
+([the rule](identity-messaging-contract.md#received-cross-team-local-senders)).
+Only a plaintext mail does this today; an encrypted mail and a chat message do
+not. Such a sender still cannot open a conversation on another server: that
+server takes its mail only in a conversation that it already stores, and else
+refuses it as `local_sender_route_mismatch`.
+
 On the receiving side, the service verifies the sender through
 the registry selected by the client-signed sender address, independently of its
 home registry. It may reuse a complete PostgreSQL authority cohort for at most
