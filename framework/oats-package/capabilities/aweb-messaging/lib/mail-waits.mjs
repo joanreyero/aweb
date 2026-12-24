@@ -49,7 +49,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 /** A record's file name in the store: `<time, 16 digits>-<n, 6 digits>.json`. */
 const RECORD_NAME = /^\d{16}-\d{6}\.json$/;
-/** A record holds the message's text; a larger one is not read here (it still comes as its turn). */
+/** A record says only which message waits. One of an older bridge holds the text too, until a start
+ *  writes it without: a record larger than this is not read here (it still comes as its turn). */
 export const RECORD_MAX_BYTES = 1 << 20;
 /** The lines of one context; the rest are counted ("and N more"). */
 export const LINES_MAX = 5;

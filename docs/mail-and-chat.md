@@ -661,9 +661,17 @@ aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--
 It prints JSON lines on stdout and reads JSON lines on stdin. What it says to a
 person goes to stderr, in words. It needs a person who is signed in on the
 machine with a selected custody: it never asks for a passphrase. It ends when
-its stdin closes (exit 0, after it answered every send that it took), on
-SIGTERM, and with the process that started it. It marks nothing read, and it
-sends plaintext only, as a person does.
+its stdin closes, on SIGTERM (or SIGINT, or SIGHUP), and with the process that
+started it, with exit status 0. It marks nothing read, and it sends plaintext
+only, as a person does.
+
+**At its end, each send that it took has its line first.** When stdin closes, it
+still sends what it took. At a signal it sends no other mail: a send that waits
+is answered `not_sent`. For the mail that it is sending at that moment it waits
+2 seconds for the service's answer, and says `unknown_outcome` when none comes.
+So a program gives it more than 2 seconds between SIGTERM and SIGKILL. A send
+with no line at all (the process was killed, or it did not read the op any more)
+may be sent: the next catch-up shows whether it is there.
 
 **The lines out, in their order:**
 
@@ -766,7 +774,7 @@ cursor moves. `code` has the words of upstream's sync (the same rule as its
 
 | `code` | The mail |
 |---|---|
-| `failed` | Its signature or its signed fields do not check: changed after it was signed, or not signed by its sender. |
+| `failed` | Its signature or its signed fields do not check: changed after it was signed, not signed by its sender, or signed for another thread than the one that the service gives it in. |
 | `identity_mismatch` | Its sender's or its recipient's identity conflicts with the registry or with the pinned key ([trust model](trust-model.md)). |
 | `unverified` | No signature or identity to check. |
 | `verified_legacy` | Signed, with no signed conversation, in a thread. |
@@ -777,8 +785,9 @@ cursor moves. `code` has the words of upstream's sync (the same rule as its
 evidence cannot be read for now (`verification_stale`: the registry was not
 reached) has no line yet. The process holds it and reads it again by itself,
 after 1 second, and after twice the last wait each time that nothing came of
-it, up to 1 minute (upstream's waits for the same mails); at most 20 of them,
-the oldest first, in one retry. Until its line is printed, the cursor of a
+it, up to 1 minute (upstream's waits for the same mails); at most 20 of them
+in one retry, first those that the fewest retries read, and of these the
+oldest. So a mail whose read keeps failing keeps no other back. Until its line is printed, the cursor of a
 `synced` line does not pass its time, so a start with that cursor reads it
 again; when its line is printed, a `synced` line with the cursor that moved
 follows. A mail that the service no longer gives is held no more, and stderr
@@ -800,9 +809,9 @@ content reaches the program only on its `mail` line:
   the title is the subject that the client decrypted. **A `thread` line
   without `title` means that the title is not known: the program keeps the
   one that it has.**
-- An `actionable_mail` line has no `subject` and no `from_address`. Its `raw`
-  keeps only `type`, `message_id`, `conversation_id`, `from_alias`,
-  `from_did`, `from_stable_id`, `priority`, `content_mode`,
+- An `actionable_mail` line has no `subject`, `from_address`, `from_did` or
+  `from_stable_id`. Its `raw` keeps only `type`, `message_id`,
+  `conversation_id`, `from_alias`, `priority`, `content_mode`,
   `message_version`, `encrypted`, `unread_count`, `wake_mode`, `channel` and
   `created_at`. Its `from_alias` is the service's word, not checked: it is a
   hint of who wakes, and a program never shows it. The mail's own line, which
@@ -830,16 +839,27 @@ thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`. For a sen
 with a `message_id`, the sent line has `result` (`sent`, `sent_before` or
 `sent_before_body_not_compared`), and a `conflict` or an `unknown` is an error
 line with `result`, `message_id` and, when it is known, `conversation_id`.
-`id` is always the op's own:
+`id` is always the op's own. An error line may have a `reason`, one word for a
+program beside the `code`:
+
+- `encrypted_conversation_needs_key`: the thread is end-to-end encrypted, and
+  the sync sends plaintext only.
+- `selected_person_mismatch`: another person is selected on this machine now,
+  or the person's membership is not the one of the sync's start: its team, its
+  service, its registries or its certificate. Each act of the sync compares
+  them. It does not go on as another person or with another service: it prints
+  one `read_failed` line with this reason and ends, with exit status 2, and the
+  program starts a new one. A send that met it has its own `not_sent` line with
+  the same reason.
 
 | `code` | Meaning |
 |---|---|
 | `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
-| `not_sent` | The send failed before the mail went to the service. |
+| `not_sent` | The send failed before the mail went to the service. The `reason`, or else the `message`, says why. |
 | `refused` | The service refused the mail. |
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
-| `read_failed` | No `id`: a read failed. The command tries again by itself. |
+| `read_failed` | No `id`: a read failed. The command tries again by itself, but not after the `reason` `selected_person_mismatch`. |
 | `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines now come only with a catch-up, and each catch-up looks for them in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
 
 **What it asks the service** (counted in the command's own test, with 2
