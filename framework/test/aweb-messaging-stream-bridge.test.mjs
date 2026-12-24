@@ -17,7 +17,7 @@ import {
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { noticeOf, rememberRules, writeNotice } from "../lib/home-notices.mjs";
-import { hold as holdTurns, HOLD_MS, readRunner } from "../lib/renewal-record.mjs";
+import { hold as holdTurns, readRunner } from "../lib/renewal-record.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
 const BRIDGE = join(CAPABILITY, "bin", "claude-stream.mjs");
@@ -2056,14 +2056,23 @@ test("a mail whose body is a notice reaches the agent only as that mail's text, 
 });
 
 test("while a restart is near no turn starts: the mail waits in the home, and comes when no restart does", async (t) => {
-  const { dir, home, notice } = changedHome(t);
-  holdTurns(home);
-  const held = await bridge(t, { dir, awakenings: [mail()], turns: [[START]], stopAfterMs: 800 });
+  // The kernel holds the turns of a program that runs already.
+  const { dir, home } = changedHome(t);
+  setTimeout(() => holdTurns(home), 200);
+  const held = await bridge(t, { dir, awakenings: [mail()], awakeningsAfterMs: 500, turns: [[START]], stopAfterMs: 1200 });
   assert.deepEqual(held.given, []);
   assert.match(held.shown, /a restart is near: the next turn waits for it/);
-  assert.equal(readRunner(home), null, "the program's record goes with it");
-  holdTurns(home, Date.now() - HOLD_MS + 900);
-  const r = await bridge(t, { dir, turns: [[START, text(0, "Four.")]] });
-  assert.ok(r.given[0].startsWith(`${notice}<channel source="aweb" type="mail"`));
-  assert.deepEqual(replies(r), [[MAIL, "Four.\n"]]);
+  assert.equal(readRunner(home).turn.running, false, "the record stays for the start that follows");
+  const next = await bridge(t, { dir, turns: [[START, text(0, "Four.")]] });
+  assert.deepEqual(replies(next), [[MAIL, "Four.\n"]], "the program that started again is not held");
+
+  const other = changedHome(t);
+  setTimeout(() => {
+    holdTurns(other.home);
+    const file = join(other.home, ".oats", "live", "hold.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), until: new Date(Date.now() + 1000).toISOString() }));
+  }, 200);
+  const r = await bridge(t, { dir: other.dir, awakenings: [mail()], awakeningsAfterMs: 500, turns: [[START, text(0, "Four.")]] });
+  assert.match(r.shown, /a restart is near/);
+  assert.ok(r.given[0].startsWith(`${other.notice}<channel source="aweb" type="mail"`));
 });

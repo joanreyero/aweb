@@ -6,7 +6,9 @@
  *    runner.json   written by what runs the agent (the stream bridge): that it gives notices, whether a
  *                  turn runs and since when, and what the agent waits for (timers, background commands).
  *                  A start removes it, so it is always of the program that runs now
- *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop */
+ *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. It
+ *                  goes when the program started again, so one that is past its time in a home where
+ *                  nothing runs says that a restart died between its stop and its start */
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOf } from "./home-notices.mjs";
@@ -55,13 +57,21 @@ export function recordUpgraded(home) {
 /** A start of the home's program → what the last one said of itself (runner.json), or null. */
 export function recordStart(home) {
   const runner = readRunner(home), old = readRenewal(home);
-  for (const name of ["runner.json", "hold.json"]) rmSync(join(home, LIVE_DIR, name), { force: true });
+  rmSync(join(home, LIVE_DIR, "runner.json"), { force: true });
   if (old?.restart?.reasons.includes(OLD_BRIDGE)) write(home, "renewal.json", { ...old, restart: restartOf(old, old.restart.reasons.filter((reason) => reason !== OLD_BRIDGE), old.at) });
   return runner;
 }
 
-export function hold(home, now = Date.now()) { write(home, "hold.json", { until: new Date(now + HOLD_MS).toISOString() }); }
+export function hold(home, now = Date.now()) { write(home, "hold.json", { at: new Date(now).toISOString(), until: new Date(now + HOLD_MS).toISOString() }); }
 export function release(home) { rmSync(join(home, LIVE_DIR, "hold.json"), { force: true }); }
+/** Whether a hold is past its time: its restart died, or never came. */
+export function holdOver(home, now = Date.now()) {
+  const held = read(home, "hold.json");
+  return held !== null && !(Date.parse(held.until) > now);
+}
+/** Somebody stopped the home: a restart that never came starts it no more. The restart's own stop comes
+ *  inside its time, and leaves the hold. */
+export function dropHold(home) { if (holdOver(home)) release(home); }
 
 /** The status row's `rules` of an agent that runs:
  *    state    "current", "waiting" (it is told at its next turn), "restart" (a part of it is old until

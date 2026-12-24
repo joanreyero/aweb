@@ -1550,7 +1550,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const finish = (status) => {
       if (ended) return;
       ended = true;
-      runner.end();
       for (const timer of [channelTimer, typedTimer, holdTimer, current?.timer, current?.workingTimer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
       // A reply that waits for its next try is kept in the home, and not tried again.
       for (const done of [...replyWaits]) done(false);

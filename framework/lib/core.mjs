@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { recordStart } from "./renewal-record.mjs";
+import { dropHold, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -7463,9 +7463,10 @@ export function stopInstanceSession(home, o = {}) {
   // into, and a holder is answered before anything is signalled (lifecycleClaimRefusals:
   // E_INSTANCE_RETIRING beside a retire, E_LIFECYCLE_BUSY beside a stop). A home that is not
   // there has no claim to take and nothing to stop: it answers as it always did.
-  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stopSessionClaimed(home, o);
+  const stop = () => { const answer = stopSessionClaimed(home, o); dropHold(home); return answer; };
+  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
   const held = claimHomeFor("stop", basename(home), home);
-  try { return stopSessionClaimed(home, o); } finally { releaseHomeClaim(held); }
+  try { return stop(); } finally { releaseHomeClaim(held); }
 }
 /** An option of stopInstanceSession: the caller holds the home's lifecycle claim (claimHomeFor)
  *  for this stop. A symbol, so no caller can set it from parsed arguments or JSON. */
@@ -8352,7 +8353,8 @@ export function resumeConversation(home, meta) {
   catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
-/** What a start tells its agent (feature live-rules) → whether it starts with no turn. A program that
+/** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
+ *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that
  *  goes on with its conversation (`conversation`) is told at its next turn that it was started again, and
  *  what changed in its rules since it was last told; one with a new conversation reads its home itself.
  *  `noTurn` (`start --continue --no-turn`): the conversation is only loaded, and the notice waits for the
@@ -8361,12 +8363,12 @@ export function resumeConversation(home, meta) {
 function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
   try {
     const runner = recordStart(home);
-    if (!conversation) { forgetNotices(home); return false; }
+    if (!conversation) { forgetNotices(home); return { turnless: false, runner: false }; }
     writeNotice(home, { restart: { at: startedAt }, stopped: true });
-    return noTurn && runner !== null;
+    return { turnless: noTurn && runner !== null, runner: runner !== null };
   } catch (e) {
     warnings.push(`the notice of what changed in the rules could not be written (${e.message}): the agent is not told`);
-    return false;
+    return { turnless: false, runner: false };
   }
 }
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
@@ -8945,7 +8947,7 @@ function startSession(home, o) {
   writeKernelShim(realHome);
   const startedAt = new Date().toISOString();
   const id = randomUUID();
-  const turnless = startNotices(realHome, { conversation: !!resume?.sessionId, startedAt, noTurn: o.noTurn === true, warnings });
+  const { turnless, runner } = startNotices(realHome, { conversation: !!resume?.sessionId, startedAt, noTurn: o.noTurn === true, warnings });
   if (!engaged) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
@@ -8954,8 +8956,9 @@ function startSession(home, o) {
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
   // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
-  // the pane's identity is read at its creation, as the controller reads it.
-  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude";
+  // the pane's identity is read at its creation, as the controller reads it. A runner that gives notices
+  // (the stream bridge) runs Claude with no screen, so with no dialog: there the watch only takes time.
+  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude" && !runner;
   let resumeTarget = null;
   checkRoots();
   // The launch's one native start; every render of its window command reuses it.
@@ -9087,6 +9090,7 @@ function startSession(home, o) {
   // voids the claims of the session it replaced; its adoption only completes a log it missed.
   // The planned recipe names the configuration (null: the bare harness), never the recorded recipe's.
   recordStartBoundary(realHome, { startId: id, startedAt, harness: launchPlan?.harness || harness, backend: "tmux", launchConfig: launchPlan?.recipe.launchConfig ?? null, phase: o.restart ? "restart" : "start" });
+  releaseHold(realHome);
   // Keep launch evidence until the command exits or the target disappears.
   // A transient child (for example the native-start recorder) is not proof that startup
   // has finished. A later start reconciles the receipt without a watcher.

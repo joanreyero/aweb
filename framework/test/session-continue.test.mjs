@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation without changing `--resume`'s `E_RESUME_NOT_LOST` contract. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -12,6 +12,7 @@ import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { startInstanceSession } from "../lib/core.mjs";
 import { readBridgeArgs } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
+import { recordRenewal } from "../lib/renewal-record.mjs";
 
 function makeFixture(t, { harness = "pi", launchConfigs } = {}) {
   const fx = v2Deployment({
@@ -154,6 +155,69 @@ test("session start --continue: works for claude-stream wrapper launch and passe
   const lines = readFileSync(logFile, "utf8").trim().split("\n");
   assert.equal(lines.length, 2);
   assert.match(lines[1], new RegExp(`--resume ${sid}`));
+});
+
+test("the quiet restart: held, stopped, killed before its start, and started by the next run with its conversation and no turn", async (t) => {
+  const { fx } = makeFixture(t);
+  const logFile = join(fx.base, "stream-args.log"), wrapperBin = join(fx.env.PATH.split(":")[0], "claude-stream");
+  // The stand-in says what the bridge says of itself: it gives notices, and does nothing for two hours.
+  const runner = JSON.stringify({ api: 1, notices: true, pid: 1, turn: { running: false, since: new Date(Date.now() - 2 * 3_600_000).toISOString() }, waits: { background: 0, timers: 0, wakeAt: null } });
+  writeFileSync(wrapperBin, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\necho "$* [$last]" >> "${logFile}"\nmkdir -p .oats/live\necho '${runner}' > .oats/live/runner.json\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
+  chmodSync(wrapperBin, 0o755);
+  const oats = (...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout).result;
+  };
+  const cfgFile = join(fx.base, "lc.json");
+  writeFileSync(cfgFile, JSON.stringify({ harness: "claude", executable: wrapperBin, yolo: true }));
+  oats("launch-config", "set", "stream", "--file", cfgFile, "--dir", fx.dep);
+  t.after(() => { spawnSync(process.execPath, [CLI, "stop", "seat"], { cwd: fx.dep, env: fx.env, stdio: "ignore" }); });
+  const { home } = oats("spawn", "dev", "--name", "seat", "--launch-config", "stream");
+  const live = (name) => join(home, ".oats", "live", name), wait = () => new Promise((r) => setTimeout(r, 300));
+  const launches = () => readFileSync(logFile, "utf8").trim().split("\n");
+  await wait();
+  const sid = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
+  writeClaudeTranscript(home, sid);
+  assert.deepEqual(oats("instance", "rest", "--running").agents, [{ agent: "seat", needs: false, due: false, reason: "needs no restart" }]);
+
+  recordRenewal(home, { restart: ["old client"] });
+  const [due] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([due.due, due.why, due.turn, due.reasons], [true, "quiet", false, ["old client"]]);
+  assert.equal(oats("instance", "rest", "seat", "--hold").due, true);
+  oats("stop", "seat");
+  assert.ok(existsSync(live("hold.json")), "the restart's own stop leaves its hold");
+  assert.deepEqual(oats("instance", "rest", "--running").agents, [], "a restart that is at work is nobody else's");
+
+  // Killed here: when the hold's time is over, the next run finds the home and only starts it.
+  const late = () => writeFileSync(live("hold.json"), JSON.stringify({ api: 1, at: "2026-01-01T10:00:00.000Z", until: "2026-01-01T10:02:00.000Z" }));
+  late();
+  const [left] = oats("instance", "rest", "--running").agents;
+  assert.deepEqual([left.due, left.why, left.stopped, left.turn], [true, "unfinished", true, false]);
+  const again = oats("start", "seat", "--continue", "--no-turn");
+  assert.equal(again.resume.sessionId, sid);
+  assert.equal(existsSync(live("hold.json")), false, "the start ends the hold");
+  await wait();
+  assert.match(launches().at(-1), new RegExp(`--resume ${sid} .*\\[\\]$`), "it starts with no prompt, so with no turn");
+  const { text } = JSON.parse(readFileSync(live("notices/waiting.json"), "utf8"));
+  assert.match(text, /^Your program was started again at .* with your conversation/);
+  assert.doesNotMatch(text, /Your rules changed/);
+
+  // Two of them in a row find the same conversation, and still make one notice.
+  oats("stop", "seat");
+  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  await wait();
+  assert.equal(launches().length, 3);
+
+  // Somebody's stop is a stop: a hold that a dead restart left does not start the agent again.
+  late();
+  oats("stop", "seat");
+  assert.equal(existsSync(live("hold.json")), false);
+  assert.deepEqual(oats("instance", "rest", "--running").agents, []);
+
+  // A new conversation reads its rules itself: no notice waits for it.
+  oats("start", "seat");
+  assert.equal(existsSync(live("notices/waiting.json")), false);
 });
 
 test("session start --continue: refuses bad flag combinations without starting", async (t) => {

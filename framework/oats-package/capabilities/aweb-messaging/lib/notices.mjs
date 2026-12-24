@@ -7,7 +7,8 @@
  *                         none for it. It renames the file as it goes: `given.json` while the turn
  *                         runs, `known.json` once the turn has a result
  *   runner.json           the bridge's: that it gives notices, whether a turn runs and since when, and
- *                         what a restart would end (background commands and timers of the agent's own)
+ *                         what a restart would end (background commands and timers of the agent's own).
+ *                         It stays when the bridge ends: the next start reads it, and removes it
  *   hold.json             the kernel's word to start no turn until a time: it is about to restart the
  *                         program. A message that comes meanwhile waits in the bridge's store
  *
@@ -75,6 +76,7 @@ export class RunnerRecord {
     this.on = existsSync(join(home, ".oats"));
     this.say = say;
     this.now = now;
+    this.startedAt = now();
     this.value = { notices: true, pid: process.pid, turn: { running: false, since: this.time() }, waits: { background: 0, timers: 0, wakeAt: null } };
     this.calls = new Map();
     this.lists = false;
@@ -86,7 +88,6 @@ export class RunnerRecord {
     try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); write(join(this.dir, "runner.json"), this.value); }
     catch (error) { this.on = false; this.say(`what this program does could not be written in the home, and is not tried again: ${error.message}`); }
   }
-  end() { rmSync(join(this.dir, "runner.json"), { force: true }); }
 
   /** A turn starts now, unless the kernel holds it → how long it holds it (ms), 0 when the turn may
    *  start. The turn is written before the hold is read, and the kernel does the two the other way
@@ -94,8 +95,10 @@ export class RunnerRecord {
   begin() {
     const { turn } = this.value;
     this.turn(true);
-    const until = Date.parse(read(join(this.dir, "hold.json"))?.until ?? "") - this.now();
-    if (!(until > 0)) return 0;
+    const held = read(join(this.dir, "hold.json"));
+    const until = Date.parse(held?.until) - this.now();
+    // (One from before this program is the hold that its own start ends.)
+    if (!(until > 0) || !(Date.parse(held.at) >= this.startedAt)) return 0;
     this.value.turn = turn;
     this.save();
     return until;

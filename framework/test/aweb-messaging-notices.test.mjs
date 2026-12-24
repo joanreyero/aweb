@@ -107,8 +107,6 @@ test("the record says whether a turn runs, and what a restart would end", (t) =>
   now += 60_000;
   runner.turn(false);
   assert.deepEqual(readRunner(dir).turn, { running: false, since: "2026-12-24T10:01:05.000Z" });
-  runner.end();
-  assert.equal(readRunner(dir), null);
 });
 
 test("a Claude that does not list its background commands: after the first, nobody knows what runs", (t) => {
@@ -132,11 +130,13 @@ test("while the kernel holds the next turn none starts, and a turn that runs is 
   hold(dir, now);
   release(dir);
   assert.equal(runner.begin(), 0);
-  // A start takes the record of the program before it away.
+  // A start takes the record of the program before it away, and the hold for that start holds the new
+  // program's first turn not.
   hold(dir, now);
+  now += 1_000;
   assert.equal(recordStart(dir).notices, true);
   assert.equal(readRunner(dir), null);
-  assert.equal(existsSync(join(dir, ".oats", "live", "hold.json")), false);
+  assert.equal(new RunnerRecord(dir, say, () => now).begin(), 0);
 });
 
 test("in a folder that is no agent's home the bridge writes no record", (t) => {
@@ -145,5 +145,4 @@ test("in a folder that is no agent's home the bridge writes no record", (t) => {
   const runner = new RunnerRecord(dir, say);
   assert.equal(runner.begin(), 0);
   assert.equal(existsSync(join(dir, ".oats")), false);
-  runner.end();
 });

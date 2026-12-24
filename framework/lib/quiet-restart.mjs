@@ -6,14 +6,15 @@
  *   - is quiet: no turn for an hour, and no timer and no background command of its own, which a restart
  *     would end. What runs the agent says so (runner.json); for a program that says nothing, nobody knows
  *     whether it waits for something, and it does not count as quiet;
- *   - or has needed the restart for a day, and is between two turns.
+ *   - or has needed the restart for a day, and is between two turns;
+ *   - or was stopped for its restart and never started: that restart was killed (hold.json).
  *  An agent whose conversation cannot be loaded is never due: a restart would begin an empty one. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { inspectInstanceSession, resumeConversation } from "./core.mjs";
+import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { runningHomes } from "./live-renewal.mjs";
-import { hold, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
+import { hold, holdOver, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
@@ -33,7 +34,7 @@ function doing(home, meta, now) {
 }
 
 /** Whether `home`'s agent is due now → `{ agent, needs, due, why?, reason?, failed?, turn? }`. `why`: "quiet"
- *  or "overdue". `reason`: why it is not due. `failed`: it is due and cannot be restarted. `turn`: whether
+ *  or "overdue", or "unfinished" with `stopped: true`. `reason`: why it is not due. `failed`: it is due and cannot be restarted. `turn`: whether
  *  the agent must get a turn at the restart, because it may wait for something that the restart ends. */
 export function restRow({ name, home }, now = Date.now()) {
   const restart = readRenewal(home)?.restart ?? null;
@@ -51,12 +52,33 @@ export function restRow({ name, home }, now = Date.now()) {
   return { ...row, due: true, why: quiet ? "quiet" : "overdue", turn: waits !== false };
 }
 
-/** The rows of one running agent, or of every one of the deployment. */
+/** The row of a home where nothing runs because its restart was killed after the stop: only the start is
+ *  left of it. */
+function unfinishedRow({ name, home }, now = Date.now()) {
+  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")), restart = readRenewal(home)?.restart;
+  const row = { agent: name, needs: true, stopped: true, since: restart?.since ?? null, reasons: restart?.reasons ?? [], due: false };
+  const { sessionId, reason } = resumeConversation(home, meta);
+  if (!sessionId) return { ...row, failed: true, reason: `it was stopped for a restart that did not end, and its conversation cannot be loaded (${reason}): start it by hand` };
+  return { ...row, due: true, why: "unfinished", turn: doing(home, meta, now).waits !== false };
+}
+
+/** The rows of one agent, or of every one of the deployment, that runs or was stopped for a restart that
+ *  did not end. */
 export function restRows(ctx, root, { name = null, home, io } = {}) {
-  if (!name) return runningHomes(root, io).map((one) => restRow(one));
-  const found = resolveInstance(ctx, root, name, { home });
-  if (inspectInstanceSession(found.home, { io }).running !== true) return [];
-  return [restRow({ name, home: found.home })];
+  const row = (one, running) => {
+    if (!running) return holdOver(one.home) ? [unfinishedRow(one)] : [];
+    // A hold that its restart left behind holds nothing: gone, a later stop is only a stop.
+    if (holdOver(one.home)) release(one.home);
+    return [restRow(one)];
+  };
+  if (name) {
+    const found = resolveInstance(ctx, root, name, { home });
+    const { running } = inspectInstanceSession(found.home, { io });
+    return running === null ? [] : row({ name, home: found.home }, running);
+  }
+  const stopped = listInstances(root, undefined, io, { askProviders: false }).flatMap((agent) => agent.instances)
+    .filter((one) => one.running === false && !one.retirePending && !one.retire).map((one) => ({ name: one.instance, home: one.home }));
+  return [...runningHomes(root, io).flatMap((one) => row(one, true)), ...stopped.flatMap((one) => row(one, false))];
 }
 
 /** Holds the agent's next turn back when it is due → its row. The runner writes that a turn runs before
@@ -64,7 +86,7 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
 export function holdForRestart(ctx, root, name, { home, io } = {}) {
   const [row] = restRows(ctx, root, { name, home, io });
   if (!row) return { agent: name, needs: false, due: false, reason: "does not run" };
-  if (!row.due) return row;
+  if (!row.due || row.stopped) return row;
   const at = resolveInstance(ctx, root, name, { home }).home;
   hold(at);
   const again = restRow({ name, home: at });
