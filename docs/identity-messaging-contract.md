@@ -176,9 +176,9 @@ For a send to a global address (`domain/name`):
 1. The client/server classifies the target as a registry address, not a local
    alias.
 2. AWID resolves the address to the target `did:aw`, current `did:key`, and
-   address-route delivery origin. Legacy reachability metadata is not consulted
-   as a resolver or authorization gate; non-neutral legacy rows are a migration
-   state and fail closed until explicitly normalized.
+   address-route delivery origin, which can be absent. Legacy reachability
+   metadata is not consulted as a resolver or authorization gate; non-neutral
+   legacy rows are a migration state and fail closed until explicitly normalized.
 3. The client signs the mail or chat payload, including the target address and
    resolved recipient identity binding (`to`, `to_stable_id`, `to_did`).
 4. The aweb server authenticates the sender and validates that behavior-shaping
@@ -282,7 +282,8 @@ is outbound address resolution policy only: explicit registry pins on
 namespace/team/address
 administrative operations always win and never consult DNS, while strict
 inbound federation authority retains its no-fallback rules above. First
-contact checks target address, DID, current key, and origin. Stored continuation
+contact checks target address, DID, current key, and origin. Of these, the client
+leaves only an absent recipient origin to its service. Stored continuation
 requires exact active conversation/session participants and target current-key
 compatibility. Local `did:key` continuation remains separate: it requires that
 exact learned participant route, and supplied address/origin fields may only
@@ -600,12 +601,13 @@ Neither a failed signature nor an existing recipient mismatch is promoted.
 
 A channel that has a mail's event may begin that mail's registry reads at the
 event, beside its inbox read, and not after it. They are the same reads, begun
-sooner, and the checks above run on the fetched message as before:
+sooner, and the checks above run on the fetched message:
 
 - The key/log read of the sender that the event names is one request with no
-  cache, for that one mail. The check of that mail's sender takes it, one time,
-  and only when the request began at most 5 seconds before; otherwise the check
-  reads for itself. Its failure is the check's failed read. Its answer enters
+  cache, at the delivery team's registry, for that one mail. The check of that
+  mail's sender takes it, one time, and only when the check reads at that
+  registry and the request began at most 5 seconds before; otherwise the check
+  reads for itself, at the registry that it selects. Its failure is the check's failed read. Its answer enters
   the key cache when the check takes it, with the time at which the registry
   gave it. A read that no check takes changes nothing.
 - The identity status is read again at the event only when the evidence that
@@ -614,7 +616,8 @@ sooner, and the checks above run on the fetched message as before:
   60 seconds; a message that needs another request reads its own.
 
 What the event says of the sender is a hint and never authority. A sender with
-an address, or with no stable ID, begins no read at the event.
+an address, or with no stable ID, begins no read at the event. A mail whose
+inbox read is made again begins none a second time.
 
 Own-authored mail read through the server-authorized sender-visible route keeps
 its existing authorship result when the signed stable ID is the client's own

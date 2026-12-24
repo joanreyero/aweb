@@ -183,7 +183,7 @@ var handLines = map[string]struct{ way, verbCode string }{
 
 // handLineKey is the key of the line that text is once it is sent, or "": as a
 // reader takes it from the words (threadLineKey), or as the client signs it
-// (awid.ThreadLineOfBody), which also knows `points:` and `view:` alone.
+// (awid.ThreadLineOfBody), which also knows `points:` alone.
 func handLineKey(text string) string {
 	if line, ok := awid.ThreadLineOfBody(text); ok {
 		return line.Key

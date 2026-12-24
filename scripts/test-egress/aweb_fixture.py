@@ -37,8 +37,13 @@ import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
-from awid import registry as awid_registry
+from aweb_naapp_testing.network import (
+    Certificates,
+    DnsServer,
+    local_address,
+    make_certificates,
+)
+from awid import id_certificates, registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
@@ -223,7 +228,33 @@ LEASED = {
     "AW_COMMAND_TEAM_REGISTRY_DOMAIN",
     "AW_COMMAND_TEAM_REGISTRY_CONTROLLER",
     "AW_COMMAND_HTTP_RECEIPTS",
+    "AW_COMMAND_EVIDENCE_SECONDS",
 }
+
+# How long the services use what they read of a team's revocations and of an
+# ID's status before they read it again: the product's constants.
+EVIDENCE_WINDOWS = {
+    (module, name): getattr(module, name)
+    for module, name in (
+        (awid_registry, "_TEAM_REVOCATIONS_CACHE_TTL_SECONDS"),
+        (awid_registry, "_ID_STATUS_FRESH_SECONDS"),
+        (id_certificates, "_STATUS_FRESH_SECONDS"),
+    )
+}
+
+
+def set_evidence_windows(settings: Mapping[str, str]) -> int:
+    """Give the services AW_COMMAND_EVIDENCE_SECONDS for each of these windows,
+    for a test that waits for one to pass; unset, the product's own. Return the
+    longest a revocation may then take to reach the server: one fresh window of
+    the cached revocation list plus its stale-while-revalidate window."""
+    seconds = settings.get("AW_COMMAND_EVIDENCE_SECONDS", "")
+    for (module, name), own in EVIDENCE_WINDOWS.items():
+        setattr(module, name, int(seconds) if seconds else own)
+    return (
+        awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+        * awid_registry._STALE_MULTIPLIER
+    )
 
 
 def awid_answers(
@@ -357,7 +388,9 @@ async def administrator(connect):
         await admin.close()
 
 
-async def create_owned_database(connect, name: str, resources: AsyncExitStack) -> None:
+async def create_owned_database(
+    connect, drop_admin: asyncpg.Connection, name: str, resources: AsyncExitStack
+) -> None:
     """Create a database this process owns, with its drop registered first.
 
     A CREATE that commits without its answer reaching this process is still
@@ -365,8 +398,13 @@ async def create_owned_database(connect, name: str, resources: AsyncExitStack) -
     """
 
     async def drop() -> None:
-        async with administrator(connect) as admin:
-            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        try:
+            await drop_admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        except Exception as exc:
+            raise RuntimeError(
+                f'fixture could not drop owned PostgreSQL database "{name}"; '
+                "it may be left behind"
+            ) from exc
 
     resources.push_async_callback(drop)
     async with administrator(connect) as admin:
@@ -401,7 +439,23 @@ async def main(stop: asyncio.Event) -> None:
             password=password,
             database=os.environ.get("PGDATABASE", "postgres"),
         )
-        await create_owned_database(admin, database, resources)
+        # Reserve cleanup capacity before making anything. All DROP callbacks
+        # run after the service pools close and before this connection closes.
+        # A separate startup connection keeps cleanup independent of the
+        # session that created a database. Only our own maintenance session
+        # is exempt from the server's idle timeout.
+        drop_admin = await resources.enter_async_context(
+            administrator(
+                partial(
+                    admin,
+                    server_settings={
+                        "application_name": "aweb_command_fixture_teardown",
+                        "idle_session_timeout": "0",
+                    },
+                )
+            )
+        )
+        await create_owned_database(admin, drop_admin, database, resources)
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"
         certificates = None
@@ -415,7 +469,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
                 if not certificates.ca_file.exists():
                     certificates = make_certificates(
-                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                        directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                     )
             else:
                 directory = Path(
@@ -424,7 +478,7 @@ async def main(stop: asyncio.Event) -> None:
                     )
                 )
                 certificates = make_certificates(
-                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                 )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
@@ -446,7 +500,7 @@ async def main(stop: asyncio.Event) -> None:
         team_database = ""
         if team_domain:
             team_database = "aw_command_" + uuid4().hex
-            await create_owned_database(admin, team_database, resources)
+            await create_owned_database(admin, drop_admin, team_database, resources)
             team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
             team_registry_sock, team_registry_url = bind_loopback_listener()
             resources.callback(team_registry_sock.close)
@@ -481,7 +535,7 @@ async def main(stop: asyncio.Event) -> None:
             resources.callback(peer_sock.close)
             peer_origin = peer_listener.replace("127.0.0.1", "localhost", 1)
             peer_database = "aw_command_" + uuid4().hex
-            await create_owned_database(admin, peer_database, resources)
+            await create_owned_database(admin, drop_admin, peer_database, resources)
             peer_dsn = dsn.rsplit("/", 1)[0] + "/" + peer_database
         domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.
@@ -752,11 +806,7 @@ async def main(stop: asyncio.Event) -> None:
                     "registry_ca_file": str(certificates.ca_file)
                     if certificates
                     else "",
-                    # The longest a revocation may take to reach this server:
-                    # one fresh window of the cached revocation list plus its
-                    # stale-while-revalidate window.
-                    "revocation_window_seconds": awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
-                    * awid_registry._STALE_MULTIPLIER,
+                    "revocation_window_seconds": set_evidence_windows(os.environ),
                     # The databases this process created and drops when it
                     # stops; the second only with a second team registry.
                     "database": database,
@@ -780,7 +830,12 @@ async def main(stop: asyncio.Event) -> None:
             for app in registry_apps:
                 app.state.rate_limiter = MemoryFixedWindowRateLimiter()
             print(
-                json.dumps({"leased": settings.get("AW_COMMAND_DOMAIN", "")}),
+                json.dumps(
+                    {
+                        "leased": settings.get("AW_COMMAND_DOMAIN", ""),
+                        "revocation_window_seconds": set_evidence_windows(settings),
+                    }
+                ),
                 flush=True,
             )
 

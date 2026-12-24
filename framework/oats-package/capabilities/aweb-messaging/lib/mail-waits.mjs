@@ -4,7 +4,7 @@
 // waits for that turn's end (docs/aweb-messaging.md, "The stream form", the limit "A mail does not
 // interrupt a turn"), which is the rest of this text. The bridge gives a message to Claude only between turns,
 // and a turn can last hours; without this an agent that asked a question and worked on did not
-// know that the answer was in (weasley-record-store, 20 December 2026: 54 minutes).
+// know that the answer was in (one answer waited 54 minutes so).
 //
 //   node bin/mail-waits.mjs <home>/.aweb-stream/waiting
 //
@@ -49,7 +49,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 /** A record's file name in the store: `<time, 16 digits>-<n, 6 digits>.json`. */
 const RECORD_NAME = /^\d{16}-\d{6}\.json$/;
-/** A record holds the message's text; a larger one is not read here (it still comes as its turn). */
+/** A record says only which message waits. One of an older bridge holds the text too, until a start
+ *  writes it without: a record larger than this is not read here (it still comes as its turn). */
 export const RECORD_MAX_BYTES = 1 << 20;
 /** The lines of one context; the rest are counted ("and N more"). */
 export const LINES_MAX = 5;
@@ -70,7 +71,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // A sender in aweb's address form, as aweb's channel itself shows a sender that it cannot verify
 // (packages/channel-core message_presentation.ts, claimedSenderIdentifier): an alias,
-// `<domain>/<alias>` (`reyero.io/luna-threads-rethink`), or a did:aw or did:key. Never spaces or
+// `<domain>/<alias>` (`acme.com/reviewer`), or a did:aw or did:key. Never spaces or
 // other words of the sender; an alias can still be words with dashes, as in the channel's own tag.
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -87,7 +88,8 @@ const KINDS = { mail: "Mail", chat: "A chat message" };
 
 /** The line that tells one waiting record, or null for a record that is not told. */
 export function waitingLine(record) {
-  if (!record || typeof record !== "object" || record.state !== "waiting") return null;
+  // `notice`: the bridge's own notice tells it (lib/stream-bridge.mjs, notTaken).
+  if (!record || typeof record !== "object" || record.state !== "waiting" || record.notice) return null;
   const awakening = record.awakening;
   const what = KINDS[awakening?.kind];
   const meta = awakening?.meta;
@@ -251,4 +253,3 @@ export async function main(argv = process.argv.slice(2), out = process.stdout, i
     if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}\n`);
   } catch { /* the hook never fails a tool call */ }
 }
-

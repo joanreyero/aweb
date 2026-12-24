@@ -57,6 +57,14 @@ func TestActBesideItsMail(t *testing.T) {
 			t.Errorf("%s, in sync: %v; want the act %v", name, lines, c.want)
 		}
 	}
+	// A mail line has an act or a thread line, and never both.
+	s, out, _ := testSync()
+	s.deliver(news)
+	s.deliver(quietMailAt(noticePrinted, noticeThread, "state: idle", 3))
+	lines := syncLinesOf(t, out)
+	if _, both := lines[0]["thread_line"]; both || !reflect.DeepEqual(lines[1]["thread_line"], map[string]any{"key": "state", "value": "idle"}) || lines[1]["thread_act"] != nil {
+		t.Errorf("an act and a line: %v", lines)
+	}
 	if raw, err := json.Marshal(shownMailsOf(&awid.InboxResponse{})); err != nil || string(raw) != `{"messages":null,"has_more":false}` {
 		t.Errorf("no mail: %s, %v", raw, err)
 	}

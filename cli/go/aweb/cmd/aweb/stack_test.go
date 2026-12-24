@@ -368,9 +368,10 @@ type stackRun struct {
 }
 
 // A fixture can open four two-connection pools (registry, team registry,
-// server and peer server) and at most one administrative connection. Three
-// live stacks per test process budget at most 27 connections, or 81 for
-// three processes on a 100-connection host. Most stacks have two pools.
+// server and peer server) plus one reserved teardown connection. Startup
+// uses at most two administrative connections, before the pools open.
+// Three live stacks per test process budget at most 27 connections.
+// Most stacks have two pools.
 // Count both leased and private stacks, and reclaim idle stacks first.
 const maxLiveStackRuns = 3
 
@@ -466,8 +467,8 @@ func (r *stackRun) stop() error {
 }
 
 // lease gives the stack one test's settings, in place of the last test's:
-// its domains in the DNS zone, its request receipts, and a rate limit
-// allowance nothing has used.
+// its domains in the DNS zone, its request receipts, its evidence windows,
+// and a rate limit allowance nothing has used.
 func (r *stackRun) lease(settings map[string]string) error {
 	line, err := json.Marshal(settings)
 	if err != nil {
@@ -480,11 +481,13 @@ func (r *stackRun) lease(settings map[string]string) error {
 		return errors.New("the real stack exited before answering a lease")
 	}
 	var answer struct {
-		Leased string `json:"leased"`
+		Leased                  string `json:"leased"`
+		RevocationWindowSeconds int    `json:"revocation_window_seconds"`
 	}
 	if err := json.Unmarshal(r.output.Bytes(), &answer); err != nil || answer.Leased != settings["AW_COMMAND_DOMAIN"] {
 		return fmt.Errorf("the real stack answered the lease of %q with %q (%v)", settings["AW_COMMAND_DOMAIN"], r.output.Bytes(), err)
 	}
+	r.RevocationWindowSeconds = answer.RevocationWindowSeconds
 	return nil
 }
 
@@ -493,7 +496,20 @@ func (r *stackRun) lease(settings map[string]string) error {
 var leasedSettings = []string{
 	"AW_COMMAND_DOMAIN", "AW_COMMAND_CONTROLLER", "AW_COMMAND_DNS_REGISTRY", "AW_COMMAND_DNS_RECORD_FILE",
 	"AW_COMMAND_TEAM_REGISTRY_DOMAIN", "AW_COMMAND_TEAM_REGISTRY_CONTROLLER", "AW_COMMAND_HTTP_RECEIPTS",
+	"AW_COMMAND_EVIDENCE_SECONDS",
 }
+
+// shortEvidence, with shortEvidenceSetting among a test's settings, is how
+// long its services use what they read of a revocation or of an ID's status
+// before they read it again, for a test that waits for that. The product's 60
+// seconds are held by awid/tests/test_registry_client.py.
+const shortEvidence = 5 * time.Second
+
+var shortEvidenceSetting = fmt.Sprintf("AW_COMMAND_EVIDENCE_SECONDS=%d", int(shortEvidence.Seconds()))
+
+// slowMachine is what a wait for evidence adds for commands on a loaded
+// machine. With shortEvidence it stays below the product's 60 seconds.
+const slowMachine = 30 * time.Second
 
 // sharedSettings are the settings of a stack that tests share: those that
 // ask for the same ones share a stack.
