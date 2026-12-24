@@ -116,6 +116,10 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 			}
 			continue
 		}
+		if namesPersonSender(row, person) {
+			// It failed its check: not counted, and it ends no turn.
+			continue
+		}
 		if row.DecryptError != "" {
 			closed = i
 			continue

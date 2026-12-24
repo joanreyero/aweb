@@ -179,6 +179,24 @@ func TestLineCounts(t *testing.T) {
 	if !personInThread(append(thread, plainMailOf("c", person, agent, "Me too")), person.id()) {
 		t.Error("a thread with a mail of the person does not hold the person")
 	}
+	// A mail that failed its check is not counted as the person's; one that
+	// cannot be checked now, or that this reader cannot decrypt, is.
+	for name, c := range map[string]struct {
+		status       awid.VerificationStatus
+		decryptError string
+		want         bool
+	}{
+		"failed":             {awid.Failed, "", false},
+		"identity mismatch":  {awid.IdentityMismatch, "", false},
+		"verification stale": {awid.VerificationStale, "", true},
+		"not decrypted":      {awid.Failed, "encryption_key_missing", true},
+	} {
+		mail := plainMailOf("c", person, agent, "Me too")
+		mail.VerificationStatus, mail.DecryptError = c.status, c.decryptError
+		if got := personInThread(append(thread, mail), person.id()); got != c.want {
+			t.Errorf("%s: the thread holds the person = %v; want %v", name, got, c.want)
+		}
+	}
 	for body, want := range map[string]bool{
 		"title: New name":             true,
 		"  title: New name \r\n":      true,
