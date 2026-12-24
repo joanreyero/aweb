@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -92,7 +94,13 @@ func TestReadCardTask(t *testing.T) {
 // names no organisation, has neither a Task nor agents that can be told.
 func TestCardReadsWithNoOrganisation(t *testing.T) {
 	const why = "no record beside this identity names an organization's folder"
-	reads := startCardReads(t.Context(), messaging{Client: &aweb.Client{}, personCache: &personIDCache{done: true}})
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := startCardReads(t.Context(), messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true}})
 	if _, err := reads.organisation(); err == nil || err.Error() != why {
 		t.Errorf("the organisation: %v", err)
 	}

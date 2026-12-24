@@ -1,12 +1,20 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -126,5 +134,139 @@ func TestThreadsUnder(t *testing.T) {
 				t.Errorf("threads %q, cannot tell %+v; want %q, %+v", threads, untold, c.threads, c.untold)
 			}
 		})
+	}
+}
+
+// threadService answers the whole mail of each thread, and the agent's list of
+// threads. It counts how many reads of whole threads run at one time: each
+// waits until atOnce are under way, or for a short time.
+type threadService struct {
+	mails    map[string][]awid.InboxMessage
+	listed   []awid.ConversationItem
+	atOnce   int
+	mu       sync.Mutex
+	inFlight int
+	most     int
+	lists    []string
+}
+
+func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/v1/conversations" {
+		s.mu.Lock()
+		s.lists = append(s.lists, r.URL.Query().Get("participant_did"))
+		s.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: s.listed})
+		return
+	}
+	mails, found := s.mails[strings.TrimPrefix(r.URL.Path, "/v1/messages/conversations/")]
+	s.mu.Lock()
+	s.inFlight++
+	s.most = max(s.most, s.inFlight)
+	s.mu.Unlock()
+	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		full := s.inFlight >= s.atOnce
+		s.mu.Unlock()
+		if full {
+			break
+		}
+	}
+	if found {
+		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: mails})
+	} else {
+		http.NotFound(w, r)
+	}
+	s.mu.Lock()
+	s.inFlight--
+	s.mu.Unlock()
+}
+
+// client is the agent's messaging client of the service, its pins, the file
+// that they would be written to, and the resolver that a check asks.
+func (s *threadService) client(t *testing.T, agent, person string) (messaging, *awid.PinStore, string, *countingResolver) {
+	t.Helper()
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, pins, file := &countingResolver{}, awid.NewPinStore(), filepath.Join(t.TempDir(), "known_agents.yaml")
+	raw.SetResolver(resolver)
+	raw.SetPinStore(pins, file)
+	raw.SetStableID(agent)
+	return messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person}}, pins, file, resolver
+}
+
+// The whole threads of a page are read wholeThreadReads at a time, and the
+// senders of their mail are checked after that: a read alone checks no sender
+// and writes no state of the client. The answer keeps the page's order, and a
+// thread that cannot be read is said for itself.
+func TestWholeThreadsAreReadAtTheSameTimeAndCheckedAfter(t *testing.T) {
+	const person, agent = "did:aw:person", "did:aw:agent"
+	service := &threadService{mails: map[string][]awid.InboxMessage{}, atOnce: wholeThreadReads}
+	page := &awid.ConversationsResponse{}
+	for i := range 2*wholeThreadReads + 1 {
+		id := fmt.Sprintf("%08x-2222-4333-8444-555555555555", i+1)
+		page.Conversations = append(page.Conversations, indexRow(id, threadIdentity{stableID: agent}, threadIdentity{stableID: person}))
+		service.mails[id] = []awid.InboxMessage{{MessageID: "m" + id, ConversationID: id, FromDID: "did:key:z6MkPerson", FromStableID: person,
+			ToStableID: agent, Body: "Words.", CreatedAt: "2026-12-19T10:00:00Z", Signature: "bm90IGEgc2lnbmF0dXJl", SignedPayload: `{"body":"Other words."}`}}
+	}
+	missing := page.Conversations[2].ConversationID
+	delete(service.mails, missing)
+	page.Conversations = append(page.Conversations, awid.ConversationItem{ConversationID: "no-uuid"})
+	c, pins, file, resolver := service.client(t, agent, person)
+
+	for i, fetched := range fetchConversations(t.Context(), c, page.Conversations) {
+		id := page.Conversations[i].ConversationID
+		want, unread := service.mails[id], id == missing || id == "no-uuid"
+		if (fetched.err != nil) != unread || !unread && !reflect.DeepEqual(fetched.unchecked.Messages, want) {
+			t.Errorf("thread %d: %+v; want the service's rows unchanged: %+v", i, fetched, want)
+		}
+	}
+	if service.most != wholeThreadReads {
+		t.Errorf("at most %d threads were read at one time; want %d", service.most, wholeThreadReads)
+	}
+	if _, err := os.Stat(file); len(resolver.asked) != 0 || len(pins.Pins) != 0 || len(pins.Addresses) != 0 || !os.IsNotExist(err) {
+		t.Errorf("the reads checked senders: the resolver was asked %v, pins %v %v, their file %v", resolver.asked, pins.Pins, pins.Addresses, err)
+	}
+
+	answer, err := readThreads(t.Context(), c, page)
+	if err != nil || len(answer.Conversations) != len(page.Conversations) {
+		t.Fatalf("%d threads, %v; want %d", len(answer.Conversations), err, len(page.Conversations))
+	}
+	for i, item := range answer.Conversations {
+		id := page.Conversations[i].ConversationID
+		if unread := id == missing || id == "no-uuid"; item.ConversationID != id || item.Thread.unread != unread {
+			t.Errorf("thread %d: %s, not read: %t (%s); want %s, %t", i, item.ConversationID, item.Thread.unread, item.Thread.Unknown, id, unread)
+		} else if !unread && (len(item.mail) != 1 || item.mail[0].MessageID != "m"+id || item.mail[0].VerificationStatus != awid.Failed) {
+			t.Errorf("thread %d: its mail %+v; want its own, with its sender checked", i, item.mail)
+		}
+	}
+}
+
+// A card asks for the agent's threads one time: the first page gives the
+// thread's own row, and the threads under it.
+func TestCardListsTheThreadsOnce(t *testing.T) {
+	const person, agent, id, other = "did:aw:person", "did:aw:agent", "00000001-2222-4333-8444-555555555555", "00000002-2222-4333-8444-555555555555"
+	service := &threadService{mails: map[string][]awid.InboxMessage{}}
+	for _, thread := range []string{other, id} {
+		service.listed = append(service.listed, indexRow(thread, threadIdentity{stableID: agent}, threadIdentity{stableID: person}))
+		service.mails[thread] = []awid.InboxMessage{{MessageID: "m" + thread, ConversationID: thread, FromStableID: person, ToStableID: agent, Subject: "Title " + thread, Body: "Words.", CreatedAt: "2026-12-19T10:00:00Z"}}
+	}
+	c, _, _, _ := service.client(t, agent, person)
+	card, reads, err := readThreadCard(t.Context(), c, id)
+	if err != nil || card.Title != "Title "+id {
+		t.Fatalf("the card %+v, %v", card, err)
+	}
+	if !reflect.DeepEqual(service.lists, []string{""}) {
+		t.Errorf("the lists that were asked for, by participant: %q; want one, of all threads", service.lists)
+	}
+	if row := reads.indexed(id); row == nil || row.ConversationID != id {
+		t.Errorf("the thread's own row: %+v", row)
+	}
+	if row := reads.indexed("00000003-2222-4333-8444-555555555555"); row != nil {
+		t.Errorf("a thread that is not on the page: %+v; want none", row)
 	}
 }

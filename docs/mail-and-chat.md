@@ -1614,7 +1614,10 @@ themselves", below. `aweb --help` does not list the command.
   whose read failed, they are only shown.
 - **`agents`** are those that the framework's `status` of this agent's organisation folder, on
   this machine, ties to the thread ("An agent tied to a thread"), but not the caller itself.
-  An agent runs when its `liveState` is `working` or `idle`.
+  An agent runs when its `liveState` is `working` or `idle`. The agents and their states are
+  those of now. `status` also compares the workspace with its remotes, which no card says:
+  so it is asked to take the remote heads that this machine saw in the last day
+  (`--max-age 86400`), and most often asks no remote.
 - **`threads`** are the threads right under this one that the caller has with the person,
   each with its own `open` and `resolved`. A thread under one of them counts for that one.
   They are found by a walk of the caller's threads (`cli/go/aweb/cmd/aweb/threads_under.go`),
@@ -1623,7 +1626,9 @@ themselves", below. `aweb --help` does not list the command.
   with no body puts such a thread under this one, and a quiet line does not move its last
   mail ("Thread lines"). So the walk goes through the list to its end, and reads an older
   thread only when it has a line since this thread's first mail. A card takes longer with
-  the number of the caller's threads, and with the activity since this one began.
+  the number of the caller's threads, and with the activity since this one began. It reads
+  four whole threads at the same time, as `mail threads --state` does, and checks the
+  senders of their mail after that, one thread at a time.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
 - **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
