@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 /** What an agent is told of a change of its rules (lib/rule-changes.mjs, feature live-rules). */
 import test from "node:test";
 import assert from "node:assert/strict";

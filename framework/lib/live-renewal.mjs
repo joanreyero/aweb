@@ -32,7 +32,7 @@ export const SOURCES_UNREACHABLE = "sources_unreachable", AGENT_BUSY = "busy";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const oneLine = (error) => String(error?.message ?? error).split("\n")[0].trim();
-const BUSY = new Set(["E_LIFECYCLE_BUSY", "E_SESSION_START_BUSY", "home-moved"]);
+const isBusy = (error) => error?.code === "E_LIFECYCLE_BUSY" || error?.code === "E_SESSION_START_BUSY" || error?.code === "home-moved";
 /** How long a renewal waits for the homes that another command has: a restart takes less. */
 const BUSY_MS = 45_000, BUSY_LOOK_MS = 500;
 
@@ -63,7 +63,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     if (held(one.home)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: "another command restarts it now" };
     try { return await renewHome(ctx, root, one, opts); }
     catch (error) {
-      if (BUSY.has(error?.code)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: oneLine(error) };
+      if (isBusy(error)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: oneLine(error) };
       const source = unreadSource(error);
       // Without the organisation's own file no agent can be read: it is not asked for again for each.
       if (source && !opts.shared.discovery) unreachable = source;
@@ -148,7 +148,7 @@ function holding(name, home, act) {
 export function mendSwap(name, home) {
   if (!swapBegun(home)) return;
   try { holding(name, home, () => finishSwap(home)); }
-  catch (error) { if (!BUSY.has(error?.code)) throw error; } // it runs now
+  catch (error) { if (!isBusy(error)) throw error; } // it runs now
 }
 
 /** The home's new files, whole, beside the old ones → `{ dir, next }`; `next` is its record. */

@@ -254,7 +254,8 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		case time.Since(begun) >= quietRestartBudget:
 			wait = "it is due, and the time of this run is over: the next run restarts it"
 		case !row.Stopped && slices.ContainsFunc(rest.Agents, unfinished):
-			wait = "it is due, and a restart that did not end comes first: the next run restarts it"
+			first := rest.Agents[slices.IndexFunc(rest.Agents, unfinished)].Agent
+			wait = fmt.Sprintf("it is due, and %s comes first, whose restart did not end (when it cannot start, `aweb stop %s` ends that)", first, first)
 		}
 		agent := restartWhenQuiet(ctx, fw, out, errOut, r, &row, wait)
 		answer.Agents = append(answer.Agents, agent)

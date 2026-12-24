@@ -375,6 +375,10 @@ func TestRefreshWhenQuietStopsNoFurtherAgentWhenOneDoesNotStart(t *testing.T) {
 	if code != 0 || doc.Agents[0].Agent != "dev-1" || doc.Agents[0].Status != "restarted" || doc.Agents[1].Status != "waiting" {
 		t.Fatalf("exit %d, %+v", code, doc)
 	}
+	// The row says who holds it up, and the way out.
+	if reason := doc.Agents[1].Reason; !strings.Contains(reason, "dev-1 comes first") || !strings.Contains(reason, "`aweb stop dev-1`") {
+		t.Fatalf("reason %q", reason)
+	}
 	for _, call := range calls(t, logPath) {
 		if strings.HasPrefix(call, "stop") {
 			t.Fatalf("calls %q", call)

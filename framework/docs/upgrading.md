@@ -378,7 +378,9 @@ What an agent needs is what the last renewal recorded, so run `--live` first.
   program alive. A stop by hand ends it.
 - **A program that does not start stops no other agent.** The new program must
   live for some seconds before the next agent is stopped. When it does not, the
-  run stops nobody else, and the next run first starts that one again.
+  run stops nobody else, and the next run first starts that one again. While it
+  cannot start, all the others wait, and the row of each names it. When it is not
+  to run now, `aweb stop <agent>` ends its restart, and the others go on.
 
 `oats instance rest (<instance> | --running)` only says which agents need a
 restart, which are due, and why the others are not.
