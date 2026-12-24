@@ -157,6 +157,9 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
+			if err := checkLineCloses(ctx, c, text, into); err != nil {
+				return err
+			}
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
 			}

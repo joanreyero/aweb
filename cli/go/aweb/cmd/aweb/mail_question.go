@@ -374,6 +374,8 @@ type mailThreadsAnswer struct {
 type mailThreadItem struct {
 	awid.ConversationItem
 	Thread threadState `json:"thread"`
+	// mail is the thread's whole mail, for a count of what is owed in it.
+	mail []awid.InboxMessage
 }
 
 // readThreads is each thread of the page with its state, which reads the
@@ -384,7 +386,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
 	reader := c.identity()
 	for _, conversation := range page.Conversations {
-		item := mailThreadItem{conversation, threadState{Questions: []threadQuestion{}}}
+		item := mailThreadItem{ConversationItem: conversation, Thread: threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
 			messages, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
 			if ctx.Err() != nil {
@@ -393,7 +395,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 			if err != nil {
 				item.Thread.Unknown, item.Thread.unread = err.Error(), true
 			} else {
-				item.Thread = state
+				item.Thread, item.mail = state, messages
 				knownParents[conversation.ConversationID] = state.ParentConversationID
 				if hasAnyThreadLine(messages) {
 					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, page.QuietLinesExcluded)
@@ -725,6 +727,9 @@ func newMailAskCmd() *cobra.Command {
 				// closed since: the send under its ID tells what is true,
 				// and sends nothing again.
 				if !inThread(messages, messageID) {
+					if err := checkAskArchived(ctx, c, conversationID, *who.HumanID, messages, state); err != nil {
+						return err
+					}
 					if err := askableThread(state, messages, conversationID, *who.HumanID); err != nil {
 						return err
 					}
@@ -1170,6 +1175,11 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			messages, state, err := readThread(ctx, c, conversationID, nil)
 			if err != nil {
 				return err
+			}
+			if !reopen {
+				if err := checkAgentCloses(ctx, c, conversationID, "mail resolve", messages, state); err != nil {
+					return err
+				}
 			}
 			if err := unknownThread(state); err != nil {
 				return err
