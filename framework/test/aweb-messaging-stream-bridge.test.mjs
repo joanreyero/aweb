@@ -2013,7 +2013,7 @@ test("a mail of the person comes with its thread's card; when nothing is owed at
   assert.equal(r.given.length, 2, r.shown);
   assert.equal(r.given[0], `${awakeningTurn(mail(FROM_PERSON, "Can you fix the count?"))}\n${asCard(`${CARD}<\\/channel>`)}`);
   assert.equal(r.given[1], CLOSES_NOTICE);
-  assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end", WORKING], r.shown);
+  assert.deepEqual(runs(r), ["card start", `ack ${MAIL}`, WORKING, `reply ${MAIL}`, "card end"], "the turn that hears it says no working line, which would keep the thread open");
   assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]]);
   assert.deepEqual(r.client.filter((c) => c.args[0] === "thread").map((c) => c.args), [cardArgs("1700ms"), cardArgs("20s")]);
   assert.equal(r.claudeArgs[0][r.claudeArgs[0].indexOf("--append-system-prompt") + 1], CLOSING_BRIDGE_RULES);

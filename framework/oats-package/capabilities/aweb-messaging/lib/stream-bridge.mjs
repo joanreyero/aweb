@@ -989,9 +989,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         return result;
       });
     };
-    // From the moment Claude took the turn's message, every workingEveryMs, until the turn ends.
+    // From the moment Claude took the turn's message, every workingEveryMs, until the turn ends. The
+    // turn that only hears that its thread closes is no work on it: the line would keep it open.
     const startWorking = (turn) => {
-      if (!turn.thread || ended) return;
+      if (!turn.thread || turn.closes || ended) return;
       const tick = () => {
         turn.workingTimer = setTimer(() => {
           turn.workingTimer = null;
@@ -1033,7 +1034,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (end === "off") return gate(turn, generation);
       if (end === null) return say(`what is owed in the thread ${thread} cannot be told now`);
       if (end !== "closes" || ended || stopping || gateGivesWay(thread, generation)) return;
-      enqueue({ label: `nothing is owed in the thread ${thread}: Claude is told that it closes; its text reaches nobody`, target: null, read: null, thread, gateTurn: true, input: closesNotice(thread) });
+      enqueue({ label: `nothing is owed in the thread ${thread}: Claude is told that it closes; its text reaches nobody`, target: null, read: null, thread, gateTurn: true, closes: true, input: closesNotice(thread) });
     };
     // The gate, after the turn's reply: one read of the thread's state. It passes when the thread
     // is resolved, a question is open in it, or it waits on a thing that it names (that line is
