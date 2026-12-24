@@ -509,6 +509,11 @@ class NativeFederationJourney(unittest.TestCase):
             ),
         )
 
+    def test_the_local_senders_mail_runs_once_both_origins_are_set(self):
+        names = self.names()
+        for case in ("local-sender-first-contact", "local-sender-continuation"):
+            self.assertLess(names.index("cross-server-mail"), names.index(case))
+
     def test_cross_server_mail_runs_once_both_origins_are_set(self):
         names = self.names()
         self.assertLess(

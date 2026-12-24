@@ -15,7 +15,10 @@ and to no other; plaintext mail and its reply are stored on the members' own
 server only. Then the cross-server control: native aweb has no command that
 sets a namespace's delivery origin, so alpha's send to beta's address is
 refused as having no federated delivery origin, nothing is stored on either
-server, and the registry shows the address without one.
+server, and the registry shows the address without one. With both origins set,
+mail and its reply cross; a first mail of a local teammate, who has no address,
+is refused by the receiving server; and its answers in a thread that both
+servers hold are taken, signed with its team label.
 
 Evidence (commands, results, service logs and the cleanup receipt) goes to
 NATIVE_FEDERATION_EVIDENCE. The probe exits 0 only when every case passed and
@@ -56,6 +59,12 @@ SENDER_UNROUTED = dict(
     status=424,
     reason=None,
     detail="Federated mail delivery to http://alpha.localhost:8000 failed: sender_route_missing",
+)
+# A first mail of a member with no address: beta knows no route back to it.
+LOCAL_SENDER_UNKNOWN = dict(
+    status=422,
+    reason=None,
+    detail="Federated mail delivery to http://beta.localhost:8000 failed: local_sender_route_mismatch",
 )
 UNKNOWN_NAME = "nobody"
 ZONE_HEAD = (
@@ -624,8 +633,8 @@ class Probe:
         )
         return json.loads(self.require(result, f"registry read {path}"))
 
-    def rows(self, side, sql, *values):
-        """Rows read from a server's own Postgres; values bind as :'v1'..."""
+    def psql(self, side, sql, *values):
+        """SQL run in a server's own Postgres; values bind as :'v1'..."""
         bindings = []
         for index, value in enumerate(values, 1):
             bindings += ["-v", f"v{index}={value}"]
@@ -645,9 +654,19 @@ class Probe:
             *bindings,
             "-f",
             "-",
-            input=f"SELECT coalesce(json_agg(row_to_json(q)), '[]') FROM ({sql}) q;\n",
+            input=sql,
         )
-        return json.loads(self.require(result, f"{side} read-back"))
+        return self.require(result, f"{side} SQL")
+
+    def rows(self, side, sql, *values):
+        """Rows read from a server's own Postgres; values bind as in psql."""
+        return json.loads(
+            self.psql(
+                side,
+                f"SELECT coalesce(json_agg(row_to_json(q)), '[]') FROM ({sql}) q;\n",
+                *values,
+            )
+        )
 
 
 # --- the journey ---
@@ -1357,6 +1376,149 @@ def cross_server_mail(probe):
     )
 
 
+def signed_from(probe, side, message_id):
+    """The `from` that the sender signed, as the side's server stores it."""
+    (row,) = probe.rows(
+        side,
+        "SELECT signed_payload FROM aweb.messages WHERE message_id = :'v1'::uuid",
+        message_id,
+    )
+    return json.loads(row["signed_payload"])["from"]
+
+
+def local_sender_first_contact(probe):
+    """alpha's local teammate, who has no address and no did:aw, mails beta's
+    member at its address: alpha's server takes the envelope, and beta's
+    refuses the unknown sender, 422 local_sender_route_mismatch. Neither
+    server stores it. To an address of alpha's own namespace the same teammate
+    signs its key, as before."""
+    alpha, beta = probe.facts["alpha"], probe.facts["beta"]
+    ann, alice, bob = alpha["teammate"], alpha["member"], beta["member"]
+    subject = f"first contact {secrets.token_hex(4)}"
+    result = send(
+        probe,
+        "alpha",
+        ann,
+        "--plaintext",
+        "--to-address",
+        bob["address"],
+        "--subject",
+        subject,
+        body="from no address",
+    )
+    stored = stored_by_subject(probe, subject)
+    refused = typed_refusal(result, **LOCAL_SENDER_UNKNOWN)
+    expect(
+        stored == dict(alpha=[], beta=[]), f"the refused first mail is stored: {stored}"
+    )
+    inside = answer(
+        send(
+            probe,
+            "alpha",
+            ann,
+            "--plaintext",
+            "--to-address",
+            alice["address"],
+            "--subject",
+            f"inside {secrets.token_hex(4)}",
+            body="at home",
+        ),
+        "aweb mail send --to-address",
+    )
+    signed = signed_from(probe, "alpha", inside["message_id"])
+    expect(signed == ann["did"], f"inside its namespace {ann} signs from {signed!r}")
+    return dict(refused=refused, stored=stored, inside=inside, signed=signed)
+
+
+def thread_with_local_teammate(probe):
+    """A thread of beta's member and alpha's local teammate, which both
+    servers hold; answers its id. No command opens one today: the teammate's
+    first mail is refused (local_sender_first_contact), and so is a mail to
+    it, since no registry says where it is reached. So alpha's member opens
+    the thread, and then the teammate is written in its place."""
+    alpha, beta = probe.facts["alpha"], probe.facts["beta"]
+    alice, ann, bob = alpha["member"], alpha["teammate"], beta["member"]
+    opened = answer(
+        send(
+            probe,
+            "alpha",
+            alice,
+            "--plaintext",
+            "--to-address",
+            bob["address"],
+            "--subject",
+            f"stored thread {secrets.token_hex(4)}",
+            body="opened by alice",
+        ),
+        "aweb mail send --to-address",
+    )
+    for side in SIDES:
+        probe.psql(
+            side,
+            "UPDATE aweb.conversation_participants SET did = :'v1', current_did_key = :'v1', "
+            "alias = :'v2', address = :'v3', agent_id = (SELECT agent_id FROM aweb.agents "
+            "WHERE did_key = :'v1' AND deleted_at IS NULL) "
+            "WHERE conversation_id = :'v4'::uuid AND did = :'v5';\n",
+            ann["did"],
+            ann["alias"],
+            f"{alpha['domain']}/{ann['alias']}",
+            opened["conversation_id"],
+            alice["did_aw"],
+        )
+    return opened["conversation_id"]
+
+
+def local_sender_continuation(probe):
+    """In a thread that both servers hold, beta's member mails alpha's local
+    teammate, and the teammate answers with `mail reply` and with `mail send
+    --conversation-id`. It signs its team label as `from`: beta's server takes
+    both answers, and beta's member reads them from that label. How far the
+    reader trusts the label is not judged here: beta's server vouches for no
+    member of alpha's team."""
+    alpha, beta = probe.facts["alpha"], probe.facts["beta"]
+    ann, bob = alpha["teammate"], beta["member"]
+    conversation = thread_with_local_teammate(probe)
+    label = f"{alpha['domain']}/{ann['alias']}"
+    asked = answer(
+        send(probe, "beta", bob, "--conversation-id", conversation, body="from beta"),
+        "aweb mail send --conversation-id",
+    )
+    received = inbox_holds(probe, "alpha", ann, asked["message_id"], "from beta")
+    (probe.work / "homes" / "reply.md").write_text("one\n")
+    replies = [
+        answer(
+            probe.aweb(
+                ann["home"],
+                "--team",
+                alpha["team_id"],
+                "mail",
+                "reply",
+                asked["message_id"],
+                "--body-file",
+                f"{HOMES}/reply.md",
+            ),
+            "aweb mail reply",
+        ),
+        answer(
+            send(probe, "alpha", ann, "--conversation-id", conversation, body="two"),
+            "aweb mail send --conversation-id",
+        ),
+    ]
+    read = []
+    for reply, body in zip(replies, ("one", "two")):
+        expect(
+            (reply["status"], reply["conversation_id"]) == ("delivered", conversation),
+            f"the answer {body} got {reply}, not delivery in {conversation}",
+        )
+        for side in SIDES:
+            signed = signed_from(probe, side, reply["message_id"])
+            expect(signed == label, f"{side} stores {body} signed from {signed!r}")
+        shown = inbox_holds(probe, "beta", bob, reply["message_id"], body)
+        expect(shown["from_address"] == label, f"beta shows {body} from {shown}")
+        read.append(shown)
+    return dict(asked=asked, received=received, replies=replies, read=read)
+
+
 def cases():
     each = lambda step: [
         (f"{side}/{step.__name__}", lambda p, s=side: step(p, s)) for side in SIDES
@@ -1375,6 +1537,8 @@ def cases():
         ("sender-unrouted", sender_unrouted),
         ("beta/delivery_origin", lambda p: delivery_origin(p, "beta")),
         ("cross-server-mail", cross_server_mail),
+        ("local-sender-first-contact", local_sender_first_contact),
+        ("local-sender-continuation", local_sender_continuation),
         ("unknown-recipient", unknown_recipient),
     ]
 
