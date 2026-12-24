@@ -1,0 +1,77 @@
+/** lib/quiet-restart.mjs — which running agents need their program started again, and whether now is the
+ *  moment (feature live-rules; docs/upgrading.md "The quiet restart"). It decides, and holds the agent's
+ *  next turn back for the caller (`aweb refresh --when-quiet`), which stops, upgrades and starts it.
+ *
+ *  An agent is due when it needs a restart and
+ *   - is quiet: no turn for an hour, and no timer and no background command of its own, which a restart
+ *     would end. What runs the agent says so (runner.json); for a program that says nothing, nobody knows
+ *     whether it waits for something, and it does not count as quiet;
+ *   - or has needed the restart for a day, and is between two turns.
+ *  An agent whose conversation cannot be loaded is never due: a restart would begin an empty one. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { inspectInstanceSession, resumeConversation } from "./core.mjs";
+import { resolveInstance } from "./instance-lifecycle.mjs";
+import { runningHomes } from "./live-renewal.mjs";
+import { hold, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release } from "./renewal-record.mjs";
+import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
+
+const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
+
+/** What the agent does now → `{ turn: true | false | null, since, waits: true | false | null }`: null is
+ *  not known. `since`: when its last turn ended, or its program started. */
+function doing(home, meta, now) {
+  const runner = readRunner(home);
+  if (runner) {
+    const { background = null, timers = null, wakeAt = null } = runner.waits ?? {};
+    const waits = background === null || timers === null ? null : background > 0 || timers > 0 || (time(wakeAt) ?? 0) > now;
+    return { turn: runner.turn?.running ?? null, since: time(runner.turn?.since), waits };
+  }
+  const startedAt = meta.restarts?.at(-1)?.startedAt ?? meta.createdAt;
+  const last = lastTurn(home, { startedAt, harness: meta.harness, now });
+  return { turn: last === null ? null : last.activity === ACTIVITY.WORKING, since: last?.at ?? null, waits: null };
+}
+
+/** Whether `home`'s agent is due now → `{ agent, needs, due, why?, reason?, failed?, turn? }`. `why`: "quiet"
+ *  or "overdue". `reason`: why it is not due. `failed`: it is due and cannot be restarted. `turn`: whether
+ *  the agent must get a turn at the restart, because it may wait for something that the restart ends. */
+export function restRow({ name, home }, now = Date.now()) {
+  const restart = readRenewal(home)?.restart ?? null;
+  if (!restart) return { agent: name, needs: false, due: false, reason: "needs no restart" };
+  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  const row = { agent: name, needs: true, since: restart.since, reasons: restart.reasons, due: false };
+  const { turn, since, waits } = doing(home, meta, now);
+  if (turn === null) return { ...row, reason: "it is not known whether a turn of it runs" };
+  if (turn) return { ...row, reason: "a turn of it runs" };
+  const quiet = since !== null && now - since >= QUIET_MS && waits === false;
+  const overdue = now - (time(restart.since) ?? now) >= OVERDUE_MS;
+  if (!quiet && !overdue) return { ...row, reason: waits === null ? "it is not known whether it waits for a timer or a command" : waits ? "it waits for a timer or a command of its own" : "it did something in the last hour" };
+  const { sessionId, reason } = resumeConversation(home, meta);
+  if (!sessionId) return { ...row, failed: true, reason: `its conversation cannot be loaded (${reason}): it is left as it is` };
+  return { ...row, due: true, why: quiet ? "quiet" : "overdue", turn: waits !== false };
+}
+
+/** The rows of one running agent, or of every one of the deployment. */
+export function restRows(ctx, root, { name = null, home, io } = {}) {
+  if (!name) return runningHomes(root, io).map((one) => restRow(one));
+  const found = resolveInstance(ctx, root, name, { home });
+  if (inspectInstanceSession(found.home, { io }).running !== true) return [];
+  return [restRow({ name, home: found.home })];
+}
+
+/** Holds the agent's next turn back when it is due → its row. The runner writes that a turn runs before
+ *  it reads the hold, and this writes the hold before it reads the turn: one of the two sees the other. */
+export function holdForRestart(ctx, root, name, { home, io } = {}) {
+  const [row] = restRows(ctx, root, { name, home, io });
+  if (!row) return { agent: name, needs: false, due: false, reason: "does not run" };
+  if (!row.due) return row;
+  const at = resolveInstance(ctx, root, name, { home }).home;
+  hold(at);
+  const again = restRow({ name, home: at });
+  if (!again.due) release(at);
+  return again;
+}
+export function releaseHold(ctx, root, name, { home } = {}) {
+  release(resolveInstance(ctx, root, name, { home }).home);
+  return { agent: name, released: true };
+}
