@@ -654,28 +654,41 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	}
 	rawReceipt, applyErr := runFW(applyArgs(plan.PlanRevision, key)...)
 	nothingLeft := false
+	// applyAgain plans once more and applies that plan, when accept takes it.
+	applyAgain := func(accept func(*upgradePlanResult) bool) {
+		rawAgain, againErr := runFW(planArgs()...)
+		var again upgradePlanResult
+		if againErr != nil || json.Unmarshal(rawAgain, &again) != nil || again.refusals() != "" || !accept(&again) {
+			return
+		}
+		plan, rawPlan = again, rawAgain
+		if !plan.hasChanges() {
+			rawReceipt, applyErr, nothingLeft = nil, nil, true
+		} else if key, err = refreshIdempotencyKey(); err != nil {
+			applyErr = err
+		} else {
+			rawReceipt, applyErr = runFW(applyArgs(plan.PlanRevision, key)...)
+		}
+	}
+	var staleErr *frameworkError
+	if errors.As(applyErr, &staleErr) && staleErr.Code == "E_PLAN_STALE" {
+		// What the plan read moved before the stop (a live renewal, a push of the rules): the agent
+		// is stopped now, so the next plan holds.
+		applyAgain(func(*upgradePlanResult) bool { return true })
+	}
 	if capability, said, ok := rolledBackByCheck(applyErr); ok {
 		// A module's check passed in the plan and failed in the apply (aweb.messaging:
 		// the new client cannot read the seat), and the kernel rolled the move back
 		// whole. Plan once more: when that plan keeps the module, with its reason, the
 		// rest applies and the agent starts with what it had. Never a third try.
 		recordStep("upgrade", "rolled back", said)
-		if rawAgain, againErr := runFW(planArgs()...); againErr == nil {
-			var again upgradePlanResult
-			if json.Unmarshal(rawAgain, &again) == nil && again.refusals() == "" {
-				if k, kept := again.keptEntry(capability); kept {
-					plan, rawPlan = again, rawAgain
-					recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
-					if !plan.hasChanges() {
-						rawReceipt, applyErr, nothingLeft = nil, nil, true
-					} else if key, err = refreshIdempotencyKey(); err != nil {
-						applyErr = err
-					} else {
-						rawReceipt, applyErr = runFW(applyArgs(plan.PlanRevision, key)...)
-					}
-				}
+		applyAgain(func(again *upgradePlanResult) bool {
+			k, kept := again.keptEntry(capability)
+			if kept {
+				recordStep("keep", "kept", fmt.Sprintf("%s %s", k.Capability, k.Reason))
 			}
-		}
+			return kept
+		})
 	}
 	if applyErr != nil {
 		if restartErr := restartIfStopped(); restartErr != nil {

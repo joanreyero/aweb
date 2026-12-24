@@ -276,6 +276,27 @@ func TestRefreshWhenQuietLeavesTheAgentThatAnotherCommandHas(t *testing.T) {
 	}
 }
 
+func TestRefreshWhenQuietPlansAgainWhenAPlanMovedBeforeTheStop(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance rest dev-1":                                restRows(dueRow("dev-1", "")),
+		"instance rest dev-1 --hold":                         holdAnswer(dueRow("dev-1", "")),
+		"1:instance upgrade dev-1 --members --plan-revision": `{"ok":false,"error":{"code":"E_PLAN_STALE","message":"the upgrade plan changed"}}`,
+		"instance upgrade dev-1":                             `{"ok":true,"result":` + planOf(movedRules) + `}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 0 || doc.Agents[0].Status != "restarted" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	want := []string{
+		"instance rest dev-1", "instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive",
+		"instance upgrade dev-1 --members --plan-revision rev1", "instance upgrade dev-1 --members --plan", "instance upgrade dev-1 --members --plan-revision rev1",
+		"start dev-1 --continue --no-turn", "status",
+	}
+	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls\n%s", strings.Join(got, "\n"))
+	}
+}
+
 func TestRefreshWhenQuietNeverStartsAnEmptyConversation(t *testing.T) {
 	row := dueRow("dev-1", `,"program":true`)
 	for _, tc := range []struct {
