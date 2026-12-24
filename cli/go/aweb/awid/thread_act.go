@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -167,6 +168,17 @@ func (a ThreadAct) severalAnswers() (map[string]any, bool) {
 func (a ThreadAct) Valid() bool {
 	_, ok := a.fields()
 	return ok
+}
+
+// MarshalJSON writes the act as its signed field writes it (canonical JSON of
+// fields), so a program that reads it reads what a sender signs. A value that
+// is not an act is an error: there is no other form of an act.
+func (a ThreadAct) MarshalJSON() ([]byte, error) {
+	fields, ok := a.fields()
+	if !ok {
+		return nil, errors.New("awid: not a thread act")
+	}
+	return []byte(canonicaljson.Object(fields)), nil
 }
 
 // threadChoices reports whether choices are those of one question.

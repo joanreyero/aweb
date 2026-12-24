@@ -83,9 +83,8 @@ type threadQuestion struct {
 
 // threadQuestionPart is one question of an ask of several.
 type threadQuestionPart struct {
-	Text    string                     `json:"text"`
-	Choices []string                   `json:"choices"`
-	Answer  *awid.ThreadQuestionAnswer `json:"answer,omitempty"`
+	awid.ThreadQuestion
+	Answer *awid.ThreadQuestionAnswer `json:"answer,omitempty"`
 }
 
 // threadIdentity is a participant as a signature names them.
@@ -340,7 +339,7 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		if act.V == awid.ThreadAskV3 {
 			question.Text, question.Choices = &act.Body, []string{}
 			for _, part := range act.Questions {
-				question.Parts = append(question.Parts, threadQuestionPart{Text: part.Text, Choices: part.Choices})
+				question.Parts = append(question.Parts, threadQuestionPart{ThreadQuestion: part})
 			}
 			if intro, ok := strings.CutSuffix(act.Body, numberedQuestions(act.Questions)); ok {
 				intro = strings.TrimSuffix(intro, "\n\n")
@@ -418,7 +417,7 @@ var conversationUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f
 
 // mailThreadAnswer is a window of a conversation's mail, and its thread.
 type mailThreadAnswer struct {
-	*awid.InboxResponse
+	shownMails
 	Thread threadState `json:"thread"`
 }
 
@@ -877,7 +876,7 @@ func personKey(ctx context.Context, c messaging, id, what string) (string, error
 func (q threadQuestion) asked() []awid.ThreadQuestion {
 	asked := make([]awid.ThreadQuestion, len(q.Parts))
 	for i, part := range q.Parts {
-		asked[i] = awid.ThreadQuestion{Text: part.Text, Choices: part.Choices}
+		asked[i] = part.ThreadQuestion
 	}
 	return asked
 }
@@ -958,7 +957,8 @@ func newMailAnswerCmd() *cobra.Command {
 		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
 			"When one mail asks several questions, one answer answers them all: give a number\n" +
 			"for each, in their order. To answer some in words, give --answers-file: a JSON\n" +
-			"list with one entry for each question, {\"choice\": 2} or {\"text\": \"your words\"}.\n\n" +
+			"list with one entry for each question, {\"choice\": 2} or {\"text\": \"your words\"}.\n" +
+			"One entry is a choice or words, never both.\n\n" +
 			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
 			"--conversation-id). The one who asked closes the question with your words. A\n" +
 			"question asked with no version (v1) is closed by your next mail there; a mail\n" +
@@ -1051,7 +1051,8 @@ func answersGiven(numbers []string, file string) ([]awid.ThreadQuestionAnswer, e
 }
 
 // answerOf is the act that answers the question as given, and its body in
-// words. The words of a choice come from the question.
+// words. The words of a choice come from the question: other words given with
+// its number are refused, for no reader would see them.
 func (q *threadQuestion) answerOf(given []awid.ThreadQuestionAnswer) (awid.ThreadAct, string, error) {
 	asked := q.asked()
 	if len(asked) == 0 {
@@ -1076,7 +1077,11 @@ func (q *threadQuestion) answerOf(given []awid.ThreadQuestionAnswer) (awid.Threa
 		case answer.Choice < 1 || answer.Choice > len(asked[i].Choices):
 			return fail(usage("%sgive the number of a choice, from 1 to %d", which, len(asked[i].Choices)))
 		default:
-			answer.Text = asked[i].Choices[answer.Choice-1]
+			words := asked[i].Choices[answer.Choice-1]
+			if other := strings.TrimSpace(answer.Text); other != "" && other != words {
+				return fail(usage("%schoice %d is %q, and the other words that you gave with it would be lost: give the number alone, or your words alone", which, answer.Choice, words))
+			}
+			answer.Text = words
 		}
 		if !answer.Valid() {
 			return fail(usage("%sgive your words, plain text of at most 4000 characters, or the number of a choice", which))

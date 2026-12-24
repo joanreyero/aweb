@@ -106,6 +106,7 @@ func newMailSyncCmd() *cobra.Command {
 			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
 			"line has no preview, sender or subject, and a title only when the client\n" +
 			"checked it; an actionable_mail line has no subject or sender address. A\n" +
+			"mail line has thread_act beside mail when the mail signed an act. A\n" +
 			"resolve or reopen of a thread, which no event says, prints its mail line and\n" +
 			"then the thread's line with the thread's state (thread), from the person's\n" +
 			"passive mail changes. A quiet line of a thread (an agent's state, points or\n" +
@@ -145,6 +146,8 @@ type (
 	syncMailLine struct {
 		Type string            `json:"type"`
 		Mail awid.InboxMessage `json:"mail"`
+		// ThreadAct is what the mail does in its thread (checkedAct).
+		ThreadAct *awid.ThreadAct `json:"thread_act,omitempty"`
 	}
 	// syncWithheldLine stands in the place of the mail line of a mail that
 	// cannot be verified or read: nothing of its content, its subject or its
@@ -1130,10 +1133,11 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 	if code != "" {
 		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
 	}
+	act := checkedAct(mail)
 	// The line leaves out what repeats the mail for a verifier: the signed
 	// payload, the signature and the encrypted envelope.
 	mail.SignedPayload, mail.Signature, mail.Encrypted = "", "", nil
-	return s.emit(syncMailLine{Type: "mail", Mail: mail})
+	return s.emit(syncMailLine{Type: "mail", Mail: mail, ThreadAct: act})
 }
 
 // remember remembers that the process printed the line of mail, and holds it

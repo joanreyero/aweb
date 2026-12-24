@@ -117,7 +117,8 @@ certificate. Use a concrete address for encrypted first contact.
 
 ### A send that never makes a second message
 
-`aweb mail send`, `aweb mail reply`, `aweb mail ask` and `aweb mail answer`
+`aweb mail send`, `aweb mail reply`, `aweb mail ask`, `aweb mail answer` and the
+verbs `aweb thread open`, `ask`, `update`, `plan` and `title`
 take `--message-id ID`: the caller chooses the mail's message ID before the
 first attempt. The ID is a UUID in the form that aweb prints (lowercase, 8-4-4-4-12
 hexadecimal digits). Another form is refused before any request, with exit 2.
@@ -182,7 +183,9 @@ chooses the ID, and the answer has no `result`.
   `6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93`, it is
   `6a64c530-3021-5c1e-b53b-e2def7bd6c2b`). So a retry writes no second parent
   line. The command's result is the mail's; a `conflict` or an `unknown` of
-  the parent line is the command's, under the mail's ID.
+  the parent line is the command's, under the mail's ID. The `points: ` line
+  that `aweb thread update` sends beside news has its ID by the same rule, with
+  the name `points`.
 
 ### Continuing a thread
 
@@ -673,7 +676,8 @@ sends plaintext only, as a person does.
    without what nobody checked (below), and then
    `{"type":"mail","mail":{…}}` for each of its mails, the oldest first:
    the row of `aweb mail show --json` without `signed_payload`, `signature`
-   and `encrypted_envelope`. `conversation_id` is always set; a mail of before
+   and `encrypted_envelope`, and with `thread_act` beside `mail` when the mail
+   signed an act ("Questions in a thread"). `conversation_id` is always set; a mail of before
    conversations is not printed. Without `--since` it reads every thread
    whole. With `--since` it prints a thread line for each row of the list
    that it reads, and the mail lines only of what is newer. The list has the
@@ -1123,9 +1127,17 @@ one form.
   open at a time in a thread, the person's plain mail leaves it open, and
   `answered_by`, the withdrawal and the person's resolve each close it whole. An
   answer in the form of the one version does not count for an ask of the other.
-- **Readers before version 3** read the ask and its answer as ordinary mail. A
-  person on such a client writes words, and the agent closes the ask with
-  `answered_by`.
+- **A client before version 3** reads the ask and its answer as ordinary mail,
+  and shows no question. A person who has only that client writes words.
+- **An app before version 3, with a client of version 3,** shows an open
+  question, for it reads the thread's state from the client: the whole body as
+  the question's text, and no choices to tap, because `choices` is `[]`. The
+  person writes words. The aweb app then takes the question out of "needs you",
+  as it does when words follow a v2 question.
+- **In both cases the ask stays open to the client** until the agent closes it
+  with `answered_by` or withdraws it, and until then the agent can ask nothing
+  more in the thread. So an app that draws the questions goes first: before it,
+  the person can answer only in words.
 
 **News that ends no turn.** `aweb thread update` signs `{"act":"update"}`. It
 changes no question and no resolution, and an app shows it as the ordinary
@@ -1133,9 +1145,27 @@ message that it is: neither as a question nor as a line. It says one thing, to
 the count of what is owed ("A thread's card"): the agent answered nothing with
 this mail, so a message of the person that waits still waits. A plain
 `aweb mail send` of the agent in the middle of its turn does end the person's
-message in the client's count, and not in the aweb app's, which knows the
-turn itself. So an agent that writes while it works uses `aweb thread update`,
-and the two counts then agree.
+message in the client's count. So an agent that writes while it works uses
+`aweb thread update`.
+
+An app that counts from the mail itself must pass over an `update` as the client
+does. One that takes it for the agent's answer says that nothing is owed while
+the client says that the message is, unless it knows by another way that the
+turn still runs, as from a live draft. It needs no reader of its own for that:
+the client gives the act beside the mail (below).
+
+**The act beside a mail.** `aweb mail show --json` gives `thread_act` in each of
+its `messages`, and `aweb mail sync` gives it beside `mail` in a `mail` line, when
+the mail signed an act:
+
+```json
+{"type":"mail","mail":{…},"thread_act":{"act":"update"}}
+```
+
+It is the object as it was signed, read by the rules above, and only from a mail
+that is `verified` or `verified_custodial`. A mail with no act, with a field that
+is no act, or whose signature is not known to be good has no `thread_act`. That
+it is there does not say that the act changed the thread: `thread` says that.
 
 **Words and a question.** A question has a version: `v` 2, or none (v1). New
 clients ask only v2 questions; a v1 question keeps its rule, so a thread
@@ -1270,7 +1300,8 @@ when the body does not end with them:
 The person answers with `aweb mail answer <message-id> 2 1`, a number for each question.
 To answer some in words, `--answers-file <file>` takes a JSON list with one entry for
 each question, `{"choice": 2}` or `{"text": "your words"}`. The client puts in the words
-of a choice itself.
+of a choice itself. Other words beside the number of a choice are refused, and nothing is
+sent: no reader would see them.
 
 `text` comes from the signed body with the exact numbered suffix for its
 signed choices removed. If the body lacks that suffix, `text` is null and
@@ -1341,7 +1372,9 @@ has `thread_line_not_sent`, for a line of spawn's own that did not go). The othe
 lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `, a waiting or an idle
 line) are not this check's: where threads close by themselves, a `title: ` and a `points: `
 line to the person have their own refusal ("Threads that close by themselves"), and a
-question or the text of a verb never starts as one (`line_by_hand`, "The verbs of a thread"). The person's mail is a message and is never
+question or the text of a verb never starts as one, nor as `points:` or `view:` alone on
+its first line, which the client also signs as a line (`line_by_hand`, "The verbs of a
+thread"). The person's mail is a message and is never
 refused, nor is the mail of an agent that `aweb who` names as its own person. When that
 check cannot be made now (the read fails, or its evidence is unavailable), `mail send` and
 `mail reply` refuse the line with its own code and exit, and the message starts with `could
@@ -1461,7 +1494,9 @@ and names the right way. They work with and without "Threads that close by thems
 | `aweb thread card --conversation-id <id>` | reads what is owed ("A thread's card") |
 
 `--json` answers as `mail ask` does: `message_id`, `conversation_id`, the `thread`'s state after
-it, and `lines_sent`.
+it, and `lines_sent`. Each verb that sends takes `--message-id`, so that a `thread open` whose
+outcome is not known can run again and opens no second thread ("A send that never makes a
+second message").
 
 | Refused as | When | The right way |
 | --- | --- | --- |

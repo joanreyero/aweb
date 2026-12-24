@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +100,9 @@ func TestThreadActV2Vectors(t *testing.T) {
 // An ask of several questions, its one answer, and an update: each at its
 // limits, and each form beyond them as no act.
 func TestThreadActV3Vectors(t *testing.T) {
+	if raw, err := json.Marshal(ThreadAct{Act: ThreadAnswer, Question: "q"}); err == nil {
+		t.Errorf("an answer of nothing is written as %s", raw)
+	}
 	read := checkActVectors(t, "../../../../docs/vectors/thread-act-v3.json")
 	if read["ask v3"] != 2 || read["answer v0"] < 8 || read[ThreadUpdate+" v0"] != 1 {
 		t.Fatalf("acts read %v; want asks of several questions, answers to them and an update", read)
@@ -139,6 +143,10 @@ func checkActVectors(t *testing.T, file string) map[string]int {
 			continue
 		}
 		read[fmt.Sprintf("%s v%d", got.Act, got.V)]++
+		// A program reads the act as it was signed.
+		if raw, err := json.Marshal(got.ThreadAct); err != nil || !strings.Contains(v.SignedPayload, `"thread_act":`+string(raw)) {
+			t.Errorf("%s: written as %s, %v", v.Name, raw, err)
+		}
 		var env MessageEnvelope
 		if err := json.Unmarshal([]byte(v.SignedPayload), &env); err != nil {
 			t.Fatal(err)

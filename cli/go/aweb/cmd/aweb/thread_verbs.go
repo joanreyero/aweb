@@ -148,6 +148,7 @@ func newThreadAskCommand() *cobra.Command {
 	command.Flags().StringVar(&conversationID, "conversation-id", "", threadConversationFlag)
 	text.add(command, "What led to the questions, in Markdown")
 	questions.add(command)
+	addMessageIDFlag(command, new(string))
 	return command
 }
 
@@ -196,6 +197,7 @@ func newThreadOpenCommand() *cobra.Command {
 	command.Flags().StringVar(&task, "task", "", "The slug of its Task, or none")
 	text.add(command, "The message, in Markdown")
 	questions.add(command)
+	addMessageIDFlag(command, new(string))
 	return command
 }
 
@@ -281,6 +283,7 @@ func newThreadUpdateCommand() *cobra.Command {
 	command.Flags().StringVar(&conversationID, "conversation-id", "", threadConversationFlag)
 	text.add(command, "The news, in Markdown")
 	list.add(command)
+	addMessageIDFlag(command, new(string))
 	return command
 }
 
@@ -359,6 +362,7 @@ func newThreadPlanCommand() *cobra.Command {
 	command.Flags().StringVar(&conversationID, "conversation-id", "", threadConversationFlag)
 	command.Flags().BoolVar(&signOff, "sign-off", false, "Ask for the sign-off, not for feedback")
 	text.add(command, "The plan, in Markdown")
+	addMessageIDFlag(command, new(string))
 	return command
 }
 
@@ -395,6 +399,7 @@ func newThreadTitleCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&conversationID, "conversation-id", "", threadConversationFlag)
 	command.Flags().StringVar(&title, "title", "", "The new title, one line of at most 60 characters")
+	addMessageIDFlag(command, new(string))
 	return command
 }
 
@@ -410,7 +415,16 @@ func threadTitleOf(raw string) (string, error) {
 	return title, nil
 }
 
+// printSent sends mail, under the verb's --message-id when it was given, and
+// prints the answer.
 func printSent(cmd *cobra.Command, mail personMail) error {
+	chosen, err := cmd.Flags().GetString("message-id")
+	if err != nil {
+		return err
+	}
+	if mail.messageID, err = chosenMessageID(cmd, chosen); err != nil {
+		return err
+	}
 	answer, err := sendToPerson(cmd, mail)
 	if err != nil {
 		return err
@@ -418,26 +432,20 @@ func printSent(cmd *cobra.Command, mail personMail) error {
 	return printOutput(cmd, answer, formatThreadAct)
 }
 
-// verbLines are the lines whose verb writes them, where threads close by
-// themselves.
-var verbLines = map[string]struct{ code, verb string }{
-	"title":  {codeTitleLineByHand, `aweb thread title --conversation-id %s --title "<title>"`},
-	"points": {codePointsLineByHand, `aweb thread update --conversation-id %s --point "<open point>" --done "<done point>"`},
-}
-
 // checkVerbLine refuses body, a mail that an agent writes to its person into
-// conversationID, when it is a line that a verb writes (verbLines) and threads
+// conversationID, when it is a line that a verb writes (handLines) and threads
 // close by themselves. withPerson says whether the mail goes to the person. It
 // is asked only then.
 func checkVerbLine(ctx context.Context, c messaging, body, conversationID string, withPerson func() (bool, error)) error {
-	line, ok := verbLines[threadLineKey(body)]
-	if !ok || c.person != nil || !agentThreadsClose(ctx, c.Home) {
+	key := handLineKey(body)
+	line := handLines[key]
+	if line.verbCode == "" || c.person != nil || !agentThreadsClose(ctx, c.Home) {
 		return nil
 	}
 	if person, err := withPerson(); err != nil || !person {
 		return err
 	}
-	return refuse(line.code, "this mail is a line of the thread (%s: ), which a command writes: "+line.verb+"; nothing was sent", threadLineKey(body), conversationID)
+	return refuse(line.verbCode, "this mail is a line of the thread (%s:), which a command writes: %s; nothing was sent", key, strings.ReplaceAll(line.way, "<id>", conversationID))
 }
 
 // checkVerbLineIn is checkVerbLine of a mail into a thread that exists.

@@ -54,6 +54,10 @@ func TestThreadVerbsRefuseAWrongUse(t *testing.T) {
 		"a title of two lines":        {[]string{"title", "--conversation-id", thread, "--title", "The\ncount"}, codeTitleInvalid, "one line"},
 		"news that starts as a title": {[]string{"update", "--conversation-id", thread, "--body", "title: The count"}, "line_by_hand", "aweb thread title --conversation-id"},
 		"news that starts as points":  {[]string{"update", "--conversation-id", thread, "--body", "points: One"}, "line_by_hand", "aweb thread update --conversation-id"},
+		"news of points on more rows": {[]string{"update", "--conversation-id", thread, "--body", "points:\n- one\n- two"}, "line_by_hand", "aweb thread update --conversation-id"},
+		"a thread of points":          {[]string{"open", "--title", "The count", "--parent", "none", "--task", "none", "--body", "points:\n- one\n- two"}, "line_by_hand", "the person would see no message"},
+		"a thread that is a view":     {[]string{"open", "--title", "The count", "--parent", "none", "--task", "none", "--body", "\nview:\n<box/>"}, "line_by_hand", "aweb mail send --conversation-id <id>, as a mail of its own"},
+		"no message ID":               {[]string{"update", "--conversation-id", thread, "--body-file", news, "--message-id", "x"}, "error", "--message-id must be a lowercase UUID"},
 		"a question that is a line":   {[]string{"ask", "--conversation-id", thread, "--question", "dropped: Is it?", "--choice", "Yes"}, "line_by_hand", "aweb mail send"},
 		"a plan that is a state":      {[]string{"plan", "--conversation-id", thread, "--body", "state: idle"}, "line_by_hand", "aweb mail state"},
 	} {
@@ -153,7 +157,7 @@ func TestAnswersGiven(t *testing.T) {
 		return path
 	}
 	several := &threadQuestion{MessageID: "q", V: 3, Choices: []string{}, Parts: []threadQuestionPart{
-		{Text: askedColour.Text, Choices: askedColour.Choices}, {Text: askedSize.Text, Choices: askedSize.Choices}}}
+		{ThreadQuestion: askedColour}, {ThreadQuestion: askedSize}}}
 	one := &threadQuestion{MessageID: "q", V: 2, Choices: askedColour.Choices}
 	for name, c := range map[string]struct {
 		question *threadQuestion
@@ -165,7 +169,9 @@ func TestAnswersGiven(t *testing.T) {
 	}{
 		"a number for each":    {several, []string{"2", "1"}, "", []awid.ThreadQuestionAnswer{{Choice: 2, Text: "Blue"}, {Choice: 1, Text: "Small"}}, "1. Which colour?\n   2. Blue\n2. Which size?\n   1. Small\n", ""},
 		"a file":               {several, nil, file(`[{"choice": 2}, {"text": " Medium.\r\nOr large.\n"}]`), []awid.ThreadQuestionAnswer{{Choice: 2, Text: "Blue"}, {Text: "Medium.\nOr large."}}, "1. Which colour?\n   2. Blue\n2. Which size?\n   Medium.\n   Or large.\n", ""},
-		"other words given":    {several, nil, file(`[{"choice": 2, "text": "Red"}, {"choice": 1}]`), []awid.ThreadQuestionAnswer{{Choice: 2, Text: "Blue"}, {Choice: 1, Text: "Small"}}, "1. Which colour?\n   2. Blue\n2. Which size?\n   1. Small\n", ""},
+		"a choice's own words": {several, nil, file(`[{"choice": 2, "text": "Blue"}, {"choice": 1, "text": " "}]`), []awid.ThreadQuestionAnswer{{Choice: 2, Text: "Blue"}, {Choice: 1, Text: "Small"}}, "1. Which colour?\n   2. Blue\n2. Which size?\n   1. Small\n", ""},
+		"other words given":    {several, nil, file(`[{"choice": 2}, {"choice": 1, "text": "but only in the header"}]`), nil, "", `question 2: choice 1 is "Small", and the other words that you gave with it would be lost`},
+		"one, and other words": {one, nil, file(`[{"choice": 2, "text": "Red"}]`), nil, "", `choice 2 is "Blue", and the other words`},
 		"one of two":           {several, []string{"2"}, "", nil, "", "message q asks 2 questions, and you gave 1 answer: answer each one, in order"},
 		"three of two":         {several, []string{"1", "1", "1"}, "", nil, "", "you gave 3 answers"},
 		"no such choice":       {several, []string{"1", "3"}, "", nil, "", "question 2: give the number of a choice, from 1 to 2"},
@@ -315,9 +321,16 @@ func later(run func(...string) commandRun, args ...string) func() commandRun {
 func TestThreadOpenAndAskOnTheService(t *testing.T) {
 	w := newVerbsWorld(t)
 	parent := w.sent(w.verb("open", "--title", "The app", "--parent", "none", "--task", "none", "--body", "I start.")).ConversationID
-	opened := w.sent(w.verb("open", "--title", "Colour and size", "--parent", parent, "--task", "task-1", "--body", "It is ready.",
-		"--question", "Which colour?", "--choice", "Red", "--choice", "Blue", "--question", "Which size?", "--choice", "Small", "--choice", "Large"))
+	const chosen = "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"
+	opens := later(w.verb, "open", "--title", "Colour and size", "--parent", parent, "--task", "task-1", "--body", "It is ready.", "--message-id", chosen,
+		"--question", "Which colour?", "--choice", "Red", "--choice", "Blue", "--question", "Which size?", "--choice", "Small", "--choice", "Large")
+	opened := w.sent(opens())
 	thread, asked := opened.ConversationID, opened.MessageID
+	// The same command again opens no second thread. In the same second its
+	// result is "sent", as the first one's.
+	if again := w.sent(opens()); asked != chosen || again.MessageID != chosen || again.ConversationID != thread || len(w.mails(thread)) != 3 {
+		t.Fatalf("opened %+v, and again %+v", opened, again)
+	}
 	open := opened.Thread.open()
 	if open == nil || open.V != 3 || !reflect.DeepEqual(open.asked(), []awid.ThreadQuestion{askedColour, askedSize}) || *open.Intro != "It is ready." || !reflect.DeepEqual(opened.LinesSent, []string{"parent", "task"}) {
 		t.Fatalf("the opened thread: %+v", opened)
@@ -369,6 +382,9 @@ func TestThreadUpdatePlanAndTitleOnTheService(t *testing.T) {
 	if got := w.card(thread); got.Message == nil || got.Message.MessageID != waits {
 		t.Fatalf("the card after news: %+v; want the person's message %s", got.Message, waits)
 	}
+	if shown := w.mail("show", "--message-id", news.MessageID); !strings.Contains(string(shown.stdout), `"thread_act":{"act":"update"}`) {
+		t.Fatalf("the news, shown: %s", shown.stdout)
+	}
 	all := w.mails(thread)
 	if last := all[len(all)-1]; last.MessageID != news.MessageID || last.Body != "I look at it." || last.ThreadAct() == nil || last.ThreadAct().Act != awid.ThreadUpdate {
 		t.Fatalf("the news: %+v", last)
@@ -391,7 +407,12 @@ func TestThreadUpdatePlanAndTitleOnTheService(t *testing.T) {
 		t.Fatalf("the plan: %+v", plan)
 	}
 	w.person("answer", plan.MessageID, "1").thread(t)
-	both := w.sent(w.verb("update", "--conversation-id", thread, "--body", "The card is done.", "--done", "The card", "--done", "The list"))
+	update := later(w.verb, "update", "--conversation-id", thread, "--body", "The card is done.", "--done", "The card", "--done", "The list", "--message-id", "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93")
+	both := w.sent(update())
+	before := len(w.mails(thread))
+	if again := w.sent(update()); again.MessageID != both.MessageID || len(w.mails(thread)) != before {
+		t.Fatalf("news with points again: %+v", again)
+	}
 	if all := w.mails(thread); !reflect.DeepEqual(both.LinesSent, []string{"points"}) || all[len(all)-1].Body != "The card is done." || threadLineKey(all[len(all)-2].Body) != "points" {
 		t.Fatalf("news with points: %+v", both)
 	}
@@ -431,7 +452,8 @@ func TestThreadVerbsWhereThreadsCloseOnTheService(t *testing.T) {
 		later(w.mail, "send", "--conversation-id", thread, "--body", "title: By hand"),
 		later(w.mail, "reply", said, "--body", "title: By hand"))
 	w.refused(thread, codePointsLineByHand, "aweb thread update --conversation-id "+thread,
-		later(w.mail, "send", "--conversation-id", thread, "--body", "points: \n<items boxes>\n<item>One</item>\n</items>"))
+		later(w.mail, "send", "--conversation-id", thread, "--body", "points: \n<items boxes>\n<item>One</item>\n</items>"),
+		later(w.mail, "send", "--conversation-id", thread, "--body", "points:\n- One"))
 	w.sent(w.verb("title", "--conversation-id", thread, "--title", "The colour"))
 	agents := w.mail("send", "--to", "helper", "--subject", "To an agent", "--body", "Hello.").thread(t).ConversationID
 	w.mail("send", "--conversation-id", agents, "--body", "title: Between agents").thread(t)

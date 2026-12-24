@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
@@ -25,7 +24,8 @@ type personMail struct {
 	parent, task string
 	// line is another line of the thread, which goes before the mail. With no
 	// text, it is the mail.
-	line      threadLine
+	line threadLine
+	// messageID is the mail's chosen message ID, or "".
 	messageID string
 	// check refuses the mail in a thread that exists.
 	check func(ctx context.Context, thread personThread) error
@@ -151,37 +151,54 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		if mail.line.name == "" {
 			return sendMailWithLines(send, req, mail.parent, mail.task, false)
 		}
-		lines := []threadLine{mail.line}
-		if body == mail.line.body {
-			lines = nil
+		var beside []threadLine
+		if body != mail.line.body {
+			beside = []threadLine{mail.line}
+			if mail.messageID != "" {
+				beside[0].messageID = lineMessageID(mail.messageID, mail.line.name)
+			}
 		}
-		resp, err := sendMailAndLines(send, req, lines)
-		return resp, []string{mail.line.name}, err
+		resp, err := sendMailAndLines(send, req, beside)
+		if err != nil {
+			return nil, nil, chosenSendError(err)
+		}
+		return resp, []string{mail.line.name}, nil
 	})
 }
 
-// lineCommands are what sends each line that is no text of an agent, for
-// checkMessageText.
-var lineCommands = map[string]string{
-	"title":    `aweb thread title --conversation-id <id> --title "<title>"`,
-	"points":   `aweb thread update --conversation-id <id> --point "<open point>" --done "<done point>"`,
-	"moved":    "aweb mail send --conversation-id <id>, as a mail of its own",
-	"dropped":  "aweb mail send --conversation-id <id>, as a mail of its own",
-	"thinking": "aweb mail reply <message_id>, as a mail of its own",
+// handLines are the lines of a thread that an agent may start a mail with by
+// its own hand: the right way to each, and, for a line that a verb writes, the
+// code of its refusal where threads close by themselves (checkVerbLine). The
+// lines that a command writes in every thread have their own refusal
+// (handLineRefusal).
+var handLines = map[string]struct{ way, verbCode string }{
+	awid.LineTitle:    {`aweb thread title --conversation-id <id> --title "<title>"`, codeTitleLineByHand},
+	awid.LinePoints:   {`aweb thread update --conversation-id <id> --point "<open point>" --done "<done point>"`, codePointsLineByHand},
+	awid.LineState:    {way: "aweb mail state"},
+	awid.LineMoved:    {way: "aweb mail send --conversation-id <id>, as a mail of its own"},
+	awid.LineDropped:  {way: "aweb mail send --conversation-id <id>, as a mail of its own"},
+	awid.LineView:     {way: "aweb mail send --conversation-id <id>, as a mail of its own"},
+	awid.LineThinking: {way: "aweb mail reply <message_id>, as a mail of its own"},
+}
+
+// handLineKey is the key of the line that text is once it is sent, or "": as a
+// reader takes it from the words (threadLineKey), or as the client signs it
+// (awid.ThreadLineOfBody), which also knows `points:` and `view:` alone.
+func handLineKey(text string) string {
+	if line, ok := awid.ThreadLineOfBody(text); ok {
+		return line.Key
+	}
+	return threadLineKey(text)
 }
 
 // checkMessageText refuses text, what an agent says to its person in a message
 // or a question, when it starts as a line of the thread: an app would then show
-// no message. The lines that a command writes have their own refusal
-// (handLineRefusal).
+// no message.
 func checkMessageText(text string) error {
-	key := threadLineKey(text)
-	command, ok := lineCommands[key]
-	if !ok && key != "state" || key == "state" && handLineRefusal(text, "", false) != nil {
+	key := handLineKey(text)
+	line, ok := handLines[key]
+	if !ok || handLineRefusal(text, "", false) != nil {
 		return nil
 	}
-	if key == "state" {
-		command = "aweb mail state"
-	}
-	return refuse("line_by_hand", "the text starts with `%s: `, so it would be a line of the thread, and the person would see no message. That line is sent by %s; nothing was sent", strings.TrimSpace(key), command)
+	return refuse("line_by_hand", "the text starts with `%s:`, so it would be a line of the thread, and the person would see no message. That line is sent by %s; nothing was sent", key, line.way)
 }
