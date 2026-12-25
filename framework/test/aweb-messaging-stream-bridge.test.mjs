@@ -278,6 +278,7 @@ if (args[0] === "channel") {
   if (change.fails > 0) { change.fails -= 1; writeFileSync(dir + "/again.json", JSON.stringify(now)); console.error("aweb: the service answered 503"); process.exit(1); }
   if (change.held) {
     writeFileSync(dir + "/later-now", "");
+    writeFileSync(dir + "/held-read", String(process.pid));
     while (!existsSync(dir + "/read-ends")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   }
   const stale = args[1] === "show" && !args.includes("--envelope") && change.stale > 0;
@@ -418,7 +419,7 @@ const closing = (home, folder, rules, record = {}) => {
 // agent's record has more. `during({ type, stop, shown })`: what the test does while the bridge runs (it
 // types, or stops the bridge), each step at its event (`once`). `rulesLookMs`: how often the bridge looks
 // whether its rules are old.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopWhen = null, stopAtRest = false, timerWhen = null, ackRetryMs = undefined, askRetryMs = undefined, echoWaitMs = undefined, own = null, later = [], laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, cards = null, cardWaitMs = 20_000, rulesLookMs = undefined, during = null, record = {}, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopWhen = null, stopAtRest = false, timerWhen = null, ackRetryMs = undefined, askRetryMs = undefined, echoWaitMs = undefined, own = null, later = [], laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, cards = null, cardWaitMs = 20_000, readAgainWaitMs = 20_000, rulesLookMs = undefined, during = null, record = {}, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -462,7 +463,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
     const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
-    status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, rulesLookMs })]);
+    status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, readAgainWaitMs, rulesLookMs })]);
     clearTimeout(longest);
     clearInterval(look);
     await acts;
@@ -1548,12 +1549,13 @@ test("a chat message that waited across a stop is read again too, and a message 
 const STALE = { trust_status: "verification_stale", verified: "false" };
 const UNPROVEN = { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
 const CHECKED = { message: { verification_status: "verified" }, verdict: { id: PERSON, ...JSON.parse(said(PERSON, "human")) } };
+const ELSEWHERE = { conversation_id: "66666666-6666-4666-8666-666666666666" };
 const firstReadsOf = (r, id = MAIL) => r.reads.filter((args) => args.includes(`--message-id=${id}`) && !args.includes("--envelope")).length;
 const VERIFIED_PERSON = `trust_status="verified" verified="true" responsibility="${said(PERSON, "human").replaceAll('"', "&quot;")}"`;
 
 test("a live mail whose sender cannot be checked now is read again until it can, and is then given one time, as verified; the mails after it do not wait", async (t) => {
   await Promise.all([[STALE, { stale: 2 }], [UNPROVEN, { stale: 2 }], [STALE, { fails: 2 }]].map(async ([status, away]) => {
-    const r = await bridge(t, { awakenings: [EVENT, mail({ ...FROM_PERSON, ...status, subject: TITLE }, SECRET), mail({ ...FROM_AGENT, message_id: SECOND }, "Second?")],
+    const r = await bridge(t, { awakenings: [EVENT, mail({ ...FROM_PERSON, ...status, subject: TITLE }, SECRET), mail({ ...FROM_AGENT, ...ELSEWHERE, message_id: SECOND }, "Second?")],
       turns: [[START, text(0, "Two.")], [START, text(0, "Noted.")]], again: { [MAIL]: { ...CHECKED, ...away } }, ackRetryMs: [400] });
     assert.equal(r.given.length, 2, r.shown);
     assert.match(r.given[0], /\nSecond\?\n/);
@@ -1595,7 +1597,7 @@ test("a live mail whose sender the client's check then refuses comes with no tex
 });
 
 test("a live mail that waits for its sender's check: when the channel hands it over again it is one turn, at once when it is verified, and a stop meanwhile loses nothing", async (t) => {
-  const waits = mail({ ...FROM_PERSON, ...STALE }, SECRET), first = mail({ ...FROM_AGENT, message_id: SECOND }, "Second?");
+  const waits = mail({ ...FROM_PERSON, ...STALE }, SECRET), first = mail({ ...FROM_AGENT, ...ELSEWHERE, message_id: SECOND }, "Second?");
   const run = (later, more) => bridge(t, { awakenings: [waits], later, laterWhen: /cannot be done now, is tried again in/, again: { [MAIL]: { stale: 99 } }, ackRetryMs: [60_000], ...more });
   const verified = await run([mail({ ...FROM_PERSON }, SECRET)], { turns: [[START, text(0, "Noted.")]] });
   assert.equal(verified.given.length, 1, verified.shown);
@@ -1616,10 +1618,108 @@ test("a live mail that waits for its sender's check: when the channel hands it o
 
 test("a live mail that the channel hands over again while the client reads it is one turn", async (t) => {
   const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET)], later: [mail({ ...FROM_PERSON }, SECRET)], again: { [MAIL]: { ...CHECKED, held: true } },
-    turns: [[START, text(0, "Noted.")], []], stopAtRest: true, during: async ({ dir, shown }) => { await once(() => shown().includes("its sender was checked again: ")); writeFileSync(join(dir, "read-ends"), ""); } });
+    turns: [[START, text(0, "Noted.")], []], stopAtRest: true, during: async ({ dir, shown }) => { await once(() => shown().includes("it waited for the check of its sender: ")); writeFileSync(join(dir, "read-ends"), ""); } });
   assert.equal(r.given.length, 1, r.shown);
   assert.ok(r.given[0].includes(VERIFIED_PERSON), r.given[0]);
   assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
+});
+
+const stopNote = (more = {}) => mail({ ...FROM_PERSON, message_id: SECOND, sent_at: "2026-12-25T10:02:00Z", ...more }, "Stop: do not merge it.");
+const mergeNote = (more = {}) => mail({ ...FROM_PERSON, ...STALE, sent_at: "2026-12-25T10:00:00Z", ...more }, "Merge it.");
+const bodies = (r) => r.given.map((given) => given.split("\n")[1]);
+const twoTurns = [[START, text(0, "One.")], [START, text(0, "Two.")]];
+
+test("a later verified mail of the thread makes a held one be read a last time now, and goes after it", async (t) => {
+  const run = (change, more = {}) => bridge(t, { awakenings: [mergeNote()], later: [stopNote()], laterWhen: /cannot be done now, is tried again in/, turns: twoTurns, again: { [MAIL]: change }, ackRetryMs: [60_000], ...more });
+  const [checked, unchecked, sameTime, unread, busy, slow] = await Promise.all([
+    run({ ...CHECKED, stale: 1 }), run({ stale: 99 }), run({ stale: 99 }, { later: [stopNote({ sent_at: "2026-12-25T10:00:00Z" })] }),
+    run({ fails: 99 }, { laterWhen: /reading mail [^ ]* again is tried again in/ }),
+    // Claude is in another turn when both are ready: a mail of the person goes before the others, but not
+    // before the one that it can correct.
+    run({ stale: 99 }, { awakenings: [mail({ ...FROM_AGENT, ...ELSEWHERE, message_id: FIRST }, "Busy?"), mergeNote()], turns: [[START, { until: "last-read" }, text(0, "Busy.")], ...twoTurns],
+      during: async ({ dir }) => {
+        const records = join(dir, "home", ".aweb-stream", "waiting");
+        const wasRead = (name) => {
+          try { const { awakening, unread } = JSON.parse(readFileSync(join(records, name), "utf8")); return awakening.meta.message_id === MAIL && !unread; } catch { return false; }
+        };
+        await once(() => existsSync(records) && readdirSync(records).some(wasRead));
+        writeFileSync(join(dir, "last-read"), "");
+      } }),
+    // The last read gives no answer: the later mail does not wait longer than readAgainWaitMs.
+    run({ held: true }, { readAgainWaitMs: 200, during: async ({ dir, shown }) => { await once(() => shown().includes("sent the reply to")); writeFileSync(join(dir, "read-ends"), ""); } }),
+  ]);
+  for (const r of [checked, unchecked, sameTime, unread, slow]) assert.deepEqual(bodies(r), ["Merge it.", "Stop: do not merge it."], r.shown);
+  assert.deepEqual(bodies(busy), ["Busy?", "Merge it.", "Stop: do not merge it."], busy.shown);
+  assert.ok(checked.given[0].includes(VERIFIED_PERSON), checked.given[0]);
+  for (const given of [unchecked.given[0], unread.given[0], busy.given[1], slow.given[0]]) assert.match(given, /trust_status="verification_stale" verified="false"/);
+  for (const r of [checked, unchecked, unread]) assert.equal(firstReadsOf(r), 2, r.shown);
+  for (const r of [checked, unchecked, unread, busy, slow]) assert.deepEqual(readdirSync(waitingDir(r)), []);
+});
+
+test("only a verified later mail of the same thread ends the wait of a held one", async (t) => {
+  await Promise.all([stopNote(ELSEWHERE), stopNote({ trust_status: "failed", verified: "false" }), stopNote({ sent_at: "2026-12-25T09:59:00Z" })].map(async (other) => {
+    const r = await bridge(t, { awakenings: [mergeNote(), other], turns: [[START, text(0, "One.")], []], again: { [MAIL]: { stale: 99 } }, ackRetryMs: [60_000], stopAtRest: true });
+    assert.deepEqual([r.given.length, firstReadsOf(r)], [1, 1], r.shown);
+    assert.match(r.given[0], new RegExp(SECOND));
+  }));
+});
+
+test("a mail that waited across a stop keeps its place before a later one of its thread, and one that cannot be read holds it only for that read", async (t) => {
+  const start = async (change, more = {}) => bridge(t, { dir: (await stoppedWith(t, [mergeNote({ trust_status: "verified", verified: "true" }), stopNote()])).dir, prompt: "Go on.", turns: [RESUMED, ...twoTurns], again: { [MAIL]: change }, ackRetryMs: [60_000], ...more });
+  const came = (dir, id) => { const records = join(dir, "home", ".aweb-stream", "waiting"); return readdirSync(records).some((name) => { try { return readFileSync(join(records, name), "utf8").includes(id); } catch { return false; } }); };
+  // The later one comes while the start still reads the first.
+  const first = await stoppedWith(t, [mergeNote({ trust_status: "verified", verified: "true" })]);
+  const live = await bridge(t, { dir: first.dir, prompt: "Go on.", later: [stopNote()], turns: [RESUMED, ...twoTurns], again: { [MAIL]: { held: true, stale: 99 } }, ackRetryMs: [60_000],
+    during: async ({ dir }) => { await once(() => came(dir, SECOND)); writeFileSync(join(dir, "read-ends"), ""); } });
+  assert.deepEqual(bodies(live).slice(1), ["Merge it.", "Stop: do not merge it."], live.shown);
+  const [unchecked, unread] = await Promise.all([start({ stale: 99 }), start({ fails: 99 }, { turns: [RESUMED, twoTurns[0], []], stopAtRest: true })]);
+  assert.deepEqual(bodies(unchecked).slice(1), ["Merge it.", "Stop: do not merge it."], unchecked.shown);
+  assert.match(unchecked.given[1], /trust_status="verification_stale" verified="false"/);
+  assert.deepEqual(bodies(unread).slice(1), ["Stop: do not merge it."], unread.shown);
+  assert.equal(readdirSync(waitingDir(unread)).length, 1, "it waits on");
+});
+
+test("a held mail whose read meets an error of the bridge's own is read again", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET)], turns: [[START, text(0, "Noted.")]], again: { [MAIL]: { ...CHECKED, held: true } }, ackRetryMs: [200],
+    during: async ({ dir, shown }) => {
+      await once(() => existsSync(join(dir, "held-read")));
+      const temporary = readdirSync(tmpdir()).filter((name) => name.startsWith("aweb-stream-")).map((name) => join(tmpdir(), name));
+      for (const folder of temporary) rmSync(folder, { recursive: true });
+      writeFileSync(join(dir, "read-ends"), "");
+      await once(() => /reading mail [^ ]* again failed: ENOENT/.test(shown()));
+      for (const folder of temporary) mkdirSync(folder, { mode: 0o700 });
+    } });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.ok(r.given[0].includes(VERIFIED_PERSON), r.given[0]);
+});
+
+test("a mail that waited across a stop, that the client cannot read, and that the channel hands over again unchecked is given as it came", async (t) => {
+  const waits = mail({ ...FROM_PERSON, ...STALE }, SECRET);
+  const stopped = await bridge(t, { awakenings: [waits], turns: [[]], again: { [MAIL]: { stale: 99 } }, ackRetryMs: [60_000], stopAtRest: true });
+  const r = await bridge(t, { dir: stopped.dir, prompt: "Go on.", later: [waits], laterWhen: /again is tried again in/, turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: { fails: 9999 } }, ackRetryMs: [20] });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.ok(r.given[1].includes('trust_status="verification_stale" verified="false"') && r.given[1].includes(SECRET), r.given[1]);
+});
+
+test("a slow read of a held mail holds back neither a reply nor the held mail of another sender", async (t) => {
+  const other = mail({ ...FROM_AGENT, ...STALE, ...ELSEWHERE, message_id: SECOND }, "Second?");
+  const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET), other], turns: twoTurns, again: { [MAIL]: { ...CHECKED, held: true }, [SECOND]: { message: { verification_status: "verified" } } },
+    during: async ({ dir, shown }) => { await once(() => shown().includes(`sent the reply to ${SECOND}`)); writeFileSync(join(dir, "read-ends"), ""); } });
+  assert.deepEqual(bodies(r), ["Second?", SECRET], r.shown);
+  // Of one sender, one at a time.
+  const two = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET), mail({ ...FROM_PERSON, ...STALE, ...ELSEWHERE, message_id: SECOND }, "Second?")], turns: twoTurns, again: { [MAIL]: { ...CHECKED, held: true }, [SECOND]: CHECKED },
+    during: async ({ dir, shown }) => { await once(() => existsSync(join(dir, "held-read")) && shown().includes(`the sender of mail ${SECOND} cannot be checked now`)); await new Promise((done) => setTimeout(done, 200)); writeFileSync(join(dir, "read-ends"), ""); } });
+  assert.deepEqual(two.reads.map((args) => [args[0], args[2]?.includes(SECOND)]), [["mail", false], ["mail", false], ["verify", false], ["mail", true], ["mail", true], ["verify", false]], two.shown);
+});
+
+test("a held mail that the channel then hands over verified is not read again, and a stop ends a read that runs", async (t) => {
+  const waits = mail({ ...FROM_PERSON, ...STALE }, SECRET);
+  const verified = await bridge(t, { awakenings: [waits], later: [mail({ ...FROM_PERSON }, SECRET)], laterWhen: /cannot be done now, is tried again in/, turns: [[START, text(0, "Noted.")], []], again: { [MAIL]: { stale: 99 } }, ackRetryMs: [500], stopAtRest: true });
+  assert.deepEqual([verified.given.length, firstReadsOf(verified)], [1, 1], verified.shown);
+  const stopped = await bridge(t, { awakenings: [waits], turns: [[]], again: { [MAIL]: { held: true } }, during: async ({ dir, stop }) => { await once(() => existsSync(join(dir, "held-read"))); stop(); } });
+  assert.deepEqual([stopped.given.length, readdirSync(waitingDir(stopped)).length], [0, 1], stopped.shown);
+  const pid = Number(readFileSync(join(stopped.dir, "held-read"), "utf8"));
+  await once(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
 });
 
 test("a live chat message whose sender cannot be checked now is given at once, as it came: the client has no check of a chat's sender", async (t) => {

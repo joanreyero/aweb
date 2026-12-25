@@ -6,6 +6,7 @@
   again, as it does for a mail that waited across a stop. The agent gets it as
   verified when the check says so, and after about 11 minutes as not verified.
   Until then the mail is not marked read and its thread does not show
-  `working`. The mails after it do not wait. A chat message is given at once, as
-  before ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent that
+  `working`. The mails of other threads do not wait. A later verified mail of the
+  same thread ends the wait after one more read, and goes after the held mail. A
+  chat message is given at once, as before ([aweb.messaging](../aweb-messaging.md#the-stream-form)). An agent that
   runs gets it with a refresh.
