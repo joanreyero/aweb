@@ -195,10 +195,16 @@ def main():
     if not rows:
         fail(f"`{options.aweb} status` lists no agent in {options.dir}")
     running = running_clients({str(Path(row["home"]) / SEAT) for row in rows})
-    homes = [(row, running[str(Path(row["home"]) / SEAT)]) for row in rows]
-    no_seat = sorted(row["instance"] for row, runs in homes if never_had_a_seat(row, runs))
+    no_seat, homes = [], []  # by the home, not by the name: two souls can each have an agent of one name
+    for row in rows:
+        runs = running[str(Path(row["home"]) / SEAT)]
+        if never_had_a_seat(row, runs):
+            no_seat.append(row["instance"])
+        else:
+            homes.append((row, runs))
+    no_seat.sort()
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        asked = pool.map(lambda one: check(*one), [one for one in homes if one[0]["instance"] not in no_seat])
+        asked = pool.map(lambda one: check(*one), homes)
         lines = sorted((line for one in asked for line in one), key=lambda line: line["agent"])
 
     by = {word: [line for line in lines if line["answer"] == word] for word in ANSWERS}

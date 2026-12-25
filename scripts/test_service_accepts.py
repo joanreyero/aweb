@@ -199,6 +199,12 @@ class ServiceAccepts(unittest.TestCase):
         self.agent("bob", "older")
         self.agent("left-over", "newest", seat=False, launched=None)
         self.assertEqual(self.run_script().returncode, 1)
+        # Also when another soul's failed start left a home of the same name.
+        self.rows[-1]["instance"] = "bob"
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, r"(?m)^refused: bob ")
+        self.assertRegex(done.stdout, r"(?m)^no seat, not asked: bob:")
 
     def test_a_seat_that_cannot_be_asked_stays_an_error(self):
         self.agent("ann", "newest")
