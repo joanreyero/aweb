@@ -694,7 +694,8 @@ Its limits:
     not told yet: `Mail waits behind this turn: from <sender>, message <id>,
     sent <time>.` (`A chat message waits …` for a chat message), then `It
     comes when this turn ends. End the turn when you wait for it.` At most 5
-    lines, and then `And N more.`
+    lines, and then `And N more.` A message that the client still has to read
+    again (below) is not told before it was read: it can come later.
   - The line holds only the sender's address, the message ID and the send
     time, from the record's metadata. Never the subject and never the text:
     both are the sender's words, and a hook's context reads to Claude as an
@@ -792,7 +793,8 @@ Its limits:
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (folder 0700, file 0600). A record
   says which message it is: its kind, its IDs, the address that it claims to
-  be from and its send time, and whether the client still has to read it again. It holds neither the message's text nor its
+  be from and its send time, and whether the client still has to read it
+  again. It holds neither the message's text nor its
   subject, nor whether its sender was verified: the text of an encrypted mail
   does not stay in plain words, and a file is no proof of a sender. After a
   stop, a refresh or a crash, the next start reads each message that waited

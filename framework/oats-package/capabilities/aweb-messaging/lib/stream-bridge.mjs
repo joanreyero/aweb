@@ -1048,7 +1048,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (firstReads.size && !next.prompt && !next.cut && !next.short) return;
       const wait = runner.begin();
       if (wait) return waitForRestart(wait);
-      const turn = open.find(({ record }) => record?.first && goesBefore(record, next)) ?? next;
+      let turn = next;
+      for (const other of open) if (other.record?.first && goesBefore(other.record, turn)) turn = other;
       turns.splice(turns.indexOf(turn), 1);
       if (lines.kept.length) keepTyped();
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
