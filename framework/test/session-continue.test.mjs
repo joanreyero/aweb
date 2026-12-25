@@ -197,7 +197,7 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.deepEqual(oats("instance", "rest", "--running").agents, [{ agent: "seat", needs: false, due: false, reason: "needs no restart" }]);
 
   recordRenewal(home, { restart: ["old client"] });
-  assert.deepEqual(oats("instance", "rest", "--running").agents.map((row) => [row.needs, row.due, row.reason]), [[true, false, "only aweb's own build is newer, and it was started in the last 24 hours"]]);
+  assert.deepEqual(oats("instance", "rest", "--running").agents.map((row) => [row.needs, row.due, row.reason]), [[true, false, "only its client is old, and it was started in the last 24 hours"]]);
   recordRenewal(home, { restart: ["old client", "old local.held"] });
   const status = spawnSync(process.execPath, [CLI, "status"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
   assert.match(status.stdout, /rules: needs a restart \(old client, old local\.held\)/, status.stderr);

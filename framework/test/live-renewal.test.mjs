@@ -17,7 +17,7 @@ import { renewRunning, runCode, SOURCES_UNREACHABLE } from "../lib/live-renewal.
 import { LIVE_DIR } from "../lib/live-swap.mjs";
 import { forgetNotices, NOTICES_DIR, noticeOf, writeNotice } from "../lib/home-notices.mjs";
 import { holdForRestart, restRow, restRows } from "../lib/quiet-restart.mjs";
-import { held, hold, HOLD_MS, OLD_BRIDGE, OLD_RULES, readRenewal, recordRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
+import { held, hold, HOLD_MS, OLD_BRIDGE, OLD_CLIENT, OLD_RULES, readRenewal, recordRenewal, recordStart, release, rulesLine, rulesRow, UNTOLD } from "../lib/renewal-record.mjs";
 
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const io = { exec: (bin, args) => (bin === "tmux" && args.includes("list-panes") ? "%1\t0\tfixture-agent\t999999\t80\t24\n" : "") };
@@ -523,9 +523,13 @@ test("rest: due only when quiet for an hour with nothing of its own running, or 
     recordRenewal(home, { restart: reasons });
     return at({ running: false, since: ago(90) }, quiet).reason;
   };
-  const build = ["old client", "old aweb.messaging", "old oats.core"], day = 24 * 60;
-  for (const reasons of [["old client"], build]) assert.deepEqual([quietRow(reasons, day - 1), /conversation cannot be loaded/.test(quietRow(reasons, day + 1))], ["only aweb's own build is newer, and it was started in the last 24 hours", true]);
-  for (const more of ["old local.held", OLD_BRIDGE, OLD_RULES, UNTOLD]) assert.match(quietRow([...build, more], 90), /conversation cannot be loaded/, `${more} is no build's`);
+  const day = 24 * 60, capped = "only its client is old, and it was started in the last 24 hours";
+  assert.equal(quietRow([OLD_CLIENT], day - 1), capped);
+  assert.match(quietRow([OLD_CLIENT], day + 1), /conversation cannot be loaded/);
+  // A change of content is a reason as before, also beside an old client.
+  for (const more of ["old aweb.messaging", "old oats.core", "old local.held", OLD_BRIDGE, OLD_RULES, UNTOLD]) {
+    for (const reasons of [[more], [OLD_CLIENT, more]]) assert.match(quietRow(reasons, 90), /conversation cannot be loaded/, reasons.join(", "));
+  }
   // Quiet, and its conversation cannot be found: it is never started empty.
   const lost = at({ running: false, since: ago(90) }, quiet);
   assert.deepEqual([lost.due, lost.failed], [false, true]);
