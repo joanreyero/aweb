@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""service-accepts asks the service as each agent, with that agent's own client, and changes nothing. No network: the
-clients are stand-ins that write down how they were run."""
+"""service-accepts asks the service as each agent, with that agent's own client. No network: the clients are stand-ins
+that write down how they were run."""
 
 import json
 import os
@@ -13,7 +13,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent / "service-accepts"
 TOO_OLD = {
     "code": "http_error",
-    "message": "This program is too old for this server. Use the aweb client, which has its own channel.",
+    "message": "the sentence of the service",
     "http_status": 401,
     "reason": "client_too_old",
 }
@@ -62,6 +62,7 @@ class ServiceAccepts(unittest.TestCase):
                 "instance": name,
                 "home": str(home),
                 "launched": launched,
+                "running": False,
                 # The launcher's build, which a refresh leaves as it is: never the one to ask.
                 "launch": {"executable": str(self.root / "launcher/claude-stream")},
                 "capabilityRuntime": [
@@ -111,6 +112,28 @@ class ServiceAccepts(unittest.TestCase):
             done.stdout.splitlines(),
             [f"refused: bob (older): client_too_old HTTP 401: {TOO_OLD['message']}", "1 refused, 0 restart, 0 no answer, 0 not asked, 1 accepted"],
         )
+
+    def test_the_words_of_a_refusal_stay_on_one_line_and_steer_no_terminal(self):
+        for build, name in (("older", "reason"), ("oldest", "message")):
+            self.client(build, 2, {"error": {**TOO_OLD, name: "one\ntwo\x1b[31m\u202e three"}})
+            self.agent(build, build)
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                f"refused: older (older): one two[31m three HTTP 401: {TOO_OLD['message']}",
+                "refused: oldest (oldest): client_too_old HTTP 401: one two[31m three",
+                "2 refused, 0 restart, 0 no answer, 0 not asked, 0 accepted",
+            ],
+        )
+
+    def test_a_fault_of_the_script_is_not_a_refusal(self):
+        self.agent("ann", "newest")
+        self.rows[-1]["capabilityRuntime"][1]["settings"]["client_path"] = 5
+        done = self.run_script()
+        self.assertEqual((done.returncode, done.stdout), (3, ""))
+        self.assertIn("Traceback", done.stderr)
 
     def test_an_answer_of_the_service_is_not_printed(self):
         self.agent("ann", "newest")
@@ -196,10 +219,14 @@ class ServiceAccepts(unittest.TestCase):
             self.agent("runs", "newest", seat=False, launched=None)
             self.rows[-1]["running"] = True
 
+        def nobody_can_say_whether_it_runs():
+            self.agent("in-doubt", "newest", seat=False, launched=None)
+            self.rows[-1]["running"] = None
+
         def a_client_runs_for_it():
             self.runs_on(self.root / "older/aweb", self.agent("client-runs", "newest", seat=False, launched=None))
 
-        cases = [lost_its_seat, has_a_seat_and_no_client, has_half_a_membership, runs_now]
+        cases = [lost_its_seat, has_a_seat_and_no_client, has_half_a_membership, runs_now, nobody_can_say_whether_it_runs]
         if Path("/proc/self/exe").exists():
             cases.append(a_client_runs_for_it)
         for case in cases:
@@ -217,9 +244,10 @@ class ServiceAccepts(unittest.TestCase):
         self.assertEqual(done.returncode, 2, "nobody was asked: it must not read as: all accepted")
         self.assertIn("nobody was asked", done.stderr)
 
-    def test_the_help_says_the_exit_codes(self):
+    def test_the_help_says_how_it_is_used_and_the_exit_codes(self):
         done = self.run_script("--help")
         self.assertEqual(done.returncode, 0)
+        self.assertRegex(" ".join(done.stdout.split()), "run by hand.* may renew the seat's member statement in `teams.yaml`")
         self.assertRegex(done.stdout, r"(?s)Exit codes:.* 0 .* 1 .* 2 .* 3 .*no seat or no client")
 
     def test_no_agent_at_all_is_a_fault(self):
@@ -254,6 +282,13 @@ class ServiceAccepts(unittest.TestCase):
         self.assertEqual(done.returncode, 3, done.stdout)
         self.assertIn("no answer: ann (older): this other program still runs: restart the agent.", done.stdout)
         self.assertIn("1 accepted", done.stdout)
+        self.assertIsNone(runs.poll(), "it stops nothing")
+
+    @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
+    def test_a_program_that_only_starts_a_client_is_no_old_client(self):
+        runs = self.runs_on(self.root / "bin/timeout", self.agent("ann", "newest"))
+        done = self.run_script()
+        self.assertEqual((done.returncode, done.stdout), (0, "0 refused, 0 restart, 0 no answer, 0 not asked, 1 accepted\n"))
         self.assertIsNone(runs.poll(), "it stops nothing")
 
     @unittest.skipUnless(Path("/proc/self/exe").exists(), "it reads /proc")
