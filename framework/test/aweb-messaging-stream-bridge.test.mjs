@@ -1805,7 +1805,7 @@ const FORMS = [
   ["a teammate", FROM_AGENT, "yes"],
   ["an agent under the person's name", { ...FROM_AGENT, from: "acme.com/joan" }, "yes"],
   ["an agent of another service", { from: "other.example/sam", verified: "true", responsibility: said(OTHER, "agent"), sender_membership_state: "unknown" }, "no"],
-  ["another service, and nobody who answers for the sender", { from: "other.example/sam", verified: "true", sender_membership_state: "unknown" }, "no"],
+  ["another service, whose sender has no registered ID chain", { from: "other.example/sam", verified: "true", responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }), sender_membership_state: "unknown" }, "no"],
   ["an active member of the team whom nobody answers for", { from: "acme.com/joan", verified: "true" }, "no"],
   ["an active member of the team whose chain is not valid", { from: "acme.com/joan", verified: "true", responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }) }, "no"],
   ["an active member of the team whom another person answers for", { from: "acme.com/joan", verified: "true", responsibility: said(OTHER, "human") }, "no"],
