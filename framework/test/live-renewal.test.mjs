@@ -516,6 +516,16 @@ test("rest: due only when quiet for an hour with nothing of its own running, or 
   assert.match(at({ running: false, since: ago(90) }, { ...quiet, timers: 2 }).reason, /timer or a command/);
   assert.match(at({ running: false, since: ago(90) }, { ...quiet, wakeAt: ago(-5) }).reason, /timer or a command/);
   assert.match(at({ running: false, since: ago(90) }, null).reason, /not known whether it waits/);
+  // Each build of aweb is a newer client: for that alone a quiet agent is due one time in 24 hours, from its last start.
+  const quietRow = (reasons, started) => {
+    const record = json(join(home, "instance.json"));
+    writeFileSync(join(home, "instance.json"), JSON.stringify({ ...record, restarts: [{ startedAt: ago(started) }] }, null, 2) + "\n");
+    recordRenewal(home, { restart: reasons });
+    return at({ running: false, since: ago(90) }, quiet).reason;
+  };
+  const build = ["old client", "old aweb.messaging", "old oats.core"], day = 24 * 60;
+  for (const reasons of [["old client"], build]) assert.deepEqual([quietRow(reasons, day - 1), /conversation cannot be loaded/.test(quietRow(reasons, day + 1))], ["only aweb's own build is newer, and it was started in the last 24 hours", true]);
+  for (const more of ["old local.held", OLD_BRIDGE, OLD_RULES, UNTOLD]) assert.match(quietRow([...build, more], 90), /conversation cannot be loaded/, `${more} is no build's`);
   // Quiet, and its conversation cannot be found: it is never started empty.
   const lost = at({ running: false, since: ago(90) }, quiet);
   assert.deepEqual([lost.due, lost.failed], [false, true]);

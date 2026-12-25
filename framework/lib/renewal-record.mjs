@@ -32,6 +32,12 @@ export const OLD_BRIDGE = "old bridge";
 export const UNTOLD = "its program is told of no new rules";
 /** The bridge's rules changed since the program started (its own word, runner.json `oldRules`). */
 export const OLD_RULES = "old bridge rules";
+/** The reasons that a new build of aweb alone gives: its client, whose bytes hold the commit of the build and so
+ *  differ in each one, and its two modules that a running program holds. */
+const OF_BUILD = new Set(["old client", "old aweb.messaging", "old oats.core"]);
+export const onlyOfBuild = (reasons) => reasons.every((reason) => OF_BUILD.has(reason));
+/** For those alone an agent is restarted one time in this long: a day of many builds is one restart. */
+export const BUILD_MS = 24 * 60 * 60_000;
 export const ofProgram = (reasons) => [OLD_BRIDGE, UNTOLD, OLD_RULES].some((reason) => reasons.includes(reason));
 
 const read = (home, name) => {
