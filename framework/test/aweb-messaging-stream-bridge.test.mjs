@@ -3084,11 +3084,11 @@ test("a turn on no mail that an error of the service or of the account ended is 
 });
 
 test("one notice waits for all the turns on no mail that an error ended, and it says how many and when", async (t) => {
-  // Three turns of Claude's own, one after the other, before the first wait ends.
+  // Three turns of Claude's own, one after the other, before the wait ends (a timer that a run at rest waits for).
   const more = (kind) => [{ line: { type: "assistant", message: { role: "assistant", content: [] }, parent_tool_use_id: null, error: kind } }, { line: { ...RESULT, is_error: true } }, { line: INIT }];
   await Promise.all(["oauth_org_not_allowed", "server_error"].map(async (kind) => {
-    const r = await bridge(t, { own: { steps: [START, ...more(kind), START, ...more(kind), START, { fails: kind }] }, turns: [[START, text(0, "Done.")], []],
-      askRetryMs: [6000], timerWhen: { ms: 6000, when: ({ shown }) => shown.match(/own turn ended in an error/g)?.length === 3 }, stopWhen: /Done\./ });
+    const r = await bridge(t, { own: { steps: [START, ...more(kind), START, ...more(kind), START, { fails: kind }] }, turns: [[START, text(0, "Done.")], [], [], []],
+      askRetryMs: [4000], timerWhen: { ms: 4000, when: ({ shown }) => shown.match(/own turn ended in an error/g)?.length === 3 }, stopAtRest: true });
     assert.equal(r.given.length, 1, `${kind}: ${r.shown}`);
     assert.match(r.given[0], STOPPED(3), kind);
   }));
@@ -3158,6 +3158,14 @@ test("what waits for the account waits across a stop too: a mail, and a typed li
   assert.match(again.given[1], new RegExp(`An error ended your turn on the mail ${FIRST} `));
   assert.deepEqual(order(again.given).slice(2).sort(), [SECOND, "Look at the log."].sort(), again.shown);
   assert.deepEqual(mailed(again), ["Two.\n"]);
+});
+
+test("the notice that was the try stays the first of those that wait, also when several turns were lost", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }), mail({ message_id: SECOND })], turns: [[START, { waitsFor: SECOND }, { fails: true }], [START, { fails: true }], []], stopAtRest: true });
+  assert.equal(records(r).length, 2, r.shown);
+  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, REFUSED], [START, REFUSED], SENDS_IT(FIRST), SENDS_IT(SECOND), []], askRetryMs: [50], stopAtRest: true });
+  assert.deepEqual(again.given.slice(1).map((given) => given.match(/your turn on the mail (\S+)/)[1]), [FIRST, FIRST, FIRST, SECOND], again.shown);
+  assert.deepEqual(records(again), []);
 });
 
 test("an error of the service holds nothing back: the next mail goes, and the lost one is asked again after its wait", async (t) => {

@@ -1106,7 +1106,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // stops: what waits then stays in the home, for the next start.
       if (current || ended || stopping || claudeTurn || !asked || turns.length === 0) return;
       // While the account refuses, a turn goes only as a try. What waits stays as it is, unread.
-      if (refused && !refused.open) return keepTyped();
+      if (refused?.waits) return keepTyped();
       // The start's own prompt first, then the seat's person's messages, then the others: each
       // in the order they were sent. A message waits until those of before a stop are read again.
       // A message waits, too, for an earlier one of its thread that is read a last time now, and goes after it (hurry).
@@ -1119,7 +1119,6 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let turn = next;
       for (const other of open) if (other.record?.first && goesBefore(other.record, turn)) turn = other;
       turns.splice(turns.indexOf(turn), 1);
-      if (refused) refused.open = false;
       if (lines.kept.length) keepTyped();
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId, threadsClose(cwd));
@@ -1703,19 +1702,19 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- while the account refuses every request (faultOf), each new turn is lost as the one before it was.
     // So the bridge gives none: what waits stays where it is, a message unread and in the home. After each
-    // wait of askRetryMs one turn goes, the first of those that wait (`open`), and its end decides: the
+    // wait of askRetryMs (`waits`) one turn goes, the first of those that wait, and its end decides: the
     // account refuses still, and the next wait is longer; or it answers, and the rest goes in its order. An
     // error of the service says nothing of the account. Every other result, also one of a turn of Claude's
-    // own, says that it answers. `waits`: the time to the next try runs. ----
+    // own, says that it answers. ----
     const accountSays = (result) => {
       const whose = result.is_error ? faultOf(fault) : "";
       if (whose === "account" || (refused && whose === "service")) {
         if (refused?.waits) return;
-        const mine = { attempt: refused ? refused.attempt + 1 : 0, waits: true, open: false };
+        const mine = { attempt: refused ? refused.attempt + 1 : 0, waits: true };
         refused = mine;
         later(`Claude's account ${whose === "account" ? "can't be used now" : "may still be refused"} (${fault}): Claude gets nothing new, and one turn`, mine.attempt, () => {
           if (refused !== mine) return;
-          Object.assign(mine, { waits: false, open: true });
+          mine.waits = false;
           startNext();
         }, askRetryMs);
       } else if (refused) {
@@ -1726,14 +1725,14 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- a turn on no mail that an error of the service or of the account ended: nobody would ask for it again
     // (StoppedTurns). One notice for all of them waits at a time, in the queue, for its time, or with Claude. It
-    // is tried as the notice of a reply is. `first`: it was the try that failed, so it is the next one too. ----
+    // is tried as the notice of a reply is. ----
     let goOnLater = false;
     const goOnTurn = (attempt) => ({ label: "a turn that an error ended: Claude is told to go on with it; its text reaches nobody", target: null, read: null, cut: true, goesOn: true, attempt, input: stoppedNotice(stopped.value) });
-    const goOn = (attempt = 0, first = false) => {
+    const goOn = (attempt = 0) => {
       const waiting = turns.find((turn) => turn.goesOn);
       if (waiting) waiting.input = stoppedNotice(stopped.value);
       if (waiting || goOnLater || [...given.values()].some((turn) => turn.goesOn)) return;
-      if (refused) return enqueue(goOnTurn(attempt), first);
+      if (refused) return enqueue(goOnTurn(attempt));
       goOnLater = true;
       later("Claude is told to go on with a turn that an error ended: it", attempt, () => { goOnLater = false; enqueue(goOnTurn(attempt)); }, askRetryMs);
     };
@@ -1744,7 +1743,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (!result.is_error) return again ? stopped.clear() : undefined;
       if (!faultOf(fault)) return again ? say("the turn on the notice of a turn that an error ended ended in another error: the next start gives it again") : undefined;
       stopped.add({ again });
-      goOn(again ? (turn.attempt ?? 0) + 1 : 0, again);
+      goOn(again ? (turn.attempt ?? 0) + 1 : 0);
     };
 
     // ---- the end of a turn on a notice of a reply. Its matter is done when the agent sent the reply in it
