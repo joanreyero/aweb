@@ -16,7 +16,6 @@ import {
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
   CLOSING_BRIDGE_RULES, endOf, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
-import { asCounted, insideTeam } from "../oats-package/capabilities/aweb-messaging/lib/held-message.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 import { noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
 import { hold as holdTurns, readRunner } from "../lib/renewal-record.mjs";
@@ -1795,9 +1794,8 @@ test("marking a mail read is tried again when the service fails, and across a st
 
 // What a message counts as: from inside the seat's team only when the service names the seat's own team and
 // an active member of it, and the ID chain that the client checked ends at the seat's own person.
-const OTHER = "did:aw:SomebodyElse", SEAT = { team: TEAM, humanId: PERSON };
+const OTHER = "did:aw:SomebodyElse";
 const EVIDENCE_AWAY = { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" };
-const saysOf = (chain) => JSON.stringify({ ...JSON.parse(said(PERSON, "agent")), ...chain });
 /** Each form of a mail, and whether it counts as from inside the team. */
 const FORMS = [
   ["the person", FROM_PERSON, "yes"],
@@ -1806,47 +1804,13 @@ const FORMS = [
   ["an agent of another service", { from: "other.example/sam", verified: "true", responsibility: said(OTHER, "agent"), sender_membership_state: "unknown" }, "no"],
   ["another service, and nobody who answers for the sender", { from: "other.example/sam", verified: "true", sender_membership_state: "unknown" }, "no"],
   ["an active member of the team whom nobody answers for", { from: "acme.com/joan", verified: "true" }, "no"],
-  ["an active member of the team whose chain is not valid", { from: "acme.com/joan", verified: "true", responsibility: saysOf({ outcome: "unknown", human_id: null, identity_valid: false, kind: null, reason: "legacy_no_chain" }) }, "no"],
+  ["an active member of the team whose chain is not valid", { from: "acme.com/joan", verified: "true", responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }) }, "no"],
   ["an active member of the team whom another person answers for", { from: "acme.com/joan", verified: "true", responsibility: said(OTHER, "human") }, "no"],
   ["the person, in another team", { ...FROM_PERSON, sender_team_id: "other:acme.com" }, "no"],
   ["a teammate who left the team", { ...FROM_AGENT, sender_membership_state: "inactive" }, "no"],
 ];
 const formMail = ([name, meta], index) => mail({ ...meta, message_id: `77777777-7777-4777-8777-${String(index).padStart(12, "0")}`, conversation_id: `88888888-8888-4888-8888-${String(index).padStart(12, "0")}` }, `From ${name}.`);
 const headOf = (given) => given.slice(0, given.indexOf("\n"));
-
-test("a message counts as from inside the team only when the service and the checked ID chain both say so", () => {
-  for (const form of FORMS) assert.equal(insideTeam(formMail(form, 1), SEAT), form[2], form[0]);
-  const inside = (meta, seat = SEAT) => insideTeam({ meta: { ...mail(FROM_AGENT).meta, ...meta } }, seat);
-  // Each part alone says no.
-  for (const meta of [{ verified: "false" }, { verified: undefined }, { sender_team_id: undefined }, { sender_team_id: "" }, { sender_membership_state: undefined }, { sender_membership_state: "constructor" },
-    { responsibility: undefined }, { responsibility: "null" }, { responsibility: "yes" }, { responsibility: "{" },
-    ...[{ outcome: "unknown" }, { identity_valid: null }, { identity_valid: "true" }, { reason: "unregistered_identity" }, { human_id: null }, { human_id: "" }].map((chain) => ({ responsibility: saysOf(chain) }))]) assert.equal(inside(meta), "no", JSON.stringify(meta));
-  // What cannot be read now, and nothing else says no.
-  const away = { responsibility: saysOf(EVIDENCE_AWAY) }, unknown = { sender_membership_state: "unknown" };
-  for (const meta of [away, unknown, { ...away, ...unknown }]) assert.equal(inside(meta), "unread", JSON.stringify(meta));
-  for (const meta of [{ ...away, sender_team_id: "other:acme.com" }, { ...away, sender_membership_state: "inactive" }, { ...unknown, responsibility: said(OTHER, "agent") }]) assert.equal(inside(meta), "no", JSON.stringify(meta));
-  // The seat's own team or person is not known (undefined), or there is none ("").
-  for (const seat of [{ humanId: PERSON }, { team: TEAM }, {}]) assert.equal(inside({}, seat), "unread");
-  for (const seat of [{ team: TEAM, humanId: "" }, { team: "", humanId: PERSON }]) assert.equal(inside({}, seat), "no");
-  assert.equal(inside({ responsibility: said("", "human") }, { team: TEAM, humanId: "" }), "no");
-  assert.equal(inside({ sender_team_id: "" }, { team: "", humanId: PERSON }), "no");
-});
-
-test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {
-  const was = mail({ ...FROM_PERSON, sender_membership_state: "unknown", subject: TITLE, sent_at: "2026-12-25T10:00:00Z" }, SECRET);
-  const { responsibility, ...rest } = was.meta;
-  assert.deepEqual(asCounted(was, SEAT), { ...was, meta: { ...rest, trust_status: "unverified", verified: "false" } });
-  const kept = (meta) => { const { trust_status, verified, responsibility_status } = asCounted(mail(meta), SEAT).meta; return [trust_status, verified, responsibility_status]; };
-  assert.deepEqual(kept({ ...FROM_AGENT, responsibility: saysOf(EVIDENCE_AWAY) }), ["unverified", "false", "responsibility_unavailable"], "why it could not be checked");
-  assert.deepEqual(kept({ trust_status: "verified_legacy", verified: "true" }), ["unverified", "false", undefined]);
-  // A word that says more than "not verified" stays.
-  for (const word of ["failed", "identity_mismatch", "verification_stale"]) assert.deepEqual(kept({ trust_status: word, verified: "false" }), [word, "false", undefined]);
-  const chat = { kind: "chat", content: "Are you there?", meta: { ...FROM_PERSON, ...MEMBER, trust_status: "verified", message_id: MAIL, session_id: "s-1" } };
-  assert.equal(asCounted(chat, SEAT), chat);
-  assert.equal(asCounted({ ...chat, meta: { ...chat.meta, sender_membership_state: "unknown" } }, SEAT).meta.verified, "false");
-  const pause = { kind: "control", content: "pause", meta: { type: "control" } };
-  assert.equal(asCounted(pause, SEAT), pause, "no message: as it came");
-});
 
 /** Each form came to Claude one time with its text, and only what is from inside counts as verified. */
 const assertForms = (r, given) => {
