@@ -517,15 +517,20 @@ test("rest: due only when quiet for an hour with nothing of its own running, or 
   assert.match(at({ running: false, since: ago(90) }, { ...quiet, wakeAt: ago(-5) }).reason, /timer or a command/);
   assert.match(at({ running: false, since: ago(90) }, null).reason, /not known whether it waits/);
   // Each build of aweb is a newer client: for that alone a quiet agent is due one time in 24 hours, from its last start.
-  const quietRow = (reasons, started) => {
+  // A plain start brings no newer client: a need of 24 hours counts whatever started the agent since.
+  const quietRow = (reasons, started, needed = 60) => {
     const record = json(join(home, "instance.json"));
     writeFileSync(join(home, "instance.json"), JSON.stringify({ ...record, restarts: [{ startedAt: ago(started) }] }, null, 2) + "\n");
-    recordRenewal(home, { restart: reasons });
+    recordRenewal(home, { restart: [] });
+    recordRenewal(home, { restart: reasons, at: ago(needed) });
     return at({ running: false, since: ago(90) }, quiet).reason;
   };
   const day = 24 * 60, capped = "only its client is old, and it was started in the last 24 hours";
   assert.equal(quietRow([OLD_CLIENT], day - 1), capped);
   assert.match(quietRow([OLD_CLIENT], day + 1), /conversation cannot be loaded/);
+  assert.equal(quietRow([OLD_CLIENT], 60, day - 1), capped);
+  assert.match(quietRow([OLD_CLIENT], 60, day + 1), /conversation cannot be loaded/, "a plain start each morning");
+  assert.match(quietRow([OLD_CLIENT], -60 * day, day + 1), /conversation cannot be loaded/, "a start that is ahead of the clock");
   // A change of content is a reason as before, also beside an old client.
   for (const more of ["old aweb.messaging", "old oats.core", "old local.held", OLD_BRIDGE, OLD_RULES, UNTOLD]) {
     for (const reasons of [[more], [OLD_CLIENT, more]]) assert.match(quietRow(reasons, 90), /conversation cannot be loaded/, reasons.join(", "));
