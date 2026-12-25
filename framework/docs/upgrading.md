@@ -312,6 +312,11 @@ nothing new does nothing.
   swap. A command that is killed in it leaves a home that the next command (a
   renewal, a look for the quiet restart, a start, an upgrade) finishes first; a
   step that fails puts every file back.
+- **The agent's own files are not read.** `scratch` can hold a build cache of
+  many gigabytes, and the agents after this one wait. So a renewal does not
+  compare the home with the one that its spawn made, and leaves the spawn
+  baseline as it is. A renewed home counts as changed since its spawn, and its
+  retire keeps a recovery copy.
 - **There is no undo.** To go back, take the change of the rules back and run
   it again. A renewal also ends the undo of the home's last upgrade.
 - **When a repository does not answer,** no home changes, each agent's row says
@@ -338,7 +343,13 @@ so it never hides a fault.
   gives no notices, so nobody knows whether they are old. The first `--live` run
   ends that.
 
-The agents are renewed one after the other. A run that is ended before the last
+The agents are renewed one after the other, each in 60 seconds at most. One that
+takes longer is `failed`, with `not done in 60 seconds` as its reason and no
+`code`; its home stays as it was, and the run goes on with the next. When not even
+the organisation's file came in that time, each row says `sources unreachable: …`.
+The limit ends a wait for git or the network.
+
+A run that is ended before the last
 one (a time limit) leaves the ones that it did whole, the others as they were,
 and the rest to the next run. A run that is killed also leaves its temporary
 folder (`oats-renew-<process>-…`, or `oats-upgrade-plan-<process>-…` for an

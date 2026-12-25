@@ -4194,13 +4194,16 @@ function requireOrganisation() {
 }
 
 /** Feature live-rules: a start beside a quiet restart of its agent waits for the restart's end, then goes on:
- *  most often the agent runs then, with its conversation, and the start says so (E_SESSION_RUNNING). */
+ *  most often the agent runs then, with its conversation, and the start says so (E_SESSION_RUNNING). The
+ *  restart's own start is a part of it: on a busy machine it is at work for some seconds. */
 async function afterQuietRestart(start) {
-  for (let said = false; ; said = true) {
+  for (let until = 0; ;) {
     try { return start(); }
     catch (e) {
-      if (e.details?.action !== QUIET_RESTART) throw e;
-      if (!said) console.error(`${clientCommand()}: a quiet restart of ${e.details.instance} is at work: this start waits for its end, two minutes at most`);
+      const beside = e.details?.action === QUIET_RESTART;
+      if (!beside && !(e.code === "E_SESSION_START_BUSY" && Date.now() < until)) throw e;
+      if (beside && !until) console.error(`${clientCommand()}: a quiet restart of ${e.details.instance} is at work: this start waits for its end, two minutes at most`);
+      if (beside) until = Date.now() + 60_000;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }

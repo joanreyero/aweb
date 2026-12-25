@@ -9,14 +9,18 @@
  *
  *  The slow half, the reads and the rendering, holds nothing. The home's claim is taken for the swap,
  *  some milliseconds. There is no undo: the way back is to take the change of the rules back, which is
- *  a change like any other. */
+ *  a change like any other.
+ *
+ *  It reads the kernel's own files in the home, never the agent's: `scratch` can hold a build cache of many
+ *  gigabytes, and the agents after this one wait. So it does not compare the home with its spawn baseline,
+ *  and leaves that as it is: a renewed home counts as changed, and its retire keeps a recovery copy. */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { claimHomeFor, inspectInstanceSession, listInstances, rebaseRetirementBaselineAround, releaseHomeClaim } from "./core.mjs";
+import { claimHomeFor, inspectInstanceSession, listInstances, releaseHomeClaim } from "./core.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
-import { hasNotices, homeRules, RENDERED, renderedBytes, rememberRules, writeNotice } from "./home-notices.mjs";
+import { hasNotices, RENDERED, renderedBytes, rememberRules, writeNotice } from "./home-notices.mjs";
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
@@ -25,16 +29,31 @@ import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
 import { runFolder } from "./run-folder.mjs";
+import { tooLargeToRead } from "./tree-copy.mjs";
 
 /** The codes of a failed row that the next run mends by itself: a repository did not answer; another command
  *  had the agent for all of the wait. */
 export const SOURCES_UNREACHABLE = "sources_unreachable", AGENT_BUSY = "busy";
 
+const SKILLS = join(".agents", "skills");
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const oneLine = (error) => String(error?.message ?? error).split("\n")[0].trim();
 const isBusy = (error) => error?.code === "E_LIFECYCLE_BUSY" || error?.code === "E_SESSION_START_BUSY" || error?.code === "home-moved";
 /** How long a renewal waits for the homes that another command has: a restart takes less. */
 const BUSY_MS = 45_000, BUSY_LOOK_MS = 500;
+/** How long one agent keeps the ones after it from their rules: more than git's own limit for one answer
+ *  (remote.mjs GIT_TIMEOUT_MS), so that a repository that is down is still named. */
+const AGENT_MS = 60_000;
+/** `act(goOn)` for at most `ms`. After that it is an error of the code "slow", and an `act` that still goes
+ *  on ends at its next `goOn()`, with its own cleaning. It ends what waits (git, the network); nothing ends
+ *  a read that is under way, which is why a renewal reads only the kernel's own files. */
+async function within(ms, act) {
+  let timer, over = false;
+  const slow = () => Object.assign(new Error(`not done in ${ms / 1000} seconds; the run went on without it`), { code: "slow" });
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => { over = true; reject(slow()); }, ms); });
+  try { return await Promise.race([act(() => { if (over) throw slow(); }), limit]); }
+  finally { clearTimeout(timer); }
+}
 
 /** The homes of the deployment whose agent runs → `[{ name, home, meta }]`. */
 export function runningHomes(root, io) {
@@ -47,7 +66,7 @@ export function runningHomes(root, io) {
  *  deployment that runs. `status`: "done", "nothing" or "failed" (for one agent or more: the others are
  *  done). A row: `{ agent, status, reason?, told?, restart?, respawn? }` with status "renewed", "current" or
  *  "failed", `told` the count of what the notice names, `restart` what only a restart brings. */
-export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient, busyMs = BUSY_MS } = {}) {
+export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient, busyMs = BUSY_MS, agentMs = AGENT_MS } = {}) {
   let homes;
   if (name) {
     const found = resolveInstance(ctx, root, name, { home });
@@ -60,10 +79,10 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
   let unreachable = null;
   const renew = async (one) => {
     if (held(one.home)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: "another command restarts it now" };
-    try { return await renewHome(ctx, root, one, opts); }
+    try { return await within(agentMs, (goOn) => renewHome(ctx, root, one, opts, goOn)); }
     catch (error) {
       if (isBusy(error)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: oneLine(error) };
-      const source = unreadSource(error);
+      const source = unreadSource(error) ?? (error?.code === "slow" && !opts.shared.discovery ? `sources unreachable: no answer in ${agentMs / 1000} seconds` : null);
       // Without the organisation's own file no agent can be read: it is not asked for again for each.
       if (source && !opts.shared.discovery) unreachable = source;
       const row = { agent: one.name, status: "failed", ...(source ? { code: SOURCES_UNREACHABLE } : {}), reason: source ?? oneLine(error) };
@@ -98,11 +117,12 @@ export function runCode(failed) {
   return failed.some((row) => row.code === SOURCES_UNREACHABLE) ? SOURCES_UNREACHABLE : AGENT_BUSY;
 }
 
-async function renewHome(ctx, root, { name, home }, opts) {
+async function renewHome(ctx, root, { name, home }, opts, goOn) {
   if (providerHomeTrust(home)) return kept(home, name, [], ["its files are the session provider's: no renewal reaches them"]);
   if (existsSync(join(home, LIVE_DIR))) holding(name, home, () => finishSwap(home));
   const plan = await prepare(ctx, root, name, opts, { planOnly: true });
   try {
+    goOn();
     const { modules, added, removed, soul, topLevelThreads, threadStays, teamTopLevelThreads } = plan.plan;
     const old = plan.plan.kept.filter((row) => row.needsRestart).flatMap((row) => row.old);
     const respawn = plan.plan.kept.filter((row) => row.needsRespawn).map((row) => row.reason);
@@ -121,12 +141,12 @@ async function renewHome(ctx, root, { name, home }, opts) {
     }
     const staged = await stage(home, plan);
     try {
+      goOn();
       return holding(name, home, () => {
-        const before = homeRules(home);
         rememberRules(home);
-        swapStaged(home, plan, staged);
+        const paths = swapStaged(home, plan, staged);
         const notice = writeNotice(home), reasons = recorded();
-        const rendered = !same(before, homeRules(home));
+        const rendered = paths.some((path) => path === "AGENTS.md" || path.startsWith(SKILLS + sep));
         if (rendered) appendEvent(home, { kind: "modules-upgraded", data: { live: true, modules: [...modules, ...added, ...removed].map(({ capability, from, to }) => ({ capability, from, to })) } });
         return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
       });
@@ -165,7 +185,8 @@ async function stage(home, plan) {
   } catch (error) { rmSync(dir, { recursive: true, force: true }); throw error; }
 }
 
-/** Replaces in the home what differs from the staged files, and brings the record up to them. */
+/** Replaces in the home what differs from the staged files, and brings the record up to them → the paths
+ *  that it replaced. */
 function swapStaged(home, plan, { dir, next }) {
   const record = join(home, "instance.json"), now = JSON.parse(readFileSync(record, "utf8"));
   const merged = { ...now };
@@ -175,18 +196,22 @@ function swapStaged(home, plan, { dir, next }) {
     if (next[key] === undefined) delete merged[key]; else merged[key] = next[key];
   }
   const digest = (path) => (existsSync(path) ? contentDigest(path, { allowSymlinks: OATS_ALIAS_SYMLINK }) : null);
+  // The agent can write in the home: what it made there is named, not read, and a part of the kernel's that
+  // is large now is not the kernel's any more.
+  const isNow = (path, new_) => (existsSync(path) ? new_ !== null && !tooLargeToRead(path) && digest(path) === new_ : new_ === null);
   const rows = [], from = [];
   // A part goes only when the new record does not name it: a staged one that is not there is a fault.
   const tree = (path, staged, named) => {
     const new_ = digest(staged);
     if (named !== (new_ !== null)) throw new Error(`the new files of ${plan.plan.instance} are not whole (${path}): nothing was changed`);
-    if (new_ === digest(join(home, path))) return;
+    if (isNow(join(home, path), new_)) return;
     rows.push(new_ === null ? { path, gone: true } : { path });
     from.push(staged);
   };
   for (const id of new Set([...Object.keys(plan.meta.modules), ...Object.keys(next.modules)])) tree(join(".oats", "modules", id), join(dir, "modules", id), id in next.modules);
   const skills = new Set(next.skills.map((skill) => skill.name));
-  for (const name of new Set([...Object.keys(homeRules(home).skills), ...skills])) tree(join(".agents", "skills", name), join(dir, "skills", name), skills.has(name));
+  const there = existsSync(join(home, SKILLS)) ? readdirSync(join(home, SKILLS), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : [];
+  for (const name of new Set([...there, ...skills])) tree(join(SKILLS, name), join(dir, "skills", name), skills.has(name));
   if (existsSync(join(home, ".oats", "previous"))) { rows.push({ path: join(".oats", "previous"), gone: true }); from.push(null); }
   const file = (path, text, mode = statSync(join(home, path)).mode & 0o777) => {
     if (existsSync(join(home, path)) && text === readFileSync(join(home, path), "utf8")) return;
@@ -202,5 +227,6 @@ function swapStaged(home, plan, { dir, next }) {
   file("instance.json", `${JSON.stringify(merged, null, 2)}\n`);
   mkdirSync(join(dir, "new"), { mode: 0o700 });
   from.forEach((staged, n) => { if (!rows[n].gone) renameSync(staged, join(dir, "new", String(n))); });
-  rebaseRetirementBaselineAround(home, rows.map((row) => row.path), () => swapRows(home, dir, rows));
+  swapRows(home, dir, rows);
+  return rows.map((row) => row.path);
 }

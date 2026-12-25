@@ -259,7 +259,15 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   const closed = new Promise((resolve) => other.once("close", resolve));
   for (const end = Date.now() + 60_000; !/this start waits for its end/.test(said) && other.exitCode === null;) { assert.ok(Date.now() < end, said); await new Promise((r) => setTimeout(r, 50)); }
   assert.equal(launches().length, before, `it started beside the restart: ${launches().at(-1)}`);
-  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  // On a busy machine the restart's own start has the home for some time after it said that the program is
+  // started: that is waited for too.
+  const slow = join(fx.base, "slow-start.mjs");
+  writeFileSync(slow, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const real = fs.renameSync;
+    fs.renameSync = (from, to) => { real(from, to); if (String(to).endsWith("hold.json")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000); };
+    syncBuiltinESMExports();`);
+  const own = spawnSync(process.execPath, ["--import", slow, CLI, "start", "seat", "--continue", "--no-turn", "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.equal(JSON.parse(own.stdout).result?.resume.sessionId, sid, own.stdout + own.stderr);
   assert.deepEqual([await closed, JSON.parse(answer).error.code], [1, "E_SESSION_RUNNING"], said);
   assert.equal(launches().length, before + 1);
   assert.match(launches().at(-1), new RegExp(`--resume ${sid} `));

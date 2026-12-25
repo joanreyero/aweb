@@ -221,7 +221,11 @@ byte, so older kernels also recover its edits at retire. A clean home updates
 only `homeFingerprint`; work fingerprints, digest versions, exclusions and
 runtime authority remain as recorded. `retirementHomeChanged` and
 `rebaseUpgradeRetirementBaseline` use retirement's existing comparison and
-exclusions, without changing recovery or copy semantics.
+exclusions, without changing recovery or copy semantics. A home of more than
+5,000 entries or 256 MB outside those exclusions is a dirty one, and no file of it
+is read (`tooLargeToRead`, lib/tree-copy.mjs): the apply runs while the agent is
+stopped. The renewal of a running agent makes no comparison and leaves the
+baseline.
 
 The fingerprint helpers accept call-scoped `transientHomePaths`: exact
 relative paths, no globs, each an existing regular file. Upgrade projects out

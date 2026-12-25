@@ -137,7 +137,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
-import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, treeDisagreement } from "./tree-copy.mjs";
+import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
 import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gitRefPresence, gitRepoRead, gitRepoRun, headName, workTreeOverrides, worktreeCommitUnreached, worktreeHead } from "./instance-git.mjs";
@@ -7218,22 +7218,25 @@ function upgradeRetirementBaseline(home) {
   return { path, baseline, digestVersion };
 }
 
-function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, passedOver = []) {
+function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded = false } = {}) {
   const transientFiles = retirementTransientFiles(home, transientHomePaths);
   // Retire resolves exclusions from the independent spawn record and verified
   // extra trees, never from the newly installed capability manifests.
   const extraTrees = extraWorktreesOf(home);
   const homeExclusions = resolveHomeExclusions(home, baselineDisposableHome(baseline), extraTrees);
-  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: [...transientFiles.map(file => file.relative), ...passedOver.map(pathBytes)], instanceHome: true });
+  if (bounded && tooLargeToRead(home, homeExclusions.excludeRoot)) return null;
+  const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: transientFiles.map(file => file.relative), instanceHome: true });
   assertRetirementTransientsUnchanged(transientFiles);
   return digest;
 }
 
 /** Read before upgrade creates previous copies or staging: the same stored
- * digest and exclusions retire compares with the original spawn baseline. */
+ * digest and exclusions retire compares with the original spawn baseline. A home
+ * too large to read (an agent's build cache in `scratch`) counts as changed: the
+ * apply runs while the agent is stopped. Its retire keeps a recovery copy. */
 export function retirementHomeChanged(home, { transientHomePaths = [] } = {}) {
   const { baseline, digestVersion } = upgradeRetirementBaseline(home);
-  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths);
+  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded: true });
 }
 
 /** A dirty home retains its original baseline byte for byte, so old kernels
@@ -7246,19 +7249,6 @@ export function rebaseUpgradeRetirementBaseline(home, { homeChangedSinceSpawn } 
   if (homeChangedSinceSpawn) return;
   const homeFingerprint = upgradeHomeFingerprint(home, baseline, digestVersion, [".oats-start.lock"]);
   writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
-}
-
-/** The same for a home whose agent runs (feature live-rules): `change` replaces the kernel's own files at
- * `paths` (home-relative). The baseline moves only for a home that was clean, and only when nothing
- * beside those paths changed meanwhile: a file that the agent wrote is never taken for the kernel's. */
-export function rebaseRetirementBaselineAround(home, paths, change) {
-  const { path, baseline, digestVersion } = upgradeRetirementBaseline(home);
-  const read = (passedOver) => upgradeHomeFingerprint(home, baseline, digestVersion, [], passedOver);
-  const clean = baseline.homeFingerprint === read([]), around = clean ? read(paths) : null;
-  change();
-  if (!clean) return;
-  const homeFingerprint = read([]);
-  if (read(paths) === around) writeJsonAtomic(path, { ...baseline, homeFingerprint }, 0o600);
 }
 
 /** A spawn's first act on the home it has just made: take away the receipt an earlier home left
