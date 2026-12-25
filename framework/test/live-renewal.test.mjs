@@ -250,30 +250,33 @@ test("renew: the agent's own files are never read, and an upgrade does not read 
 test("renew: an agent that takes too long is left out and named, and the ones after it get their rules", async (t) => {
   const { fx, home, renew, rules } = await running(t, {
     souls: { big: { soul: { work: "directory", capabilities: { "local.rules": { from: "here" }, "local.slow": { from: "here" } } }, agents: "# Big\nYou build.\n" } },
-    capabilities: { "local.slow": { manifest: { version: "1.0.0", inject: "inject.md" }, files: { "inject.md": "## Slow\nv1" } } },
+    soulCaps: { "local.wait": { from: "here" } },
+    capabilities: Object.fromEntries(["slow", "wait"].map((name) => [`local.${name}`, { manifest: { version: "1.0.0", inject: "inject.md" }, files: { "inject.md": `## ${name}\nv1` } }])),
   });
   const { home: slow } = await fx.spawn("big", { name: "a-slow", noLaunch: true, harness: "claude" });
   recordLaunch(slow, "a-slow", join(fx.base, "private-socket"));
   const names = ["a-slow", "seat"];
   const both = { exec: (bin, args) => (args.includes("list-windows") ? `${names.join("\n")}\n` : args.includes("-s") && args.includes("list-panes") ? names.map((name, n) => `${name}\t@${n}\t%${n}\t0\tfixture-agent\t999999\t\n`).join("") : io.exec(bin, args)) };
-  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud.", "capabilities/local.slow/inject.md": "## Slow\nv2" });
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud.", "capabilities/local.slow/inject.md": "## slow\nv2", "capabilities/local.wait/inject.md": "## wait\nv2" });
   let answer;
   const answered = new Promise((resolve) => { answer = resolve; });
-  // One read that only the first agent needs, and no answer to it.
-  const exec = async (args, options) => { if (/:capabilities\/local\.slow$/.test(args.at(-1))) await answered; return runGit(args, options); };
+  // One read that only the first agent needs. Its answer comes when the time of that agent is over, while the
+  // run is at the next one: the work behind the row "failed" goes on then, and must change nothing.
+  const exec = async (args, options) => {
+    if (/:capabilities\/local\.slow$/.test(args.at(-1))) await answered;
+    if (/:capabilities\/local\.wait$/.test(args.at(-1))) { answer(); await new Promise((resolve) => setTimeout(resolve, 1_500)); }
+    return runGit(args, options);
+  };
   const before = readFileSync(join(slow, "AGENTS.md"), "utf8");
-  const run = await renew({ name: null, io: both, agentMs: 4_000, remoteOptions: { ...fx.remoteOptions, exec } });
+  const run = await renew({ name: null, io: both, agentMs: 5_000, remoteOptions: { ...fx.remoteOptions, exec } });
   assert.deepEqual([run.status, run.code], ["failed", undefined], "no code: it is not known that the next run mends it");
   assert.deepEqual(run.agents.map(({ agent, status, code, reason }) => [agent, status, code, reason]), [
-    ["a-slow", "failed", undefined, "not done in 4 seconds; the run went on without it"],
+    ["a-slow", "failed", undefined, "not done in 5 seconds; the run went on without it"],
     ["seat", "renewed", undefined, undefined],
   ]);
   assert.match(rules(), /Be loud\./);
-  assert.match(rulesRow(slow).reason, /not done in 4 seconds/);
-  // The answer that comes later changes nothing in the home of the row that says "failed".
-  answer();
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.equal(readFileSync(join(slow, "AGENTS.md"), "utf8"), before);
+  assert.equal(readFileSync(join(slow, "AGENTS.md"), "utf8"), before, "the late answer changed the home of a failed row");
+  assert.match(rulesRow(slow).reason, /not done in 5 seconds/);
   assert.deepEqual(readdirSync(join(slow, LIVE_DIR)).filter((name) => name.startsWith("staging-")), []);
   // No answer to the first question of the run: it is asked once, not for each agent.
   const none = await renew({ name: null, io: both, agentMs: 300, remoteOptions: { ...fx.remoteOptions, exec: () => new Promise(() => {}) } });
