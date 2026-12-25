@@ -2,6 +2,7 @@
 """The fast check (check_fast.py) runs every test that its map promises, and says so when it cannot follow a change."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -227,6 +228,18 @@ class TheMap(unittest.TestCase):
             plan("scripts/fork-daily-merge").scripts,
             {"scripts/test_fork_daily_merge.py"},
         )
+
+    def test_a_program_with_the_name_of_a_test_is_not_followed(self):
+        for path in check_fast.NO_UNIT_TESTS:
+            with self.subTest(path=path):
+                got = plan(path)
+                self.assertEqual((got.scripts, got.unfollowed), (set(), [path]))
+        with_no_test = tuple(
+            f"scripts/{file.name}"
+            for file in sorted(HERE.glob("test_*.py"))
+            if not re.search(r"TestCase|def load_tests", file.read_text())
+        )
+        self.assertEqual(check_fast.NO_UNIT_TESTS, with_no_test)
 
     def test_what_the_map_cannot_follow_is_said(self):
         for path in (
