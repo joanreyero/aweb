@@ -152,6 +152,7 @@ func TestPersonSide(t *testing.T) {
 	unchecked := func(row *awid.InboxMessage) { row.VerificationStatus = awid.VerificationStale }
 	failed := func(row *awid.InboxMessage) { row.VerificationStatus = awid.Failed }
 	mismatch := func(row *awid.InboxMessage) { row.VerificationStatus = awid.IdentityMismatch }
+	unsigned := func(row *awid.InboxMessage) { row.VerificationStatus = awid.Unverified }
 	renames := func(title string) awid.ThreadLine {
 		return awid.ThreadLine{Key: awid.LineTitle, Value: awid.LineValue(title)}
 	}
@@ -177,6 +178,9 @@ func TestPersonSide(t *testing.T) {
 		"a mail with an identity mismatch":                              {rows: []awid.InboxMessage{answers("m2", "Done."), with(says("m3", "Hi"), mismatch)}},
 		"such a mail ends no turn":                                      {rows: []awid.InboxMessage{with(says("m2", "Hi"), mismatch)}, want: personSide{message: "m0"}},
 		"such a mail reopens nothing":                                   {rows: []awid.InboxMessage{resolved, with(says("m3", "Hi"), mismatch)}, want: personSide{archived: true}},
+		"a mail with no signature":                                      {rows: []awid.InboxMessage{answers("m2", "Done."), with(says("m3", "Hi"), unsigned)}},
+		"a mail with no signature ends no turn":                         {rows: []awid.InboxMessage{with(says("m2", "Hi"), unsigned)}, want: personSide{message: "m0"}},
+		"a mail with no signature reopens nothing":                      {rows: []awid.InboxMessage{resolved, with(says("m3", "Hi"), unsigned)}, want: personSide{archived: true}},
 		"a message not to be checked now":                               {rows: []awid.InboxMessage{answers("m2", "Done."), with(says("m3", "Hi"), unchecked)}, want: personSide{message: "m3"}},
 		"a question of the agent ends its turn":                         {rows: []awid.InboxMessage{act("m2", agent, person, awid.ThreadAsk)}},
 		"read ends the turn on its message":                             {rows: []awid.InboxMessage{answers("m2", "state: read")}},

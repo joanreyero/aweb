@@ -1266,9 +1266,9 @@ when the newest `dropped: ` or `moved: ` line of the thread's agent is newer tha
 person's newest message (an act of the person, as a resolve, a reopen or a rename, is no
 message; a mail of the person that this reader cannot decrypt is one, and so is one whose
 check is not settled now; any other mail that failed its check, `failed` or
-`identity_mismatch`, is not counted as the person's). A `moved: ` line counts only when it
-names another conversation. A message of the person after it makes the line stale: the
-matter is open again.
+`identity_mismatch`, or that has no signature, `unverified`, is not counted as the
+person's). A `moved: ` line counts only when it names another conversation. A message of the
+person after it makes the line stale: the matter is open again.
 
 `aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
@@ -1350,8 +1350,8 @@ in it.** Owed is
   `state: read` that names it ("Thread lines"). An agent's `answered_by`, withdraw and reopen
   end no turn: the agent does them while it works on the message. A `state: working` of the last 3 minutes, after that end, says that a turn still
   runs.
-  A mail that failed its check (`failed`, `identity_mismatch`) is not counted as the
-  person's: nothing is owed for it.
+  A mail that failed its check (`failed`, `identity_mismatch`) or has no signature
+  (`unverified`) is not counted as the person's: nothing is owed for it.
 - **A Task is owed in one thread only.** Of the threads whose newest `task: ` line names it,
   and which did not move, that is the one whose first mail is the newest; of two at the same
   time, the one with the greater conversation ID. The other threads owe neither the Task nor

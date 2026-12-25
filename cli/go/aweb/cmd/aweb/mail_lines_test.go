@@ -179,8 +179,9 @@ func TestLineCounts(t *testing.T) {
 	if !personInThread(append(thread, plainMailOf("c", person, agent, "Me too")), person.id()) {
 		t.Error("a thread with a mail of the person does not hold the person")
 	}
-	// A mail that failed its check is not counted as the person's; one that
-	// cannot be checked now, or that this reader cannot decrypt, is.
+	// A mail that failed its check, or has no signature, is not counted as the
+	// person's; one that cannot be checked now, whose signature names no
+	// conversation, or that this reader cannot decrypt, is.
 	for name, c := range map[string]struct {
 		status       awid.VerificationStatus
 		decryptError string
@@ -188,7 +189,9 @@ func TestLineCounts(t *testing.T) {
 	}{
 		"failed":             {awid.Failed, "", false},
 		"identity mismatch":  {awid.IdentityMismatch, "", false},
+		"unverified":         {awid.Unverified, "", false},
 		"verification stale": {awid.VerificationStale, "", true},
+		"verified legacy":    {awid.VerifiedLegacy, "", true},
 		"not decrypted":      {awid.Failed, "encryption_key_missing", true},
 	} {
 		mail := plainMailOf("c", person, agent, "Me too")

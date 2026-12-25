@@ -188,6 +188,7 @@ func TestMatterOfEscape(t *testing.T) {
 		{"the person's message, then dropped", resolveRows(person, agent, later, plainMailOf("m4", agent, person, "dropped: Dropped again.")), true},
 		{"dropped, then a mail that failed its check", resolveRows(person, agent, dropped, checked(awid.Failed, "")), true},
 		{"dropped, then a mail with an identity mismatch", resolveRows(person, agent, dropped, checked(awid.IdentityMismatch, "")), true},
+		{"dropped, then a mail with no signature", resolveRows(person, agent, dropped, checked(awid.Unverified, "")), true},
 		{"dropped, then a message not checked yet", resolveRows(person, agent, dropped, checked(awid.VerificationStale, "")), false},
 		{"dropped, then a message not decrypted", resolveRows(person, agent, dropped, checked(awid.Failed, "encryption_key_missing")), false},
 		{"dropped, then the person's act", resolveRows(person, agent, dropped, threadMailOf("m3", person, agent, awid.ThreadAct{Act: awid.ThreadReopen})), true},
