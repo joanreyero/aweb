@@ -1018,7 +1018,9 @@ Its limits:
   ID, so the reader gets one answer.
 - **Any other turn that an error of Claude's service ended is asked again
   too:** one that Claude started itself (the end of a background command, a
-  timer), the first task, a typed line, a chat, a notice. The agent gets one
+  timer), the first task, a typed line, a chat, a notice, and one that went on
+  after it sent its reply by command in a notice's turn, or after `[no reply]`.
+  The agent gets one
   notice in a turn of its own (`notice="turn_stopped"`): the error ended the
   turn at that time, go on where you stopped, and run no command again that
   ran. One such notice waits at a time, and it says how many turns ended so and
@@ -1029,8 +1031,8 @@ Its limits:
   The bridge reads what kind of error it was in Claude's stream (`error` on the
   `assistant` line before the result), never in the words. This holds for an
   error of the service (`server_error`, `overloaded`) or of the account (the
-  next point). Any other error, such as a full context, is not asked again in a
-  turn on no mail: the same turn would meet it again.
+  next point). After any other error, such as a full context, this notice does
+  not come: the same turn would meet it again.
 - **While the account refuses, nothing new is given.** An expired or missing
   sign-in, a refused subscription, an unpaid bill or a used-up limit refuses
   every request (`authentication_failed`, `oauth_org_not_allowed`,

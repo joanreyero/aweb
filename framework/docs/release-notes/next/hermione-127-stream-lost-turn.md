@@ -4,8 +4,9 @@
   account.** On 24 December 2026 a Claude account refused every request for an
   hour, and at least 16 agents stood still until somebody wrote to them. A mail's
   turn was asked again already. Now:
-  - A turn on no mail is asked again too: one that Claude started itself, the
-    first task, a typed line, a chat, a notice. The agent gets one notice for all
+  - Every other turn is asked again too: one that Claude started itself, the
+    first task, a typed line, a chat, a notice, and one that went on after its
+    reply was sent. The agent gets one notice for all
     of them (`notice="turn_stopped"`), after 5 s, 15 s, 1 min, 5 min and then
     every 15 min, and at the next start.
   - While the account refuses (an expired sign-in, a refused subscription, a

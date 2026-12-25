@@ -1,6 +1,6 @@
 /**
  * The errors of Claude's service, as the stream bridge (stream-bridge.mjs) reads them, and its record of
- * the turns that such an error ended and that no mail's record holds.
+ * the turns that such an error ended and that no mail's record asks for again.
  *
  * The form, seen with Claude Code 2.1.355 (`-p`, stream-json): a turn that an error ended has a line of
  * type `assistant` with the error's text and its kind in `error`, and then a `result` with `is_error: true`,
@@ -27,7 +27,7 @@ export const faultOf = (kind) => (ACCOUNT.has(kind) ? "account" : SERVICE.has(ki
  *  at a request to the model, so each command that ran before it has its result in the conversation. */
 export const REPEAT_NOTHING = "Your conversation shows each command that ran and its result: run none of them again. Look at what a background command did before you start it again.";
 
-/** The name of the notice of turns that an error ended and that were on no mail (stoppedNotice). */
+/** The name of the notice of the turns that an error ended and that no mail's record asks for (stoppedNotice). */
 export const STOPPED_NOTICE = "turn_stopped";
 /** That notice. `turns`: how many turns; `first` and `last`: when the first and the last of them ended. */
 export const stoppedNotice = ({ turns, first, last }) => `<channel source="aweb" type="channel" notice="${STOPPED_NOTICE}">\n${turns > 1
@@ -36,10 +36,11 @@ export const stoppedNotice = ({ turns, first, last }) => `<channel source="aweb"
 
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
-/** The one record of the turns on no mail that an error ended, `.aweb-stream/stopped.json` (mode 0600) in the
- *  agent's home: a turn that Claude started by itself, the first task, a typed line, a chat, a notice. It holds
- *  how many and when, and no text: the turns are in Claude's conversation. It goes when a turn on its notice
- *  ends well, so the next start gives the notice again until then. */
+/** The one record of the turns that an error ended and that no mail's record asks for again,
+ *  `.aweb-stream/stopped.json` (mode 0600) in the agent's home: a turn that Claude started by itself, the first
+ *  task, a typed line, a chat, a notice, and a turn that went on after its reply was sent. It holds how many
+ *  and when, and no text: the turns are in Claude's conversation. It goes when a turn on its notice ends well,
+ *  so the next start gives the notice again until then. */
 export class StoppedTurns {
   #dir; #file; #say; #now;
   constructor(home, say, now = Date.now) {
