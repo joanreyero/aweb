@@ -99,6 +99,8 @@ export function hold(home, now = Date.now()) {
   catch (error) { if (error.code === "EEXIST") return false; throw error; }
   return true;
 }
+/** `details.action` of a start that is refused because a quiet restart holds the home (core.mjs startClaimed). */
+export const QUIET_RESTART = "quiet-restart";
 /** Whether a restart holds the home now, and did not start its program yet. */
 export function held(home, now = Date.now()) {
   const value = read(home, "hold.json");

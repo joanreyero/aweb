@@ -390,6 +390,9 @@ and Claude gets the bridge's rules for that only at a start.
 - **No turn is cut.** `oats instance rest <instance> --hold` holds the agent's
   next turn for at most two minutes. A turn that starts at that moment wins,
   and the restart waits for the next run.
+- **Somebody else's start waits.** Between the stop and the start of the restart
+  the agent is stopped, and a plain `aweb start` would begin an empty
+  conversation there. It waits for the restart's end, two minutes at most.
 - **The agent is told** at its next turn that its program was started again,
   when, and that its timers and background commands ended. A quiet agent gets
   no turn for it (`oats start --continue --no-turn`). One that can have had a

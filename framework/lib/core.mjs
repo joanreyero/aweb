@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { dropHold, markStarted, recordStart, release as releaseHold } from "./renewal-record.mjs";
+import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -8423,6 +8423,7 @@ export function startInstanceSession(home, o = {}) {
 function startClaimed(verb, home, o) {
   if (readHomeRecord(home).state !== "record") return startSession(home, o);
   const real = canonicalHomePath(home);
+  refuseBesideRestart(real, o);
   let requested = null;
   if (real !== resolve(home)) {
     // The refusals a start of this spelling answered before any guard, in their order, before the
@@ -8432,12 +8433,21 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    refuseBesideRestart(real, o); // (it can have begun since)
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
     return started;
   } finally { releaseHomeClaim(held); }
+}
+/** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
+ *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
+ *  conversation in its place. So one that begins a new conversation is refused while the restart holds the
+ *  home, two minutes at most; the command line waits for the restart's end (bin/oats.mjs). */
+function refuseBesideRestart(home, o) {
+  if (o.resume === true || o.continue === true || !restartHolds(home)) return;
+  throw lifecycleBusy("running", `a quiet restart of ${basename(home)} is at work, and brings it back with its conversation; nothing was started`, "wait for it to finish, two minutes at most", { instance: basename(home), home, action: QUIET_RESTART });
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
  *  A start that failed to launch (`error`, isStartFailure) writes it; one that succeeded (`error`

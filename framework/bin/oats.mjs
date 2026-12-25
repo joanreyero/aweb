@@ -101,7 +101,7 @@ const { receiveAttachment, uploadAttachment, readStreamBounded, MAX_ATTACHMENT_B
 const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelImport("instance-git", () => import("../lib/instance-git.mjs"));
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
-const { rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
+const { QUIET_RESTART, rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
 const { livenessWord, lostLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
@@ -4083,8 +4083,8 @@ async function sessionCmd(home = flag("home")) {
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
-        result = restartInstanceSession(home, opts);
-      } else result = startInstanceSession(home, opts);
+        result = await afterQuietRestart(() => restartInstanceSession(home, opts));
+      } else result = await afterQuietRestart(() => startInstanceSession(home, opts));
     } else if (args[1] === "input") {
       const file = flag("text-file");
       if (file === true) throw Object.assign(new Error("--text-file needs a path"), { code: "E_BAD_ARGS" });
@@ -4191,6 +4191,19 @@ function requireOrganisation() {
   }
   // The first-run analysis, J40: where to go, and how to make one if there is none yet.
   cmdFail("E_LOCAL_MISSING", "This directory is not part of an organization. Go to your organization's directory, the one that holds aweb-org.yaml, and run the command again. If you have not made an organization yet, run:\n\n  aweb org create NAME", { dir: dirFlag(), ...(deployment ? { deployment } : {}) });
+}
+
+/** Feature live-rules: a start beside a quiet restart of its agent waits for the restart's end, then goes on:
+ *  most often the agent runs then, with its conversation, and the start says so (E_SESSION_RUNNING). */
+async function afterQuietRestart(start) {
+  for (let said = false; ; said = true) {
+    try { return start(); }
+    catch (e) {
+      if (e.details?.action !== QUIET_RESTART) throw e;
+      if (!said) console.error(`${clientCommand()}: a quiet restart of ${e.details.instance} is at work: this start waits for its end, two minutes at most`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
 }
 
 /** `oats start <instance>`: session start, by the agent's name. */

@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
@@ -248,8 +248,29 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   assert.equal(existsSync(live("hold.json")), false);
   assert.deepEqual(oats("instance", "rest", "--running").agents, []);
 
+  // Somebody else's start while a restart is at work, here between its stop and its start: it waits, and the
+  // agent comes back with its conversation, never with an empty one in its place.
+  const holdFor = (ms) => writeFileSync(live("hold.json"), JSON.stringify({ api: 1, at: new Date().toISOString(), until: new Date(Date.now() + ms).toISOString() }));
+  holdFor(120_000);
+  const before = launches().length, other = spawn(process.execPath, [CLI, "start", "seat", "--json"], { cwd: fx.dep, env: fx.env });
+  let said = "", answer = "";
+  other.stderr.on("data", (chunk) => { said += chunk; });
+  other.stdout.on("data", (chunk) => { answer += chunk; });
+  const closed = new Promise((resolve) => other.once("close", resolve));
+  for (const end = Date.now() + 60_000; !/this start waits for its end/.test(said) && other.exitCode === null;) { assert.ok(Date.now() < end, said); await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(launches().length, before, `it started beside the restart: ${launches().at(-1)}`);
+  assert.equal(oats("start", "seat", "--continue", "--no-turn").resume.sessionId, sid);
+  assert.deepEqual([await closed, JSON.parse(answer).error.code], [1, "E_SESSION_RUNNING"], said);
+  assert.equal(launches().length, before + 1);
+  assert.match(launches().at(-1), new RegExp(`--resume ${sid} `));
+  oats("stop", "seat");
+
+  // A restart that never ends its hold (it was killed) keeps no start back after the hold's time.
+  holdFor(1_500);
   // A new conversation reads its rules itself: no notice waits for it.
   oats("start", "seat");
+  await launched(before + 2);
+  assert.doesNotMatch(launches().at(-1), /--resume/);
   assert.equal(existsSync(live("notices/waiting.json")), false);
 
   // A renewal that is ended in its swap: a SIGTERM waits for the swap's end, and a killed swap is finished by
