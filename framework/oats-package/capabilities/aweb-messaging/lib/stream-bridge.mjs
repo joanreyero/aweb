@@ -65,7 +65,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedNow, verdictOf } from "./held-message.mjs";
+import { awakeningAgain, heldMessage, messageAgain, needsVerdict, readAgainArgs, uncheckedLive, uncheckedNow, verdictOf } from "./held-message.mjs";
 import { HeldLines, RuleNotices, RunnerRecord } from "./notices.mjs";
 
 /** What the head of bin/claude-stream.mjs carries. The seat's start reads it to know that a
@@ -283,8 +283,9 @@ export const ASK_RETRY_MS = [5_000, 15_000, 60_000, 300_000, 900_000];
 /** How many turns on one notice of a reply may end with no reply seen, in one run of the bridge. The
  *  record stays, and the next start asks again. */
 export const UNSEEN_MAX = 3;
-/** How many times a message that waited across a stop is read again while what proves its sender cannot
- *  be read now (uncheckedNow): about 11 minutes. Then it is given as not verified. */
+/** How many times a message that waited across a stop, or a live mail, is read again while what proves
+ *  its sender cannot be read now (uncheckedNow, uncheckedLive): about 11 minutes. Then it is given as
+ *  not verified. */
 export const UNCHECKED_MAX = 6;
 /** A message that could not be marked read for this long is not tried again. */
 export const ACK_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1335,7 +1336,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // reads it again, checks its sender again, and the turn is made of that answer. A read that fails is
     // tried again as the read mark is, and the message waits. While it does, the channel can hand the
     // message over again: then that is the read. `record.unread` is when this start began to try, and
-    // 0 once the message was read. ----
+    // 0 once the message was read.
+    // A live mail whose sender could not be checked when it came waits in the same way. `record.live` is
+    // that mail as it came, not verified: the agent gets it so when the client could not read it in the
+    // whole wait. It is only in memory. ----
     const readAgain = async (record, key, attempt = 0) => {
       const { kind, meta: { message_id: id } } = record.awakening;
       const ask = (args, what) => runClient(args, what, { capture: true });
@@ -1354,18 +1358,27 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (ended || !record.unread) return;
       // That the proof of a sender cannot be read now says nothing of the sender, and a start is just when a
       // service can be away. So the message waits for some tries, and is never given as verified unchecked.
-      if (message && uncheckedNow(message, verdict) && (record.unchecked = (record.unchecked ?? 0) + 1) < UNCHECKED_MAX) {
-        return later(`checking the sender of ${kind} ${id}, which cannot be done now,`, record.unchecked - 1, () => readAgain(record, key, attempt));
+      const unchecked = message && uncheckedNow(message, verdict);
+      if (unchecked) record.unchecked = (record.unchecked ?? 0) + 1;
+      // A live mail does not wait longer because some of its reads failed: they count too.
+      const tries = (record.unchecked ?? 0) + (record.live ? attempt + (message ? 0 : 1) : 0);
+      if (unchecked && tries < UNCHECKED_MAX) {
+        return later(`checking the sender of ${kind} ${id}, which cannot be done now,`, tries - 1, () => readAgain(record, key, attempt));
       }
-      if (message) {
-        record.unread = 0;
-        return enqueue(turnOf(awakeningAgain(record.awakening, message, { verdict, client: CLIENT }), null, record, "waited across a stop: "));
-      }
+      const given = message ? awakeningAgain(record.awakening, message, { verdict, client: CLIENT }) : tries >= UNCHECKED_MAX ? record.live : null;
+      if (given) return giveRead(record, given);
       if (now() - record.unread > ACK_GIVE_UP_MS) {
         say(`${kind} ${id} could not be read again for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);
         return release(record, key);
       }
-      later(`reading ${kind} ${id} again`, attempt, () => readAgain(record, key, attempt + 1));
+      later(`reading ${kind} ${id} again`, record.live ? tries - 1 : attempt, () => readAgain(record, key, attempt + 1));
+    };
+    // The message was read: its turn, with the mark that its reader has while there is one.
+    const giveRead = (record, awakening) => {
+      const why = record.live ? "its sender was checked again: " : "waited across a stop: ";
+      record.unread = 0;
+      delete record.live;
+      enqueue(turnOf(awakening, markOf(awakening), record, why));
     };
     // The start's answer on who the person is came, or the start stopped waiting for it: who a mail is
     // from is told against it, so the messages of before the stop are read now.
@@ -1841,6 +1854,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       endMark(messageId, mark);
       return null;
     };
+    const markOf = (awakening) => (awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null);
 
     // ---- the seat's awakenings ----
     let channel = null, channelBackoff = 1000, channelTimer = null;
@@ -1861,25 +1875,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
           if (state?.type === "stream_state") say(`mail stream: ${oneLine(state.state ?? "")}${state.detail ? ` (${oneLine(state.detail)})` : ""}`);
           return;
         }
-        const mark = awakening.kind === "mail" && awakening.meta.message_id ? takeMark(awakening.meta.message_id, replyTarget(awakening)) : null;
-        const key = heldKey(awakening);
-        const waiting = key ? held.get(key) : null;
-        if (waiting?.unread) {
-          // It waited across a stop, and the client did not read it again yet: here it is.
-          waiting.unread = 0;
-          enqueue(turnOf(awakening, mark, waiting, "waited across a stop: "));
-          return;
-        }
+        const key = heldKey(awakening), id = awakening.meta.message_id;
+        const waiting = key ? held.get(key) : null, unchecked = Boolean(key) && uncheckedLive(awakening);
+        // It waits to be read again, and the client did not do it yet: here it is.
+        if (waiting?.unread && !unchecked) return giveRead(waiting, awakening);
         if (key && held.has(key)) {
           // The channel handed it over again (its store lost it, or its mark expired while the
           // message was not marked read): the bridge has it already.
-          if (mark) endMark(awakening.meta.message_id, mark);
-          say(`${awakening.kind} ${awakening.meta.message_id} came again: the bridge has it already`);
+          if (!waiting?.unread) { const mark = markOf(awakening); if (mark) endMark(id, mark); }
+          say(`${awakening.kind} ${id} came again: the bridge has it already`);
           return;
         }
         const record = key ? store.add(awakening, now()) : null;
         if (key) held.set(key, record);
-        enqueue(turnOf(awakening, mark, record));
+        if (!unchecked) return enqueue(turnOf(awakening, markOf(awakening), record));
+        say(`the sender of ${awakening.kind} ${id} cannot be checked now: the client reads it again before Claude gets it`);
+        Object.assign(record, { unread: now(), live: awakening });
+        readAgain(record, key).catch((error) => say(`${key} could not be read again: ${oneLine(error?.message ?? error)}`));
       });
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {

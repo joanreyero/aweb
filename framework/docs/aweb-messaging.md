@@ -825,6 +825,21 @@ Its limits:
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and
   left in place.
+- **A live mail whose sender cannot be checked when it comes waits too.** The
+  channel checks a sender one time, and hands the mail over one time, whatever
+  the check said. When it could not check (`verification_stale`, or
+  `unverified` with `responsibility_status="responsibility_unavailable"`), the
+  bridge says so on the terminal, holds the mail, and has the seat's client
+  read it and check its sender again, at once and at the same steps. When the
+  check says who the sender is, Claude gets the mail as that check says: a mail
+  of the person as the person's, and one whose sender no longer passes with no
+  text. After 6 reads, about 11 minutes, Claude gets it as not verified, also
+  when the client could not read it at all: then it is the mail as it came. The
+  mails after it do not wait for it. Meanwhile it is not marked read, no
+  `state: working` goes, and its `received` mark ends after its 60 s: its
+  sender sees a mail that was sent and that nobody took yet. A chat message is
+  given at once, as it came: the client has no check of its sender's chain, and
+  its sender can be waiting for the answer.
 - **One time.** A message that Claude took (it echoed it) is never given
   again, also when the bridge stops before it marked the message read: the
   next start only marks it read. A message that Claude read from its input
