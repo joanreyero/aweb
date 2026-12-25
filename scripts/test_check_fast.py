@@ -240,6 +240,10 @@ class TheMap(unittest.TestCase):
             if not re.search(r"TestCase|def load_tests", file.read_text())
         )
         self.assertEqual(check_fast.NO_UNIT_TESTS, with_no_test)
+        self.assertIn(
+            "make test-federation-authority-mutations",
+            check_fast.on_github("scripts/test_federation_authority_mutations.py"),
+        )
 
     def test_what_the_map_cannot_follow_is_said(self):
         for path in (

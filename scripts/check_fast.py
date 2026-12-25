@@ -108,6 +108,7 @@ NO_UNIT_TESTS = (
 )
 
 # The tests that no check of a pull request on GitHub runs, by their files, with the target that does.
+# The first line that fits a path counts.
 NOT_ON_GITHUB = {
     r"key-holder/.*": "make test-key-holder",
     r"mailbox-verifier/.*": "make test-mailbox-verifier",
