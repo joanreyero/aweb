@@ -2391,7 +2391,7 @@ test("a mail that Claude takes late, with the notice of it in the middle of its 
 test("a chat message whose echo is lost: the hook does not say that it comes when the turn ends, and the next start gives it again", async (t) => {
   const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FIRST, session_id: "s-1", trust_status: "verified" } };
   const r = await bridge(t, { awakenings: [chat], later: [mail({ message_id: SECOND }, "Second?")], laterWhen: /did not say that it took/, echoWaitMs: 200,
-    turns: [[{ unechoed: true }, START, text(0, "Lost.")], [{ hook: { hook_event_name: "PostToolUse", tool_name: "Bash" } }, START, text(0, "Two.")]] });
+    turns: [[{ unechoed: true }, START, text(0, "Lost.")], [{ ran: "ack", times: 1 }, { hook: { hook_event_name: "PostToolUse", tool_name: "Bash" } }, START, text(0, "Two.")]] });
   assert.deepEqual(replies(r), [[SECOND, "Two.\n"]], r.shown);
   assert.deepEqual(r.hooks, [""], "nothing waits behind this turn");
   assert.deepEqual(waitingRecords(r), [["waiting", FIRST]]);
@@ -3151,6 +3151,27 @@ test("while the account refuses, one turn at a time is a try and the rest waits,
   assert.match(r.shown, /Claude's account answers again/);
   assert.deepEqual(replies(r).filter(([, body]) => !/^state: /.test(body)), [[FIRST, "One."], [THIRD, "Three.\n"], [SECOND, "Two.\n"]]);
   assert.deepEqual(waitingRecords(r), []);
+});
+
+test("while the account refuses, a mail of the person makes the try at once, and the rest follows; an agent's mail waits for its time", async (t) => {
+  const agents = mail({ ...FROM_AGENT, message_id: SECOND }, "Second?"), persons = mail({ ...FROM_PERSON, message_id: THIRD }, "Third?");
+  const setup = { awakenings: [mail({ ...FROM_AGENT, message_id: FIRST }, "First?")], laterWhen: /one turn is tried again in 900 s/, askRetryMs: [50, 900_000], stopAtRest: true };
+  const lost = [[START, REFUSED], [START, REFUSED]];
+  const [agent, person, still] = await Promise.all([
+    bridge(t, { ...setup, later: [agents], turns: [...lost, []] }),
+    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, SENDS_IT(FIRST), [START, text(0, "Three.")], [START, text(0, "Two.")], []] }),
+    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, [START, REFUSED], []] }),
+  ]);
+  assert.equal(agent.given.length, 2, agent.shown);
+  assert.deepEqual(waitingRecords(agent), [["waiting", SECOND]]);
+  // The lost turn's notice is the first of those that wait, as always, and then the person's mail.
+  assert.match(person.given[2], new RegExp(`An error ended your turn on the mail ${FIRST} `), person.shown);
+  assert.deepEqual(order(person.given.slice(3)), [THIRD, SECOND], person.shown);
+  assert.deepEqual(replies(person), [[THIRD, "Three.\n"], [SECOND, "Two.\n"]]);
+  // The account refuses that try too: the next wait goes on, and the person's mail waits, unread.
+  assert.equal(still.given.length, 3, still.shown);
+  assert.equal(still.shown.match(/one turn is tried again in 900 s/g).length, 2);
+  assert.deepEqual(waitingRecords(still).sort(), [["waiting", SECOND], ["waiting", THIRD]].sort());
 });
 
 test("what waits for the account waits across a stop too: a mail, and a typed line", async (t) => {
