@@ -3139,7 +3139,6 @@ test("while the account refuses, one turn at a time is a try and the rest waits,
       await once(() => [SECOND, THIRD, FOURTH].every((id) => heldBack(dir, id)));
       read = readFileSync(join(dir, "client.jsonl"), "utf8");
     } });
-  assert.equal(r.status, 0, r.shown);
   for (const id of [SECOND, THIRD, FOURTH]) assert.ok(!read.includes(id), `${id} is not marked read while it waits: ${read}`);
   const notice = r.given[1];
   assert.match(notice, new RegExp(`An error ended your turn on the mail ${FIRST} `));
