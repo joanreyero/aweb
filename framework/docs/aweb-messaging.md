@@ -1041,11 +1041,12 @@ Its limits:
   notice waits as behind a running turn: it is not marked read, and a stop loses
   no message and no typed line. After 5 s one turn goes as a try, the lost turn's
   notice first; when it ends in an error too, the next goes after 15 s, 1 min,
-  5 min, and then every 15 min. A message of the seat's own person ends the
-  wait: the try goes at once. An agent's message does not. The first turn that
-  ends well, also one that Claude started itself, frees the rest, in their
-  order. The terminal says when
-  the hold begins, each wait, and when it ends.
+  5 min, and then every 15 min. A verified message of the seat's own person ends
+  the wait, and an agent's does not: the lost turn's notice goes at once as the
+  try, and the person's message after it. When that try is refused, the same wait
+  runs again. The first turn that ends well, also one that Claude started itself,
+  frees the rest, in their order. The terminal says when the hold begins, each
+  wait, and when it ends.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7

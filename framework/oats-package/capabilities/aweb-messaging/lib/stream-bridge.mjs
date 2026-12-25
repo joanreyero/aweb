@@ -1248,6 +1248,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // The seat's person waits for no try: the account can be back since the last one.
       if (refused?.waits && turn.awakening && fromPerson(turn.awakening, humanId)) {
         say("a message of the person came: the try goes now");
+        refused.early = true;
         return refused.now();
       }
       startNext();
@@ -1714,12 +1715,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // account refuses still, and the next wait is longer; or it answers, and the rest goes in its order. An
     // error of the service says nothing of the account. Every other result, also one of a turn of Claude's
     // own, says that it answers. A message of the seat's person ends the wait (`now`): the wait grows to
-    // minutes, and the person does not see why nobody answers. ----
+    // minutes, and the person does not see why nobody answers. When the account refuses that try too, the same
+    // wait runs again (`early`): what the person writes makes no wait longer. ----
     const accountSays = (result) => {
       const whose = result.is_error ? faultOf(fault) : "";
       if (whose === "account" || (refused && whose === "service")) {
         if (refused?.waits) return;
-        const mine = { attempt: refused ? refused.attempt + 1 : 0, waits: true };
+        const mine = { attempt: refused ? refused.attempt + (refused.early ? 0 : 1) : 0, waits: true };
         refused = mine;
         mine.now = later(`Claude's account ${whose === "account" ? "can't be used now" : "may still be refused"} (${fault}): Claude gets nothing new, and one turn`, mine.attempt, () => {
           if (refused !== mine) return;

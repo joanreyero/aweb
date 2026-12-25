@@ -3135,8 +3135,9 @@ test("while the account refuses, one turn at a time is a try and the rest waits,
   const waits = [at(FIRST, 54, FROM_AGENT), at(SECOND, 55, FROM_AGENT), at(THIRD, 56, FROM_PERSON), chat];
   let read = null;
   const r = await bridge(t, { awakenings: waits.slice(0, 1), later: waits.slice(1), laterWhen: /mail from/,
+    // The rest comes before the account refuses: a mail of the person's after that makes a try of its own.
     // The second try, and an error of the service at the third: it says nothing of the account.
-    turns: [[START, { until: "later-now" }, REFUSED], [START, REFUSED], [START, { fails: true }], [START, { waitsFor: FOURTH }, { answers: "One." }, ...SENDS_IT(FIRST).slice(1)], [START, text(0, "Three.")], [START, text(0, "Two.")], [START, text(0, "Here.")], []],
+    turns: [[START, { waitsFor: FOURTH }, REFUSED], [START, REFUSED], [START, { fails: true }], [START, { waitsFor: FOURTH }, { answers: "One." }, ...SENDS_IT(FIRST).slice(1)], [START, text(0, "Three.")], [START, text(0, "Two.")], [START, text(0, "Here.")], []],
     askRetryMs: [50, 50, 1600], stopAtRest: true,
     during: async ({ dir, shown }) => {
       await once(() => /may still be refused \(server_error\)/.test(shown()));
@@ -3160,7 +3161,9 @@ test("while the account refuses, a mail of the person makes the try at once, and
   const [agent, person, still] = await Promise.all([
     bridge(t, { ...setup, later: [agents], turns: [...lost, []] }),
     bridge(t, { ...setup, later: [agents, persons], turns: [...lost, SENDS_IT(FIRST), [START, text(0, "Three.")], [START, text(0, "Two.")], []] }),
-    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, [START, REFUSED], []] }),
+    // The wait after the person's try ends by its timer, and that try is refused too.
+    bridge(t, { ...setup, later: [agents, persons], turns: [...lost, [START, REFUSED], [START, REFUSED], []], askRetryMs: [50, 900_000, 1_800_000],
+      timerWhen: { ms: 900_000, when: ({ shown }) => shown.match(/in 900 s/g)?.length === 2 }, stopAtRest: false, stopWhen: /in 1800 s/ }),
   ]);
   assert.equal(agent.given.length, 2, agent.shown);
   assert.deepEqual(waitingRecords(agent), [["waiting", SECOND]]);
@@ -3168,9 +3171,11 @@ test("while the account refuses, a mail of the person makes the try at once, and
   assert.match(person.given[2], new RegExp(`An error ended your turn on the mail ${FIRST} `), person.shown);
   assert.deepEqual(order(person.given.slice(3)), [THIRD, SECOND], person.shown);
   assert.deepEqual(replies(person), [[THIRD, "Three.\n"], [SECOND, "Two.\n"]]);
-  // The account refuses that try too: the next wait goes on, and the person's mail waits, unread.
-  assert.equal(still.given.length, 3, still.shown);
-  assert.equal(still.shown.match(/one turn is tried again in 900 s/g).length, 2);
+  // The account refuses that try too: the same wait runs again, and only the timer's own try makes the next
+  // one longer. The mail made one try, and it waits, unread.
+  assert.deepEqual(still.shown.match(/one turn is tried again in \d+ s|the try goes now/g),
+    ["one turn is tried again in 1 s", "one turn is tried again in 900 s", "the try goes now", "one turn is tried again in 900 s", "one turn is tried again in 1800 s"]);
+  assert.equal(still.given.length, 4, still.shown);
   assert.deepEqual(waitingRecords(still).sort(), [["waiting", SECOND], ["waiting", THIRD]].sort());
 });
 
