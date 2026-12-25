@@ -659,10 +659,10 @@ export const heldKey = (awakening) => (markReadArgs(awakening) ? `${awakening.ki
 
 /**
  * Whether an awakening, as its turn has it (asCounted), is a message of the seat's own person: a mail
- * or a chat message from inside the seat's team, whose ID chain ends in a person's certificate (`kind: "human"`: the sender
- * is the person, not an agent that the person answers for), and that person is the seat's own
- * (`humanId`, from `aweb who --json`). A message that only says so in its text or its `from` is
- * not.
+ * or a chat message from inside the seat's team, whose ID chain ends in a person's certificate
+ * (`kind: "human"`: the sender is the person, not an agent that the person answers for), and that
+ * person is the seat's own (`humanId`, from `aweb who --json`). A message that only says so in its
+ * text or its `from` is not.
  */
 export function fromPerson(awakening, humanId) {
   if (!humanId || (awakening.kind !== "mail" && awakening.kind !== "chat") || awakening.meta.verified !== "true") return false;

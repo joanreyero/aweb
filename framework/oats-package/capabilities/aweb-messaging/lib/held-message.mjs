@@ -9,7 +9,8 @@
 //
 // What a turn says of its sender follows the seat's channel (packages/channel-core
 // message_presentation.ts, messageTrustMetadata and withheldMessageNotice, and
-// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here.
+// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here. After it
+// comes the bridge's own rule: what counts as from inside the seat's team (insideTeam, asCounted).
 
 import { senderAddress } from "./mail-waits.mjs";
 
@@ -66,7 +67,7 @@ const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"
 
 /** Whether what proves the sender cannot be read now, which another try can mend: the client could not
  *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
- *  sender's chain. (A local agent's key goes on without it, and a chat message has no such check.) */
+ *  sender's chain. (For a local agent's mail insideTeam says it, and a chat message has no such check.) */
 export function uncheckedNow(message, verdict) {
   if (message.verification_status === "verification_stale") return true;
   return Boolean(verdict) && needsVerdict(message) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
@@ -74,8 +75,8 @@ export function uncheckedNow(message, verdict) {
 
 /** The same of a live mail, by the channel's own words (messageTrustMetadata): it hands the mail over one
  *  time, whatever its check of the sender said. Also of a mail that the client verified, while it cannot be
- *  told whether it is from inside the team (insideTeam). Not of a chat message: it goes on as it came, because
- *  the client has no check that a second read could make, and its sender can be waiting. */
+ *  told whether it is from inside the team (insideTeam). Not of a chat message: it goes on at once, because the
+ *  client has no check that a second read could make, and its sender can be waiting. */
 export function uncheckedLive({ kind, meta }, seat) {
   if (kind !== "mail") return false;
   if (meta.verified === "true") return insideTeam({ meta }, seat) === "unread";
@@ -93,8 +94,8 @@ function responsibilityOf(meta) {
  *  - the service names the seat's own team as the sender's (`sender_team_id`), and the sender as `active` in it;
  *  - the sender's ID chain, which the client itself checked from the signed certificates, is valid and ends at
  *    the seat's own person.
- *  The service's word alone never decides. `seat`: `{ team, humanId }`, the seat's own team and person: undefined
- *  while it is not known, and "" where the client says that there is none. */
+ *  `seat`: `{ team, humanId }`, the seat's own team and person: undefined while it is not known, and "" where the
+ *  client says that there is none. */
 export function insideTeam({ meta }, { team, humanId }) {
   const chain = responsibilityOf(meta), state = meta.sender_membership_state;
   if (meta.verified !== "true" || !chain) return "no";
