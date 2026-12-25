@@ -269,12 +269,17 @@ if (args[0] === "channel") {
   // (mails.jsonl), in the form of \`mail show --json\` and \`chat history --json\`, checked again by
   // the client. again.json says what differs now, by message ID: \`message\` (fields of the answer),
   // \`verdict\` (of \`aweb verify\`), \`fails\` (this many reads fail first), \`stale\` (in this many reads
-  // first, the client cannot compare the sender with the registry).
+  // first, the client cannot compare the sender with the registry), \`held\` (the later messages come
+  // when the first read starts, and it ends when the test wrote the file read-ends).
   appendFileSync(dir + "/reads.jsonl", JSON.stringify(args) + "\\n");
   const now = existsSync(dir + "/again.json") ? JSON.parse(readFileSync(dir + "/again.json", "utf8")) : {};
   const id = args[0] === "verify" ? JSON.parse(readFileSync(args[1], "utf8")).message_id : again().meta.message_id;
   const { kind, content, meta } = mails().find((m) => m.meta.message_id === id), change = now[id] || {};
   if (change.fails > 0) { change.fails -= 1; writeFileSync(dir + "/again.json", JSON.stringify(now)); console.error("aweb: the service answered 503"); process.exit(1); }
+  if (change.held) {
+    writeFileSync(dir + "/later-now", "");
+    while (!existsSync(dir + "/read-ends")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
   const stale = args[1] === "show" && !args.includes("--envelope") && change.stale > 0;
   if (stale) { change.stale -= 1; writeFileSync(dir + "/again.json", JSON.stringify(now)); }
   const chain = JSON.parse(meta.responsibility || "null");
@@ -456,7 +461,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     const hung = new Promise((resolve) => { longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); setTimeout(resolve, 1000); }, LONGEST_MS); });
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
-    const acts = during?.({ type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
+    const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
     status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, rulesLookMs })]);
     clearTimeout(longest);
     clearInterval(look);
@@ -1607,6 +1612,14 @@ test("a live mail that waits for its sender's check: when the channel hands it o
   const again = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]], again: { [MAIL]: CHECKED } });
   assert.equal(again.given.length, 2, again.shown);
   assert.ok(again.given[1].includes(VERIFIED_PERSON), again.given[1]);
+});
+
+test("a live mail that the channel hands over again while the client reads it is one turn", async (t) => {
+  const r = await bridge(t, { awakenings: [mail({ ...FROM_PERSON, ...STALE }, SECRET)], later: [mail({ ...FROM_PERSON }, SECRET)], again: { [MAIL]: { ...CHECKED, held: true } },
+    turns: [[START, text(0, "Noted.")], []], stopAtRest: true, during: async ({ dir, shown }) => { await once(() => shown().includes("its sender was checked again: ")); writeFileSync(join(dir, "read-ends"), ""); } });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.ok(r.given[0].includes(VERIFIED_PERSON), r.given[0]);
+  assert.deepEqual(replies(r), [[MAIL, "Noted.\n"]]);
 });
 
 test("a live chat message whose sender cannot be checked now is given at once, as it came: the client has no check of a chat's sender", async (t) => {
