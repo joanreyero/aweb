@@ -326,11 +326,24 @@ mends it with no help: `sources_unreachable` (a repository did not answer) or
 waits for it). The run has the `code` only when each of its failed rows has one,
 so it never hides a fault.
 
+`oats status` says how far each running agent is, on its `rules:` line
+(`rules.state` with `--json`):
+
+- `current`;
+- `told at its next turn` (`waiting`);
+- `needs a restart` (`restart`), with the reasons;
+- `not renewed` (`behind`): the last renewal did not reach it, or only a new agent
+  gets a part;
+- `not checked yet` (`unchecked`): no renewal read its rules, and its program
+  gives no notices, so nobody knows whether they are old. The first `--live` run
+  ends that.
+
 The agents are renewed one after the other. A run that is ended before the last
 one (a time limit) leaves the ones that it did whole, the others as they were,
 and the rest to the next run. A run that is killed also leaves its temporary
-folder (`oats-renew-<process>-…`): the first renewal after an hour removes it, when
-that process is gone.
+folder (`oats-renew-<process>-…`, or `oats-upgrade-plan-<process>-…` for an
+upgrade): the first renewal or upgrade after an hour removes it, when that process
+is gone.
 
 Only a Claude Code agent behind the stream bridge is told of new rules in its
 next turn. The others:

@@ -291,6 +291,23 @@ test("the quiet restart: held, stopped, killed before its start, and started by 
   lutimesSync(join(TMPDIR, link), old, old);
   renew();
   assert.deepEqual(readdirSync(TMPDIR).sort(), [...others, link].sort(), "only a renewal's own");
+  // The quiet restart upgrades the agent: an upgrade that is ended does the same with its own folder.
+  for (const name of [...others, link]) rmSync(join(TMPDIR, name), { recursive: true });
+  const planner = join(fx.base, "kill-in-the-plan.mjs");
+  writeFileSync(planner, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const real = fs.mkdtempSync;
+    fs.mkdtempSync = (prefix, ...more) => { const dir = real(prefix, ...more); if (/oats-upgrade-plan-[^/]*$/.test(prefix)) process.kill(process.pid, process.env.KILL_WITH); return dir; };
+    syncBuiltinESMExports();`);
+  const plan = (KILL_WITH) => spawnSync(process.execPath, [...(KILL_WITH ? ["--import", planner] : []), CLI, "instance", "upgrade", "seat", "--members", "--plan", "--json"], { cwd: fx.dep, env: { ...fx.env, TMPDIR, KILL_WITH }, encoding: "utf8" });
+  assert.equal(plan("SIGKILL").signal, "SIGKILL");
+  const [leftPlan, ...rest] = readdirSync(TMPDIR);
+  assert.match(leftPlan, /^oats-upgrade-plan-\d+-[A-Za-z0-9]{6}$/);
+  assert.deepEqual(rest, []);
+  assert.equal(plan().status, 0);
+  assert.deepEqual(readdirSync(TMPDIR), [leftPlan], "it is not an hour old");
+  utimesSync(join(TMPDIR, leftPlan), old, old);
+  assert.equal(plan().status, 0);
+  assert.deepEqual(readdirSync(TMPDIR), []);
   // A temporary folder that cannot be listed stops no renewal. (No folder is closed to root.)
   if (process.getuid?.() !== 0) { chmodSync(TMPDIR, 0o300); try { renew(); } finally { chmodSync(TMPDIR, 0o700); } }
 });

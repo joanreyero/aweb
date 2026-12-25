@@ -3033,7 +3033,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       // already validated the message (one line, no control characters).
       { const waiting = waitingLine(i); if (waiting) console.log(`          ${waiting}`); }
       // Feature live-rules: whether the agent that runs has the newest rules (lib/renewal-record.mjs).
-      if (i.rules && (isFrameworkPair() || verbose || i.rules.state !== "current")) console.log(`          rules: ${terminalText(rulesLine(i.rules))}`);
+      if (i.rules && (isFrameworkPair() || verbose || !["current", "unchecked"].includes(i.rules.state))) console.log(`          rules: ${terminalText(rulesLine(i.rules))}`);
       const key = i.home ?? `${a.name}/${i.instance}`;
       if (i.identity) console.log(`          identity: ${servedIdentityLine(i.identity)}`);
       // The kernel the home's plain `oats` runs (its last launch's), when it is not this one.

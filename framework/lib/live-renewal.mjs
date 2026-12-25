@@ -11,8 +11,7 @@
  *  some milliseconds. There is no undo: the way back is to take the change of the rules back, which is
  *  a change like any other. */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { claimHomeFor, inspectInstanceSession, listInstances, rebaseRetirementBaselineAround, releaseHomeClaim } from "./core.mjs";
@@ -21,10 +20,11 @@ import { hasNotices, homeRules, RENDERED, renderedBytes, rememberRules, writeNot
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
-import { finishSwap, LIVE_DIR, runs, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
+import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
 import { held, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
+import { runFolder } from "./run-folder.mjs";
 
 /** The codes of a failed row that the next run mends by itself: a repository did not answer; another command
  *  had the agent for all of the wait. */
@@ -43,23 +43,6 @@ export function runningHomes(root, io) {
     .map((row) => ({ name: row.instance, home: row.home }));
 }
 
-/** The temporary folder of a run names its process. A run that was killed (SIGKILL) left it: a later one
- *  removes it when that process is gone and the folder is old for an hour (a process of another container
- *  that shares the folder looks gone too). No fault here stops a renewal. */
-const FOLDER = "oats-renew-", LEFT = /^oats-renew-(\d+)-[A-Za-z0-9]{6}$/, LEFT_MS = 3_600_000;
-function removeLeft(now = Date.now()) {
-  let names = [];
-  try { names = readdirSync(tmpdir()); } catch { /* a folder that this user can write in and not list */ }
-  for (const name of names) {
-    const pid = LEFT.exec(name)?.[1], dir = join(tmpdir(), name);
-    try {
-      if (!pid || runs(Number(pid))) continue;
-      const at = lstatSync(dir);
-      if (at.isDirectory() && at.uid === process.getuid?.() && now - at.mtimeMs > LEFT_MS) rmSync(dir, { recursive: true, force: true });
-    } catch { /* gone, or it cannot be removed */ }
-  }
-}
-
 /** Renews running agents → `{ status, code?, agents }`. `name`: one agent; without it, every agent of the
  *  deployment that runs. `status`: "done", "nothing" or "failed" (for one agent or more: the others are
  *  done). A row: `{ agent, status, reason?, told?, restart?, respawn? }` with status "renewed", "current" or
@@ -71,9 +54,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     homes = inspectInstanceSession(found.home, { io }).running === true ? [{ name, home: found.home }] : [];
   } else homes = runningHomes(root, io);
   if (!homes.length) return { status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" };
-  removeLeft();
-  const dir = mkdtempSync(join(tmpdir(), `${FOLDER}${process.pid}-`)), clean = () => rmSync(dir, { recursive: true, force: true });
-  process.once("exit", clean);
+  const { dir, remove } = runFolder("renew");
   const opts = { live: true, members: true, io, remoteOptions, catalog, runningClient, shared: sharedReads(dir) };
   const agents = [];
   let unreachable = null;
@@ -100,7 +81,7 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     for (const n of agents.keys()) {
       for (const end = Date.now() + busyMs; agents[n].code === AGENT_BUSY && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
     }
-  } finally { clean(); process.off("exit", clean); }
+  } finally { remove(); }
   const failed = agents.filter((row) => row.status === "failed");
   const code = runCode(failed);
   return {
@@ -150,7 +131,7 @@ async function renewHome(ctx, root, { name, home }, opts) {
         return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
       });
     } finally { rmSync(staged.dir, { recursive: true, force: true }); }
-  } finally { rmSync(plan.scratch, { recursive: true, force: true }); }
+  } finally { plan.clean(); }
 }
 function kept(home, agent, restart, respawn = []) {
   mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });

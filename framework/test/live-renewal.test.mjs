@@ -69,6 +69,7 @@ async function running(t, { capabilities = {}, soulCaps = {}, harness = "claude"
 test("renew: the rule text and the skills of a running agent are made again, and the notice waits for its next turn", async (t) => {
   const { fx, home, renew, rules } = await running(t);
   runner(home);
+  assert.deepEqual([rulesRow(home).state, rulesRow(home).checked], ["current", null], "a program that gives notices, before its first renewal");
   assert.equal(retirementHomeChanged(home), false);
   const first = await renew();
   assert.deepEqual([first.status, first.agents], ["nothing", [{ agent: "seat", status: "current" }]]);
@@ -147,8 +148,11 @@ test("renew: what the running program holds stays, and is named as what a restar
 test("renew: an old bridge gives no notices: the files are new, the notice waits, and a start ends the reason", async (t) => {
   const { fx, home, renew } = await running(t);
   fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  // No renewal looked, and the program cannot say it: nobody knows whether its rules are old.
+  assert.deepEqual([rulesRow(home), rulesLine(rulesRow(home))], [{ state: "unchecked", notice: false, restart: null, checked: null }, "not checked yet"]);
   const { agents: [row] } = await renew();
   assert.deepEqual([row.status, row.restart], ["renewed", [OLD_BRIDGE]]);
+  assert.equal(rulesRow(home).state, "restart");
   fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe calm." });
   await renew();
   recordStart(home);
