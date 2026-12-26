@@ -1,6 +1,6 @@
 import "../scripts/test-file-tmpdir.mjs";
 // A person who runs aweb is never told to type oats for a command aweb hands over (aweb-aelk H1).
-// aweb hands the framework nine verbs (cli/go/aweb/cmd/aweb/spawn.go, frameworkVerbs and
+// aweb hands the framework ten verbs (cli/go/aweb/cmd/aweb/spawn.go, frameworkVerbs and
 // frameworkSubcommands). A message that names one of them names it by clientCommand(), so under
 // aweb's launcher it reads `aweb <verb>`, and under the standalone CLI `oats <verb>`.
 import test from "node:test";

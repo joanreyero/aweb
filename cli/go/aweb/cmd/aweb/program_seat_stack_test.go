@@ -432,7 +432,7 @@ func TestAProgramsSeatSendsToItsPersonAndEnds(t *testing.T) {
 
 	t.Run("no other recipient and no other thread", func(t *testing.T) {
 		agentKey := didKeyOfHome(t, resolvedHome(t, agentHome))
-		before := len(w.proxy.sent())
+		before, files := len(w.proxy.sent()), treeOf(t, programs)
 		for _, args := range [][]string{
 			{"--to", "agent"}, {"--to-did", agentKey}, {"--to", agentKey},
 			{"--to-address", w.founder.domain + "/agent"}, {"--to", w.founder.domain + "/agent"},
@@ -460,6 +460,9 @@ func TestAProgramsSeatSendsToItsPersonAndEnds(t *testing.T) {
 		}
 		if sent := w.proxy.sent()[before:]; len(sent) != 0 {
 			t.Fatalf("a refused send reached the service: %s", sent)
+		}
+		if after := treeOf(t, programs); !maps.Equal(files, after) {
+			t.Error("a refused send changed the program's files")
 		}
 	})
 
@@ -670,5 +673,55 @@ func killedProgramAdds(t *testing.T, done bool) {
 				t.Fatalf("the folder of the programs holds %v", names)
 			}
 		})
+	}
+}
+
+// TestProgramSeatProof runs testdata/program-seat-proof.sh, which shows the
+// whole of a program's seat in the shell of a person, and prints what it
+// printed:
+//
+//	go test ./cmd/aweb -run TestProgramSeatProof -v
+//
+// AWEB_PROOF_CLIENT is another client to run it with, such as this package's
+// test binary of a commit before the command (go test -c): the script then ends
+// with exit 3, since that client makes no seat.
+func TestProgramSeatProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	script, err := filepath.Abs("testdata/program-seat-proof.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newProgramWorld(t, ctx)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	if !agent.Result.OK {
+		t.Fatalf("the agent's seat: %+v", agent)
+	}
+	var thread programThread
+	w.as(t, filepath.Join(agent.Home, programSeatHome), "mail", "send", "--to", "founder", "--subject", "Work", "--body", "I start").ok(t, &thread)
+	client, want := w.client, 0
+	if other := os.Getenv("AWEB_PROOF_CLIENT"); other != "" {
+		client, want = other, 3
+	}
+	cmd := exec.CommandContext(ctx, "bash", script)
+	cmd.Dir = w.founder.directory
+	cmd.Env = append(slices.Clone(w.env), "AWEB="+client, "PERSON=founder", "IN="+thread.ConversationID,
+		"HUMAN=--human "+w.person+" --human-domain "+w.founder.domain)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	run := w.run(t, cmd)
+	// The folder of the organisation is a new one in each run.
+	printed := strings.ReplaceAll(string(run.stdout), w.founder.directory, "<organisation>")
+	t.Logf("exit %d\n%s%s", run.exit, printed, run.stderr)
+	if run.exit != want {
+		t.Fatalf("the script ended with %d, want %d", run.exit, want)
+	}
+	if want != 0 {
+		return
+	}
+	for what, times := range map[string]int{`"status":"added"`: 1, `"status":"exists"`: 1, `"result":"sent"`: 2, `"result":"sent_before"`: 1,
+		`"code":"program_seat_only"`: 19, `"status":"removed"`: 1} {
+		if got := strings.Count(printed, what); got != times {
+			t.Errorf("the script printed %s %d times, want %d", what, got, times)
+		}
 	}
 }
