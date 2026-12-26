@@ -250,6 +250,33 @@ func TestTheStepsOfAProgramsSeatAreCommands(t *testing.T) {
 	}
 }
 
+// While a seat is made or removed, the guard lets each of its steps run, on
+// every way to be admitted: a hosted team's accept and leave too. Without the
+// flag that says it is a step, or once the seat is ready, it refuses them.
+func TestTheGuardLetsTheStepsOfASeatRunUntilItIsReady(t *testing.T) {
+	for _, state := range []standinghome.ProgramState{standinghome.ProgramMaking, standinghome.ProgramRemoving, standinghome.ProgramReady} {
+		root, _ := programHome(t, state)
+		for path, flag := range programSeatPlumbing {
+			words := append([]string{"--identity-home", root}, strings.Fields(path)[1:]...)
+			if err := checkProgramSeat(words); err == nil {
+				t.Errorf("%s: %s without --%s is let through", state, path, flag)
+			}
+			value := "x"
+			if flag == "retire-member" {
+				value = "true"
+			}
+			err := checkProgramSeat(append(words, "--"+flag+"="+value))
+			if state == standinghome.ProgramReady {
+				if err == nil {
+					t.Errorf("%s: %s --%s is let through", state, path, flag)
+				}
+			} else if err != nil {
+				t.Errorf("%s: %s --%s: %v", state, path, flag, err)
+			}
+		}
+	}
+}
+
 // A mail of a program's seat that is a line of the thread is refused before
 // anything is sent, however its text is given.
 func TestAProgramsSeatWritesNoLineOfAThread(t *testing.T) {
