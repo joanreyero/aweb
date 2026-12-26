@@ -1712,12 +1712,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
      *  ends some time: so it is asked at the wait of the `attempt`, and the last wait repeats. The same turn
      *  meets any other error again (a full context), and each try is a request: so each wait is used one time,
      *  and then Claude is asked no more in this run. `failed`: how many turns of the record ended so in this
-     *  run; a turn that ended on a fault is none of them. */
+     *  run; a turn that ended on a fault is none of them.
+     *  It stops only where the home holds what the next start goes on with: the record, or the mail itself, which
+     *  waits there when Claude did not take it (untakenNotice). Where the home took neither, only this run knows
+     *  that the mail has no answer: then the last wait repeats after every error. */
     const askAgain = (notice, attempt = 0) => {
-      const { record, mail, failed = 0 } = notice;
-      if (!faultOf(fault)) {
+      const { record, mail, of, failed = 0 } = notice;
+      if (!faultOf(fault) && (record || of?.record)) {
         if (failed < askRetryMs.length) return askLater(noticeOf({ ...notice, failed: failed + 1 }), failed);
-        return say(`Claude is not asked again in this run for the reply to the mail ${mail}: ${failed + 1} turns on it ended in an error that is no fault of the account or of the service${fault && ` (the last: ${oneLine(fault)})`}${record && "; the next start asks again"}`);
+        return say(`Claude is not asked again in this run for the reply to the mail ${mail}: ${failed + 1} turns on it ended in an error that is no fault of the account or of the service${fault && ` (the last: ${oneLine(fault)})`}; the next start asks again`);
       }
       const ask = noticeOf(notice);
       // While the account refuses, the ask waits with the rest, before it: its turn was before theirs.

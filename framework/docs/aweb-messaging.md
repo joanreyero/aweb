@@ -1014,7 +1014,8 @@ Its limits:
   context, the same turn would meet it again: so each of the five waits is used
   one time, and then the notice does not come again before the next start. The
   terminal says so, and a try that ends on a fault of the service or of the
-  account does not count. `[no reply]` stays no reply,
+  account does not count. Where the home took no record of the turn, no start
+  would ask, so the last wait repeats there too. `[no reply]` stays no reply,
   and a held reply to which the extra turn added nothing goes as it is.
   The mail itself is never given again. The notice says that the conversation
   shows each command that ran and its result, that none of them is to be run
