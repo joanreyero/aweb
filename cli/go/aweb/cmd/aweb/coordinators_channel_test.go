@@ -164,6 +164,12 @@ func TestCoordinatorsSoulRefusals(t *testing.T) {
 	if spawns := o.spawns(t); len(spawns) != 0 {
 		t.Fatalf("a refused command started %q", spawns)
 	}
+	// Whose channel it is, only a valid file says. A post needs no channel.
+	o.answer(t, "definition", map[string]any{"valid": false, "problems": []any{map[string]any{"pointer": "", "line": nil, "message": "wrong"}}, "definition": nil})
+	for _, command := range []string{"read", "holds", "warm"} {
+		refused(t, "definition_invalid", command)
+	}
+	agent.says(t, "post", "The page")
 	// The list's own name and the soul's last name are both the soul's.
 	o.names(t, "souls/planner", "assistant")
 	for _, soul := range []string{"souls/planner", "planner", "assistant"} {

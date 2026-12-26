@@ -53,6 +53,9 @@ channel and its own warm agent. A command acts for one soul:
   channel, and an agent sees no line of another soul's channel without
   `--soul`. That is order, not a wall: every agent may read each of them.
 - **With one soul in the setting** there is one channel, with every line.
+- **A channel is the organization's, and a warm agent the team's.** The lines of
+  every team's agents are in the one file, and the list of the caller's own team
+  says which of them a channel has.
 
 ### `aweb coordinators read [--all] [--limit n] [--soul <soul>]`
 
@@ -94,10 +97,10 @@ soul, while all of this is true:
 With `--ensure`, the client starts one when there is none. Two callers at one
 time start one agent, also when the first one is ended in the start: the start
 goes on, and the second caller waits for it. A caller waits for no start of
-another soul. Without `--ensure`, `warm` waits for
-nothing, and can say that there is none in the first seconds of a start. When the
-earlier one is stopped or failed, the output names
-it, so that it can be retired: the client retires nothing.
+another soul. Without `--ensure`, `warm` waits for nothing, and can say that there
+is none in the first seconds of a start. When the earlier one is stopped or
+failed, the output names it, so that it can be retired: the client retires
+nothing.
 
 The start is `aweb spawn <soul> --team <team> --name <name> --task-file <file>`,
 with no parent (no other agent's stop ends it), and with the launch that the next
@@ -252,8 +255,9 @@ teams:
 - A soul is named one time, and no two souls of a list have the same last name
   (`a/planner` and `b/planner`): an agent's name and its lines hold only that
   name. An empty list is refused.
-- The first soul is the one for whom the list does not name. Another order
-  changes that, and nothing else: each soul keeps its lines and its warm agent.
+- The first soul also answers for every soul that the list does not name.
+  Another order changes that, and nothing else: each soul of the list keeps its
+  lines and its warm agent.
 - The key is read from the file on the machine. `aweb org plan` names each soul
   under `Not compared`, and `aweb org apply` sends it nowhere: neither the
   organization's record nor the service holds it.
