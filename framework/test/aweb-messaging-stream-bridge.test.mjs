@@ -3129,6 +3129,52 @@ test("an error that is no fault of the service or of the account is not asked ag
   }));
 });
 
+// A mail's turn that met a full context was asked again each 15 min for as long as the bridge ran, and each
+// try cost a request. The waits of these tests are short, and the last one is another number of seconds.
+const FULL = { fails: "invalid_request" }, NO_MORE = /Claude is not asked again in this run for the reply to the mail (\S+): .*/g;
+const askedAfter = (r) => [...r.shown.matchAll(/Claude is asked: .* it is tried again in (\d+) s/g)].map(([, seconds]) => Number(seconds));
+
+test("a mail's turn that ends in an error of its own is asked again one time after each wait, and then not again in this run; the next start asks again", async (t) => {
+  await Promise.all([FULL, { fails: "" }].map(async (error) => {
+    const lost = [START, text(0, "Half of the answer."), error], again = [START, error];
+    const r = await bridge(t, { awakenings: [mail()], turns: [lost, again, again, again, again, again, []], askRetryMs: [50, 50, 50, 50, 1600], stopAtRest: true });
+    assert.equal(r.given.length, 6, `the mail, and five notices: ${r.shown}`);
+    assert.match(r.given[1], ERROR_NOTICE(join(unsentDir(r), `${MAIL}.${r.drafts[0].message_id}.md`)));
+    assert.deepEqual(r.given.slice(2), Array(4).fill(r.given[1]));
+    assert.deepEqual(askedAfter(r), [1, 1, 1, 1, 2], "each wait of the list, one time");
+    assert.deepEqual([...r.shown.matchAll(NO_MORE)].map(([, id]) => id), [MAIL], r.shown);
+    assert.deepEqual(mailed(r), []);
+    assert.equal(records(r).length, 1, "the matter is open");
+    // The next start gives the notice, and has the whole list again.
+    const next = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], again, again, []], askRetryMs: [50], stopAtRest: true });
+    assert.deepEqual(next.given, ["Go on.", r.given[1], r.given[1]], next.shown);
+    assert.equal(next.shown.match(NO_MORE)?.length, 1, next.shown);
+    const done = await bridge(t, { dir: r.dir, ...secondStart() });
+    assert.equal(done.given[1], r.given[1]);
+    assert.deepEqual(records(done), []);
+  }));
+});
+
+test("a fault of the account or of the service has no end of tries: the last wait repeats, and none of them counts for an error of the turn's own", async (t) => {
+  const lost = (error) => [START, text(0, "Half."), error], again = (error) => [START, error], DOWN = { fails: true };
+  const [refused, down, both] = await Promise.all([
+    bridge(t, { awakenings: [mail()], turns: [lost(REFUSED), ...Array(3).fill(again(REFUSED)), SENDS_IT(), []], askRetryMs: [50, 1600], stopAtRest: true }),
+    bridge(t, { awakenings: [mail()], turns: [lost(DOWN), ...Array(3).fill(again(DOWN)), SENDS_IT(), []], askRetryMs: [50, 1600], stopAtRest: true }),
+    // Two waits, so the third error of the turn's own is the last. Between them the account and the service fail.
+    bridge(t, { awakenings: [mail()], turns: [lost(FULL), ...[DOWN, REFUSED, FULL, REFUSED, DOWN, DOWN, FULL].map(again), []], askRetryMs: [50, 50], stopAtRest: true }),
+  ]);
+  assert.deepEqual([...refused.shown.matchAll(/one turn is tried again in (\d+) s/g)].map(([, seconds]) => Number(seconds)), [1, 2, 2, 2]);
+  assert.deepEqual(askedAfter(down), [1, 2, 2, 2]);
+  for (const r of [refused, down]) {
+    assert.equal(r.given.length, 5, r.shown);
+    assert.doesNotMatch(r.shown, NO_MORE);
+    assert.deepEqual(records(r), []);
+  }
+  assert.equal(both.given.length, 8, both.shown);
+  assert.equal(both.shown.match(NO_MORE)?.length, 1, both.shown);
+  assert.equal(records(both).length, 1);
+});
+
 test("while the account refuses, one turn at a time is a try and the rest waits, unread; the first that ends well frees it, in its order", async (t) => {
   const chat = { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "bea", message_id: FOURTH, session_id: "s-1", trust_status: "verified", sent_at: "2026-12-24T17:58:00Z" } };
   const at = (id, minute, more) => mail({ message_id: id, sent_at: `2026-12-24T17:${minute}:00Z`, ...more });
