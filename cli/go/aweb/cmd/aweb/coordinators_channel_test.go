@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
 )
 
 // texts is the texts of the lines that a read shows.
@@ -316,6 +318,95 @@ func TestCoordinatorsWarmEnsureOfOneSoulWaitsForNoOther(t *testing.T) {
 	}
 	release()
 	started(<-first, "planner")
+}
+
+// The organisation's file can change while a caller waits for the lock. What it
+// says after the wait counts: a soul that is turned off gets no agent, and one
+// whose record has another place now is started under that place's lock.
+func TestCoordinatorsWarmEnsureReadsTheFileAgainAfterItsWait(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// lock is the one that the caller waits for, and after the souls that
+		// the file names when it is free.
+		args  []string
+		lock  string
+		after []string
+		exit  int
+		said  string
+		// files is what is in the store then, beside that lock.
+		files []string
+	}{
+		{"the key is gone", nil, "warm.lock", []string{""}, 0, "off: ", nil},
+		{"the soul is taken out", []string{"--soul", "assistant"}, "warm-assistant.lock", []string{"planner"}, 2, `"assistant"`, nil},
+		{"another order", nil, "warm.lock", []string{"assistant", "planner"}, 0, "Started the warm coordinator planner-", []string{"warm-planner.json", "warm-planner.lock"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o := newCoordinatorsOrg(t, "planner", "assistant")
+			agent := o.agent(t, "planner-1", true)
+			store, reads := filepath.Join(o.folder, ".aweb-coordinators"), filepath.Join(o.answers, "definition-reads")
+			lock, err := awconfig.LockExclusive(filepath.Join(store, test.lock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := true
+			release := func() {
+				if held {
+					held = false
+					if err := lock.Close(); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			t.Cleanup(release)
+			if err := os.WriteFile(reads, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				exit int
+				said string
+			}
+			ended := make(chan result, 1)
+			go func() {
+				exit, out, errOut := agent.run(append([]string{"warm", "--ensure"}, test.args...)...)
+				ended <- result{exit, out + errOut}
+			}()
+			// The caller has read the file, and does not get past the lock.
+			for deadline := time.Now().Add(30 * time.Second); len(mustRead(t, reads)) == 0; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("warm --ensure did not read the file")
+				}
+			}
+			o.names(t, test.after...)
+			release()
+			var got result
+			select {
+			case got = <-ended:
+			case <-time.After(30 * time.Second):
+				t.Fatal("warm --ensure did not end")
+			}
+			if got.exit != test.exit || !strings.Contains(got.said, test.said) {
+				t.Fatalf("exit %d, %q; want exit %d and %q", got.exit, got.said, test.exit, test.said)
+			}
+			starts := 0
+			if test.files != nil {
+				starts = 1
+			}
+			if spawns := o.spawns(t); len(spawns) != starts {
+				t.Fatalf("it started %q", spawns)
+			}
+			entries, err := os.ReadDir(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := []string(nil)
+			for _, entry := range entries {
+				if entry.Name() != test.lock {
+					files = append(files, entry.Name())
+				}
+			}
+			wantSame(t, "the store", files, test.files)
+		})
+	}
 }
 
 // The files that an older client left are read as they are, with no step

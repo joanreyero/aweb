@@ -43,7 +43,10 @@ if (args[0] !== "org-definition") fs.appendFileSync(at("calls"), JSON.stringify(
 const answer = (value, exit = 0) => { console.log(JSON.stringify(value)); process.exitCode = exit; };
 if (args[0] === "org-definition") {
   fs.readFileSync(0);
-  answer(read("definition"));
+  const definition = read("definition");
+  // A test that made this file sees that the definition was read.
+  if (fs.existsSync(at("definition-reads"))) fs.appendFileSync(at("definition-reads"), "read\n");
+  answer(definition);
 } else if (args[0] === "status") {
   answer(fs.existsSync(at("status-fails")) ? { ok: false, error: { code: "E_BUSY", message: "try again" } } : { agents: [{ instances: read("rows", []) }] });
 } else if (args[0] === "spawn") {

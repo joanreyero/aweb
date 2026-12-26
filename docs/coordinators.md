@@ -247,7 +247,9 @@ teams:
 
 - Without the key the warm coordinator is off: `warm --ensure` and `take` start
   nothing. To turn it off, remove the key, or for one soul take it out of the
-  list. An agent that waits stays as it is: stop or retire it.
+  list. An agent that waits stays as it is: stop or retire it. The lines of a
+  soul that you took out, the old ones too, are then in the channel of the list's
+  first soul: `read --all` and `holds` show them there.
 - Each soul is one of the team's `souls:`, and its `soul.yaml` says `threads:
   { topLevel: true }`. `aweb org check` refuses another one. It reads the souls
   from this host's cache only: a soul that the host has not read is `Not
@@ -268,6 +270,9 @@ teams:
   (`E_ORG_INVALID`). Each agent runs the client that it was started with, so
   write a list only when every machine runs an aweb that knows it, and each agent
   that runs was refreshed since.
+- An aweb that knows the list also refuses `read` and `holds`
+  (`definition_invalid`) while the file is not valid for it. So a key that only a
+  later aweb knows stops them for an agent until its next refresh.
 
 ## The store, version 1
 
