@@ -14,7 +14,7 @@ import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 const FRAMEWORK = fileURLToPath(new URL("..", import.meta.url));
 const LAUNCHER = join(FRAMEWORK, "aweb-framework");
 // The forms aweb hands over: each verb, and only the subcommands aweb lets through.
-const HANDED = /\boats (?:(?:spawn|status|stop|start|retire)\b|session (?:input|inspect)\b|schedule (?:list|show|test)\b|trigger (?:list|show|status|test)\b|automations refresh\b)/;
+const HANDED = /\boats (?:(?:spawn|status|stop|start|retire)\b|session (?:input|inspect)\b|schedule (?:list|show|test)\b|trigger (?:list|show|status|test)\b|automations refresh\b|program (?:add|list|remove)\b)/;
 
 function sources(dir) {
   return readdirSync(dir, { withFileTypes: true, recursive: true })
