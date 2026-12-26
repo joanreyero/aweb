@@ -111,7 +111,11 @@ func TestAProgramsSeatRunsOnlyWhatIsOnItsList(t *testing.T) {
 	for verb := range maps.Keys(frameworkVerbs) {
 		programRefuses(t, codeProgramSeatOnly, "--identity-home", root, verb)
 		programRefuses(t, codeProgramSeatOnly, "--identity-home", root, verb, "reminders", "--dir", root)
+		// The verbs' own reader also takes the word after "--".
+		programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "--", verb, "reminders")
+		programRefuses(t, codeProgramSeatOnly, " --identity-home", root, verb)
 	}
+	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "--", "an-app", "run")
 	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "an-app", "run")
 	// Its threads are the ones that it started.
 	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "mail", "threads")
@@ -130,7 +134,11 @@ func TestAProgramsSeatRunsOnlyWhatIsOnItsList(t *testing.T) {
 // command that names no identity would act as the person of this machine.
 func TestAProgramsSeatIsKnownHoweverItIsChosen(t *testing.T) {
 	root, requests := programHome(t, standinghome.ProgramReady)
-	commands := [][]string{{"mail", "inbox"}, {"chat", "pending"}, {"who"}, {"status"}, {"spawn", "agent"}, {"an-app"}, {"mail", "send", "--to", "a", "--subject", "S", "--body", "B", "--human", "did:aw:person"}}
+	commands := [][]string{{"mail", "inbox"}, {"chat", "pending"}, {"who"}, {"an-app"}, {"mail", "send", "--to", "a", "--subject", "S", "--body", "B", "--human", "did:aw:person"},
+		{"--", "an-app", "run"}, {"--json", "--", "an-app"}, {"--", "mail", "inbox"}, {"--", "who"}, {"", "--", "an-app"}}
+	for verb := range maps.Keys(frameworkVerbs) {
+		commands = append(commands, []string{verb, "reminders"}, []string{"--", verb, "reminders"}, []string{"--json", "--", verb}, []string{" ", verb})
+	}
 	each := func(t *testing.T, before, after []string, want string) {
 		t.Helper()
 		for _, args := range commands {

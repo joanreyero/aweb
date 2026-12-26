@@ -69,6 +69,12 @@ for command in \
   run --identity-home "$seat" $command --json
 done
 
+say "also when the seat is chosen by the environment, and after --"
+for command in "status" "-- status" "-- program add second" "-- spawn agent" "-- an-app run"; do
+  # shellcheck disable=SC2086 # The words of one command.
+  AWEB_STANDING_IDENTITY_HOME="$seat" run $command --json
+done
+
 say "and so is a mail to anybody else, into another thread, as the person, or with a state"
 run --identity-home "$seat" mail send --to agent --subject Hello --body Hello --json
 run --identity-home "$seat" mail send --conversation-id "$IN" --body Hello --json

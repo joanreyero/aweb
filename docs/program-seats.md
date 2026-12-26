@@ -20,12 +20,19 @@ aweb --identity-home ~/acme/programs/reminders/.aweb-standing-seat \
 - Run it where `aweb spawn` works: in the organization's directory, on a
   machine that you added with `aweb machine add`, signed in as yourself.
 - `NAME` is the seat's name in the team, by the rule for an agent's name.
-- **A program does not read as another sender.** The name of a person or of an
-  agent is refused (`E_INSTANCE_NAME_TAKEN`), also when that member left. aweb
-  asks each team in `aweb-org.yaml` that you are in, compares the member's name
-  and the name in their address, and takes capitals and small letters as the
-  same. When a list cannot be read, no seat is made (`E_TEAM_MEMBERSHIP`). A
-  name that only looks alike, such as `maria-1`, is not refused.
+- **A program does not read as another sender.** These names are refused
+  (`E_INSTANCE_NAME_TAKEN`), and capitals make no difference:
+  - the name of a soul or a permanent agent that `aweb-org.yaml` lists, and a
+    name that starts with it and a dash, which is how an agent is named;
+  - your own name, and a name that starts with it and a dash;
+  - the name of each other person and agent who is, or was, a member of a team
+    in `aweb-org.yaml` that you are in: their name in the team, and the name in
+    their address.
+
+  When the list of such a team cannot be read, no seat is made
+  (`E_TEAM_MEMBERSHIP`). A team that you are not in, or a private one that you
+  have left, is passed over. A name that only looks like that of another member
+  is not refused.
 - `TEAM` is the team's name in `aweb-org.yaml`. It is needed when the file has
   more than one team beside `admin`. `admin` is refused: a program does not
   join it.
@@ -45,6 +52,7 @@ The answer, under `result` of `--json`:
 | `name`, `team`, `team_id` | The seat's name, and its team in the file and in the registry. |
 | `person` | The ID of the person that it answers to, for `mail send --to-did`. |
 | `agent_type` | `program`, its label in the team. |
+| `added_by_agent` | The name of the agent that ran the `add`, or `null` when no agent did. |
 | `home` | The seat's folder, `programs/NAME` in the organization's directory. |
 | `identity_home` | What the program gives as `--identity-home`. |
 | `key` | Where the key file is. No command prints the key. |
@@ -53,6 +61,12 @@ The folder `programs/`, each seat's folder and its identity home have the mode
 700, and the key file 600: only your user reads them. `programs/.gitignore`
 keeps them out of Git. A folder `programs/` that holds other files is somebody's
 own: the command refuses it (`E_PROGRAMS_FOLDER`) and changes nothing.
+
+**Who added it is kept.** An agent on your machine can run `aweb program add`
+too, as it can run `aweb spawn`. When the command runs in an agent's home or
+session, or with an agent's identity, `seat.json` keeps that agent's name, and
+`aweb program list` shows it; with no agent, both say so. It is a record and no
+proof: whoever runs the command can hide it.
 
 **A run that fails or is killed** leaves no name half made. A failure is undone
 at once (`E_PROGRAM_ADD_FAILED`: nothing is left). After a kill, the half-made
@@ -70,7 +84,8 @@ with another label, the add fails and is undone.
 
 `aweb status` lists agents, so it does not name a program, and its `--json` is
 as before. `aweb program list [--json]` names the programs of the organization
-on this machine, each with its team, its person, its folder and its state:
+on this machine, each with its team, its person, the agent that added it, its
+folder and its state:
 
 | `state` | What it means |
 |---|---|
@@ -144,8 +159,8 @@ program's.
 
 Everything else is refused with one code, `program_seat_only`, and exit 2.
 Nothing is written or sent. It holds when the seat is chosen by
-`--identity-home` or by `AWEB_STANDING_IDENTITY_HOME`, and also for a command
-that names no identity in the seat's own folder. It covers:
+`--identity-home` or by `AWEB_STANDING_IDENTITY_HOME`, for a command that names
+no identity in the seat's own folder, and for a word after `--`. It covers:
 
 - every other command: chat, reading or answering mail, a question
   (`mail ask`), a thread's state, spawn, retire, status, `aweb program` itself,
@@ -226,7 +241,9 @@ another.
 
 When the membership cannot be ended now, the folder stays, the seat sends
 nothing, and the command says why (`E_PROGRAM_REMOVE_FAILED`). Run it again: it
-goes on where it stopped. One case never ends by itself: a founder's home signed
+goes on where it stopped, also after a kill. The folder is deleted last: it is
+first renamed to `programs/.NAME.deleted`, and what a kill leaves of it goes with
+the next `add` or `remove` of the name. One case never ends by itself: a founder's home signed
 the seat's certificate, and the registry never got it
 ([Retire](../framework/docs/aweb-messaging.md#retire) has the same case for an
 agent). The seat is then no member of the team. Delete its folder in `programs/`

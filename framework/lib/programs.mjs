@@ -12,6 +12,7 @@
  *   <organisation>/programs/<name>/.aweb-standing-seat/               its identity home, with its key
  *   <organisation>/programs/<name>/.aweb-standing-seat/program.json   the mark: making, ready or removing
  *   <organisation>/programs/.<name>.ended.json                        the public keys of the name's ended seats
+ *   <organisation>/programs/.<name>.deleted/                          an ended seat's folder, while it is deleted
  *
  * The receipt is written before each step, as the kernel writes an agent's, so a run that is killed at any point leaves
  * what the next `add` or `remove` of the name needs to undo it.
@@ -19,7 +20,8 @@
 import { randomInt } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { explicitInstanceName } from "./core.mjs";
+import { callerInstance } from "./caller-instance.mjs";
+import { explicitInstanceName, slug } from "./core.mjs";
 import { canonicalDeploymentPath } from "./deployment-path.mjs";
 import { withDirLock } from "./dir-lock.mjs";
 import { oatsError } from "./errors.mjs";
@@ -123,10 +125,22 @@ function programAt(home) {
 const writeMark = (home, { name, team, person }, state) => writeRecord(join(home, SEAT_HOME, MARK), { v: VERSION, name, team: team.id, person, state });
 
 /** What the commands answer of a seat. `key` is where its key is: nothing prints the key. */
-const shown = ({ home, record: { name, team, person } }) => ({
-  name, team: team.name, team_id: team.id, person, agent_type: LABEL, home,
+const shown = ({ home, record: { name, team, person, added_by_agent: agent = null } }) => ({
+  name, team: team.name, team_id: team.id, person, agent_type: LABEL, added_by_agent: agent, home,
   identity_home: join(home, SEAT_HOME), key: join(home, SEAT_HOME, "signing.key"),
 });
+
+const deletedFolder = (home) => join(dirname(home), `.${basename(home)}.deleted`);
+/** Delete what a run that was killed left of a folder that deleteFolder took away. */
+const deleteRest = (home) => rmSync(deletedFolder(home), { recursive: true, force: true });
+
+/** Delete the folder `home`, whose seat has ended. It first gets a name that is no program's, so a run that is killed
+ *  while it deletes leaves no half of a seat under the name. */
+function deleteFolder(home) {
+  deleteRest(home);
+  renameSync(home, deletedFolder(home));
+  deleteRest(home);
+}
 
 const endedFile = (home) => join(dirname(home), `.${basename(home)}.ended.json`);
 const endedKeys = (home) => { const keys = readJson(endedFile(home))?.keys; return Array.isArray(keys) ? keys : []; };
@@ -138,17 +152,47 @@ function keepEndedKey(home) {
   if (typeof key === "string") writeRecord(endedFile(home), { v: VERSION, keys: [...new Set([...endedKeys(home), key])] });
 }
 
-/** Refuse the name of the program at `home` when the person could take its mail for somebody else's: when it is, or
- *  was, the name of a person or an agent in a team of `file` that the person is in. Its own ended seats do not count. */
+/** The client's codes for a person who is not in a team, and for one who left a private team. */
+const NOT_THEIRS = new Set([NO_MEMBERSHIP, "team_private"]);
+
+const taken = (name, why) => oatsError("E_INSTANCE_NAME_TAKEN", `${name} ${why}, and a program's mail must not read as somebody else's: choose another name`);
+/** Whether `name` is `other`, or starts with it and a dash. */
+const startsAs = (name, other) => name === slug(other) || name.startsWith(`${slug(other)}-`);
+
+/** Refuse a name that reads as an agent's: an agent is named by its soul, `<soul>-<purpose>`, and a permanent agent by
+ *  the organisation's `file`. */
+function ensureNoAgentsName(file, name) {
+  for (const { name: label, souls, permanentAgents } of teamsIn(file)) {
+    const agent = [...souls.map((soul) => soul.split("/").pop()), ...permanentAgents.map((row) => row.name)].find((other) => startsAs(name, other));
+    if (agent) throw taken(name, `reads as the name of an agent: ${label} lists ${agent} in ${basename(file)}`);
+  }
+}
+
+/** Refuse the name of the program at `home` when it is, or was, the name of a person or an agent in a team of `file` that
+ *  the person is in, or starts with the person's own name. The program's own ended seats do not count. */
 function ensureOwnName({ file, home, team, person }) {
   const name = basename(home), own = endedKeys(home);
   for (const { name: label, teamId } of teamsIn(file)) {
     const { members, why, code } = membersOf(teamId, person);
-    if (code === NO_MEMBERSHIP && teamId !== team.teamId) continue; // No mail of that team comes to them.
+    if (NOT_THEIRS.has(code) && teamId !== team.teamId) continue; // No mail of that team comes to them.
     if (why) throw oatsError("E_TEAM_MEMBERSHIP", `the names taken in ${label} could not be read: ${why}`);
-    const other = members.find((m) => [m.alias, m.member_address?.split("/").pop()].some((taken) => taken?.toLowerCase() === name) && !(m.revoked_at && own.includes(m.member_did_key)));
-    if (other) throw oatsError("E_INSTANCE_NAME_TAKEN", `${name} ${other.revoked_at ? "was" : "is"} the name of a member of ${label}, and a program's mail must not read as somebody else's: choose another name`);
+    for (const member of members) {
+      const names = [member.alias, member.member_address?.split("/").pop()].filter(Boolean);
+      if (member.member_did_aw === person.did_aw && names.some((other) => startsAs(name, other))) throw taken(name, `is your own name in ${label}, or starts with it`);
+      if (member.revoked_at && own.includes(member.member_did_key)) continue;
+      if (names.some((other) => slug(other) === name)) throw taken(name, `${member.revoked_at ? "was" : "is"} the name of a member of ${label}`);
+    }
   }
+}
+
+/** The name of the agent that runs this command, or null for none: by its session's environment or the working
+ *  directory, as the kernel tells it, or by the identity that the environment selects. It is a record for a person to
+ *  read, and no proof: who runs the command can hide it. */
+function runningAgent() {
+  const caller = callerInstance(), identity = process.env.AWEB_STANDING_IDENTITY_HOME;
+  if (!caller && !identity) return null;
+  const home = caller?.home ?? (identity && dirname(identity));
+  return (home && readJson(join(home, "instance.json"))?.instance) || process.env.OATS_INSTANCE || identity || "an agent with no name";
 }
 
 /** End the seat at `home` and delete its folder: null, or why it could not be ended, and then the folder stays, and the
@@ -165,7 +209,7 @@ function undo({ home, record }) {
     if (settings.hosted_invitation_file) rmSync(settings.hosted_invitation_file, { force: true });
     keepEndedKey(home);
   }
-  rmSync(home, { recursive: true, force: true });
+  deleteFolder(home);
   return null;
 }
 
@@ -180,6 +224,7 @@ export function addProgram({ dir, name, team: label }) {
   if (!asked && !inside(home)) teamOf(file);
   ensurePrograms(programs);
   return alone(programs, name, "add", () => {
+    deleteRest(home);
     const found = programAt(home);
     if (found?.state === "ready") {
       if (asked && asked.teamId !== found.record.team.id) throw oatsError("E_INSTANCE_NAME_TAKEN", `${name} is a program of the team ${found.record.team.name} here: choose another name, or remove it with aweb program remove ${name}`);
@@ -190,11 +235,12 @@ export function addProgram({ dir, name, team: label }) {
       const why = undo(found);
       if (why) throw oatsError("E_PROGRAM_HALF_MADE", `an earlier run left the seat of ${name} half made, and it could not be undone: ${why}. Nothing new was made. Run aweb program remove ${name}`);
     }
+    ensureNoAgentsName(file, name);
     // Who, where and how the team admits: the same three checks as a start of an agent.
     const { settings, person } = seatSettings({ slots: { messaging: MESSAGING }, defaultTeam: { team: team.teamId } });
     ensureOwnName({ file, home, team, person });
 
-    const record = { v: VERSION, name, team: { name: team.name, id: team.teamId }, person: person.did_aw, settings, receipt: {} };
+    const record = { v: VERSION, name, team: { name: team.name, id: team.teamId }, person: person.did_aw, added_by_agent: runningAgent(), settings, receipt: {} };
     const keep = (receipt) => { record.receipt = receipt; writeRecord(join(home, RECORD), record); };
     mkdirSync(home, { mode: 0o700 });
     chmodSync(home, 0o700);
@@ -231,8 +277,8 @@ export function listPrograms({ dir }) {
     let found;
     try { found = programAt(home); } catch (e) { return { name, state: "unreadable", home, why: e.message }; }
     if (!found.record) return { name, state: found.state, home };
-    const { team, team_id, person } = shown(found);
-    return { name, team, team_id, person, state: found.state, home };
+    const { team, team_id, person, added_by_agent } = shown(found);
+    return { name, team, team_id, person, added_by_agent, state: found.state, home };
   });
   return { programs: rows.sort((a, b) => (a.name < b.name ? -1 : 1)) };
 }
@@ -243,10 +289,14 @@ export function removeProgram({ dir, name }) {
   const { programs } = organisationAt(dir);
   const home = join(programs, name);
   const none = () => oatsError("E_PROGRAM_UNKNOWN", `there is no program ${name} here: aweb program list names them`);
-  if (!inside(home)) throw none();
+  if (!inside(home) && !inside(deletedFolder(home))) throw none();
   return alone(programs, name, "remove", () => {
+    const rest = inside(deletedFolder(home));
+    deleteRest(home);
     const found = programAt(home);
-    if (!found) throw none();
+    if (!found && !rest) throw none();
+    // An earlier remove ended the seat, and was killed while it deleted the folder.
+    if (!found) return { status: "removed", name, home };
     const why = undo(found);
     if (why) throw oatsError("E_PROGRAM_REMOVE_FAILED", `${name} is not removed yet: ${why}. It sends nothing. Run aweb program remove ${name} again: it goes on`);
     return { status: "removed", name, home };

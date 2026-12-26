@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -49,6 +50,7 @@ type programSeatAnswer struct {
 	TeamID       string `json:"team_id"`
 	Person       string `json:"person"`
 	AgentType    string `json:"agent_type"`
+	AddedByAgent string `json:"added_by_agent"`
 	Home         string `json:"home"`
 	IdentityHome string `json:"identity_home"`
 	Key          string `json:"key"`
@@ -101,8 +103,12 @@ func newProgramWorld(t *testing.T, ctx context.Context, env ...string) programWo
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No agent runs the commands, whoever runs the test.
+	callers := slices.DeleteFunc(callerEnvironment(), func(entry string) bool {
+		return strings.HasPrefix(entry, "OATS_") || strings.HasPrefix(entry, "PI_AGENT_")
+	})
 	w := programWorld{ctx: ctx, founder: founder, person: selection.ID, team: team, client: client, pair: pair, proxy: proxy,
-		env: append(callerEnvironment(), clientZoneEnv+"="+founder.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework))}
+		env: append(callers, clientZoneEnv+"="+founder.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework))}
 	w.asPerson(t, "team", "connect", "--team", team, "--service", founder.stack.ServerURL).ok(t, &struct{}{})
 	return w
 }
@@ -581,32 +587,13 @@ func entriesOf(t *testing.T, dir string) []string {
 	return names
 }
 
-// A run of `aweb program add` that is killed at any of its steps leaves a seat
-// that sends nothing. The next add undoes it and makes the seat, so the name
-// has one member and one key. Here the step has not run when the add dies.
-func TestAProgramAddKilledBeforeAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, false) }
-
-// The same when the step has run, and the add dies before it knows what came
-// of it.
-func TestAProgramAddKilledAfterAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, true) }
-
-func killedProgramAdds(t *testing.T, done bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	// The test makes and ends more seats in a minute than a person does.
-	w := newProgramWorld(t, ctx, "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000,did_full=1000,namespace_get=1000,address_get=1000,"+
-		"team_get=1000,team_list=1000,team_member_get=1000,certificate_list=1000,certificate_fetch=1000,certificate_status=1000,id_certificate_status=1000")
-	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
-	if !agent.Result.OK {
-		t.Fatalf("the agent's seat: %+v", agent)
-	}
-	home := filepath.Join(w.founder.directory, "programs", "reminders")
-	// The aweb that the framework runs: at one step it does the step or not,
+// killAt runs `aweb args...` and kills it at step, a command that the
+// framework runs: before that command has run, or after it when done.
+func (w programWorld) killAt(t *testing.T, step string, done bool, args ...string) {
+	t.Helper()
+	// The aweb that the framework runs: at that step it does the step or not,
 	// says so, and waits to be killed.
 	beside := filepath.Join(w.pair, "aweb")
-	if err := os.Remove(beside); err != nil {
-		t.Fatal(err)
-	}
 	put := func(script string) {
 		t.Helper()
 		next := beside + ".next"
@@ -617,39 +604,62 @@ func killedProgramAdds(t *testing.T, done bool) {
 			t.Fatal(err)
 		}
 	}
-	whole := "#!/bin/sh\nexec '" + w.client + "' \"$@\"\n"
-
-	for _, step := range []string{"id create", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect"} {
-		run := ""
-		if done {
-			run = "'" + w.client + "' \"$@\" >/dev/null\n  "
+	run, reached := "", filepath.Join(canonicalDir(t), "reached")
+	if done {
+		run = "'" + w.client + "' \"$@\" >/dev/null\n  "
+	}
+	put("#!/bin/sh\ncase \" $* \" in *' " + step + " '*)\n  " + run + ": > '" + reached + "'\n  exec sleep 60 ;;\nesac\nexec '" + w.client + "' \"$@\"\n")
+	cmd := w.command(args...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for there := false; !there; {
+		select {
+		case err := <-ended:
+			t.Fatalf("aweb %v ended before the step %s: %v", args, step, err)
+		case <-time.After(10 * time.Millisecond):
+			_, err := os.Lstat(reached)
+			there = err == nil
 		}
+	}
+	// The session that this test started, and nothing else.
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; err == nil {
+		t.Fatalf("the killed aweb %v ended well", args)
+	}
+	put("#!/bin/sh\nexec '" + w.client + "' \"$@\"\n")
+}
+
+// A run of `aweb program add` that is killed at any of its steps leaves a seat
+// that sends nothing. The next add undoes it and makes the seat, so the name
+// has one member and one key. Here the step has not run when the add dies.
+func TestAProgramAddKilledBeforeAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, false) }
+
+// The same when the step has run, and the add dies before it knows what came
+// of it.
+func TestAProgramAddKilledAfterAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, true) }
+
+// killedProgramLimits lets a test make and end more seats in a minute than a
+// person does.
+const killedProgramLimits = "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000,did_full=1000,namespace_get=1000,address_get=1000," +
+	"team_get=1000,team_list=1000,team_member_get=1000,certificate_list=1000,certificate_fetch=1000,certificate_status=1000,id_certificate_status=1000"
+
+func killedProgramAdds(t *testing.T, done bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx, killedProgramLimits)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	if !agent.Result.OK {
+		t.Fatalf("the agent's seat: %+v", agent)
+	}
+	home := filepath.Join(w.founder.directory, "programs", "reminders")
+	for _, step := range []string{"id create", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect"} {
 		t.Run(step, func(t *testing.T) {
-			reached := filepath.Join(canonicalDir(t), "reached")
-			put("#!/bin/sh\ncase \" $* \" in *' " + step + " '*)\n  " + run + ": > '" + reached + "'\n  exec sleep 60 ;;\nesac\nexec '" + w.client + "' \"$@\"\n")
-			cmd := w.command("program", "add", "reminders", "--json")
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			ended := make(chan error, 1)
-			go func() { ended <- cmd.Wait() }()
-			for there := false; !there; {
-				select {
-				case err := <-ended:
-					t.Fatalf("the add ended before the step: %v", err)
-				case <-time.After(10 * time.Millisecond):
-					_, err := os.Lstat(reached)
-					there = err == nil
-				}
-			}
-			// The session that this test started, and nothing else.
-			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-ended; err == nil {
-				t.Fatal("the killed add ended well")
-			}
-			put(whole)
+			w.killAt(t, step, done, "program", "add", "reminders", "--json")
 
 			// The half-made seat sends nothing. Before its home exists there
 			// is nothing to choose.
@@ -674,6 +684,43 @@ func killedProgramAdds(t *testing.T, done bool) {
 				t.Fatalf("the folder of the programs holds %v", names)
 			}
 		})
+	}
+}
+
+// A run of `aweb program remove` that is killed before or after it ended the
+// membership leaves a seat that sends nothing, and the next remove goes on. The next add of the
+// name ends that seat too, and makes a new one.
+func TestAProgramRemoveThatIsKilledGoesOn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx, killedProgramLimits)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	if !agent.Result.OK {
+		t.Fatalf("the agent's seat: %+v", agent)
+	}
+	for _, done := range []bool{false, true} {
+		for _, next := range []string{"remove", "add"} {
+			t.Run(fmt.Sprintf("membership ended %t, then %s", done, next), func(t *testing.T) {
+				var seat, after programSeatAnswer
+				w.program(t, &seat, "add", "reminders")
+				w.killAt(t, "workspace delete", done, "program", "remove", "reminders", "--json")
+				if code, message := w.as(t, seat.IdentityHome, "mail", "send", "--to", "founder", "--subject", "S", "--body", "B").refused(t); code != "program_not_ready" {
+					t.Errorf("a send of a seat that is being removed: %s: %s", code, message)
+				}
+				w.program(t, &after, next, "reminders")
+				members, status := 0, "removed"
+				if next == "add" {
+					members, status = 1, "added"
+				}
+				if registered, labels := w.members(t, filepath.Join(agent.Home, programSeatHome), "reminders"); registered != members || len(labels) != members || after.Status != status {
+					t.Fatalf("%s answered %+v; %d members named reminders, labels %v", next, after, registered, labels)
+				}
+				if next == "add" {
+					w.program(t, &struct{}{}, "remove", "reminders")
+				}
+				requireNoFile(t, seat.Home)
+			})
+		}
 	}
 }
 
@@ -726,28 +773,36 @@ func TestAProgramTakesNobodyElsesName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	w := newProgramWorld(t, ctx)
-	// admit makes name a member of team, and ends that membership when left.
-	admit := func(team, name string, left bool) {
+	// withTeam does what the holder of the key of the team called name does.
+	withTeam := func(name string, act func(team teamController)) {
 		t.Helper()
-		controller, _, done, err := founderTeamController(w.founder.home, w.founder.stack.TXTResolver())(ctx, w.founder.domain, team)
+		team, _, done, err := founderTeamController(w.founder.home, w.founder.stack.TXTResolver())(ctx, w.founder.domain, name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer done()
+		act(team)
+	}
+	// admit makes name a member of the team in, and ends that membership when left.
+	admit := func(in, name string, left bool) {
+		t.Helper()
 		public, _, err := ed25519.GenerateKey(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cert, err := teamMembershipIssuer{TeamID: awid.BuildTeamID(w.founder.domain, team), Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}.issue(ctx,
-			awid.TeamCertificateFields{MemberDIDKey: awid.ComputeDIDKey(public), Alias: name, IdentityScope: awid.IdentityModeLocal})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if left {
-			if err := controller.registry.RevokeCertificate(ctx, controller.pin, w.founder.domain, team, cert.CertificateID, controller.key); err != nil {
+		withTeam(in, func(team teamController) {
+			cert, err := teamMembershipIssuer{TeamID: awid.BuildTeamID(w.founder.domain, in), Key: team.key, Registry: team.registry, RegistryURL: team.pin}.issue(ctx,
+				awid.TeamCertificateFields{MemberDIDKey: awid.ComputeDIDKey(public), Alias: name, IdentityScope: awid.IdentityModeLocal})
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
+			if !left {
+				return
+			}
+			if err := team.registry.RevokeCertificate(ctx, team.pin, w.founder.domain, in, cert.CertificateID, team.key); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	admit(orgcreate.MainTeam, "helper", false)
 	admit(orgcreate.MainTeam, "old-helper", true)
@@ -758,7 +813,7 @@ func TestAProgramTakesNobodyElsesName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, append(definition, "  elsewhere:\n    souls: []\n"...), 0o600); err != nil {
+	if err := os.WriteFile(file, append(definition, "  elsewhere:\n    souls: [reviewer]\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -771,7 +826,9 @@ func TestAProgramTakesNobodyElsesName(t *testing.T) {
 		}
 		requireNoFile(t, filepath.Join(programs, name))
 	}
-	refused("founder", "is the name of a member of admin") // The first team of the file that has them.
+	refused("founder", "is your own name")
+	refused("founder-reminders", "is your own name in admin, or starts with it")
+	refused("reviewer-daily", "elsewhere lists reviewer")
 	refused("helper", "is the name of a member of main")
 	refused("old-helper", "was the name of a member of main")
 	refused("other-helper", "is the name of a member of admin")
@@ -784,12 +841,72 @@ func TestAProgramTakesNobodyElsesName(t *testing.T) {
 		t.Fatalf("the program added again: %+v", seat)
 	}
 	w.program(t, &struct{}{}, "remove", "reminders")
+	// A person who left a private team gets no list of its members, and no mail
+	// of it: the add goes on without it.
+	withTeam("admin", func(team teamController) {
+		listed, err := team.registry.ListCertificates(ctx, team.pin, w.founder.domain, "admin", true, team.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range listed {
+			if member.MemberDIDAW != w.person {
+				continue
+			}
+			if err := team.registry.RevokeCertificate(ctx, team.pin, w.founder.domain, "admin", member.CertificateID, team.key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if code, message := w.asPerson(t, "id", "team", "members", "--team-id", awid.BuildTeamID(w.founder.domain, "admin")).refused(t); code != "team_private" {
+		t.Fatalf("the list of a private team that the person left: %s: %s", code, message)
+	}
+	w.program(t, &seat, "add", "reminders", "--team", "main")
+	w.program(t, &struct{}{}, "remove", "reminders")
+
 	// With no record that the member who left was this program, it is somebody
 	// else's name.
 	if err := os.Remove(filepath.Join(programs, ".reminders.ended.json")); err != nil {
 		t.Fatal(err)
 	}
 	refused("reminders", "was the name of a member of main")
+}
+
+// The seat says which agent added it: the one in whose home or session the add
+// ran, or whose identity was chosen. It says so too when no agent did.
+func TestAProgramSaysWhichAgentAddedIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx)
+	agent := filepath.Join(w.founder.directory, "agents", "reviewer", "instances", "reviewer-1")
+	if err := os.MkdirAll(filepath.Join(agent, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agent, "instance.json"), []byte(`{"instance":"reviewer-1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ dir, env, want, says string }{
+		"no agent":      {w.founder.directory, "", "", "added by no agent"},
+		"its home":      {filepath.Join(agent, "work"), "", "reviewer-1", "added by reviewer-1"},
+		"its session":   {w.founder.directory, "OATS_INSTANCE_HOME=" + agent, "reviewer-1", "added by reviewer-1"},
+		"its identity":  {w.founder.directory, standinghome.EnvVar + "=" + filepath.Join(agent, programSeatHome), "reviewer-1", "added by reviewer-1"},
+		"no known home": {w.founder.directory, "OATS_INSTANCE=reviewer-2", "reviewer-2", "added by reviewer-2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := w.command("program", "add", "reminders", "--json")
+			cmd.Dir, cmd.Env = c.dir, append(slices.Clone(w.env), c.env)
+			var added struct{ Result programSeatAnswer }
+			w.run(t, cmd).ok(t, &added)
+			var listed struct{ Programs []programSeatAnswer }
+			w.program(t, &listed, "list")
+			if added.Result.AddedByAgent != c.want || len(listed.Programs) != 1 || listed.Programs[0].AddedByAgent != c.want {
+				t.Errorf("add says %q, and list %+v; want %q", added.Result.AddedByAgent, listed.Programs, c.want)
+			}
+			if out := string(w.aweb(t, "program", "list").stdout); !strings.Contains(out, "  "+c.says+"  ") {
+				t.Errorf("the list for a person: %s; want %q", out, c.says)
+			}
+			w.program(t, &struct{}{}, "remove", "reminders")
+		})
+	}
 }
 
 // TestProgramSeatProof runs testdata/program-seat-proof.sh, which shows the
@@ -835,7 +952,7 @@ func TestProgramSeatProof(t *testing.T) {
 		return
 	}
 	for what, times := range map[string]int{`"status":"added"`: 1, `"status":"exists"`: 1, `"result":"sent"`: 2, `"result":"sent_before"`: 1,
-		`"code":"program_seat_only"`: 19, `"code":"E_INSTANCE_NAME_TAKEN"`: 2, `"status":"removed"`: 1} {
+		`"code":"program_seat_only"`: 24, `"code":"E_INSTANCE_NAME_TAKEN"`: 2, `"status":"removed"`: 1} {
 		if got := strings.Count(printed, what); got != times {
 			t.Errorf("the script printed %s %d times, want %d", what, got, times)
 		}

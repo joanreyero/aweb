@@ -164,7 +164,7 @@ func selectedProgramSeat(explicit *string) *programSeat {
 // command gets args, so nothing has happened when it refuses. It reads files
 // only.
 func checkProgramSeat(args []string) error {
-	named := slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--identity-home") })
+	named := slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(strings.TrimSpace(arg), "--identity-home") })
 	if !named && selectedProgramSeat(nil) == nil {
 		return nil
 	}
@@ -173,18 +173,21 @@ func checkProgramSeat(args []string) error {
 	root := newRootCommand(io.Discard, io.Discard)
 	root.InitDefaultHelpCmd()
 	cmd, rest, err := root.Find(args)
-	if err != nil || cmd.DisableFlagParsing {
-		// An installed app, a verb of the framework, or no command at all:
-		// aweb reads its own flags before that word.
-		verb, index := firstNonFlagArg(args)
-		if index < 0 {
-			index = len(args)
-		}
+	// The verbs of the framework and the installed apps get args before cobra
+	// does, by a reader of their own, which also takes the word after "--". So
+	// cobra's answer counts only when both read the same first word.
+	verb, index := firstNonFlagArg(args)
+	if index < 0 {
+		index = len(args)
+	}
+	if err != nil || cmd.DisableFlagParsing || !startsWith(cmd, verb) {
 		globals, _ := parseDispatchGlobals(args[:index])
 		if seat := selectedProgramSeat(globals.identityHome); seat != nil {
-			return seat.only("aweb %s", verb)
+			return seat.only("%s", strings.TrimSpace("aweb "+verb))
 		}
-		return nil
+		if err != nil || cmd.DisableFlagParsing {
+			return nil
+		}
 	}
 	cmd.InitDefaultHelpFlag()
 	cmd.FParseErrWhitelist.UnknownFlags = true
@@ -200,6 +203,18 @@ func checkProgramSeat(args []string) error {
 		return nil
 	}
 	return seat.checkCommand(cmd)
+}
+
+// startsWith reports whether word is the first word of cmd's path after aweb:
+// empty for aweb alone.
+func startsWith(cmd *cobra.Command, word string) bool {
+	if !cmd.HasParent() {
+		return word == ""
+	}
+	for cmd.Parent().HasParent() {
+		cmd = cmd.Parent()
+	}
+	return cmd.Name() == word || cmd.HasAlias(word)
 }
 
 // checkCommand refuses cmd, with its parsed flags, when the seat may not run it.
