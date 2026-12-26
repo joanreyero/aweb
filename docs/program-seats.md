@@ -19,8 +19,13 @@ aweb --identity-home ~/acme/programs/reminders/.aweb-standing-seat \
 
 - Run it where `aweb spawn` works: in the organization's directory, on a
   machine that you added with `aweb machine add`, signed in as yourself.
-- `NAME` is the seat's name in the team, by the rule for an agent's name. A
-  name that a member of the team has now is refused (`E_INSTANCE_NAME_TAKEN`).
+- `NAME` is the seat's name in the team, by the rule for an agent's name.
+- **A program does not read as another sender.** The name of a person or of an
+  agent is refused (`E_INSTANCE_NAME_TAKEN`), also when that member left. aweb
+  asks each team in `aweb-org.yaml` that you are in, compares the member's name
+  and the name in their address, and takes capitals and small letters as the
+  same. When a list cannot be read, no seat is made (`E_TEAM_MEMBERSHIP`). A
+  name that only looks alike, such as `maria-1`, is not refused.
 - `TEAM` is the team's name in `aweb-org.yaml`. It is needed when the file has
   more than one team beside `admin`. `admin` is refused: a program does not
   join it.
@@ -210,9 +215,14 @@ and a program sends nothing while the machine runs one.
 `aweb program remove NAME [--dir DIRECTORY] [--json]`
 
 It ends the seat's membership in the team, and then deletes its folder with the
-key. Its mails stay in the person's threads. The name is free, and a new `add`
-of it makes another seat, with another key: that one started none of the old
-threads and cannot send into them.
+key. Its mails stay in the person's threads. A new `add` of the name makes
+another seat, with another key: that one started none of the old threads and
+cannot send into them.
+
+`programs/.NAME.ended.json` keeps the public keys of the name's ended seats: by
+them aweb knows that the member who left was this program. Without that file,
+for example on another machine, the name is refused as somebody else's: choose
+another.
 
 When the membership cannot be ended now, the folder stays, the seat sends
 nothing, and the command says why (`E_PROGRAM_REMOVE_FAILED`). Run it again: it
@@ -240,7 +250,8 @@ added again. Remove the program and add it again.
 | `E_PROGRAM_UNKNOWN` | There is no program of this name here. |
 
 The errors of the steps that it shares with `aweb spawn` (no machine added, not
-a member of the team, the team's service not known) have the codes that they
+a member of the team, the names of a team not read, the team's service not
+known) have the codes that they
 have there.
 
 `TestProgramSeatProof` (`cli/go/aweb/cmd/aweb/testdata/program-seat-proof.sh`)

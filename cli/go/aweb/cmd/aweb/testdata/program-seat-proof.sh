@@ -32,6 +32,10 @@ fi
 say "make it again: nothing is made"
 run program add reminders --team main --json
 
+say "the name of a person or an agent is refused: a program must not read as somebody else"
+run program add "$PERSON" --team main --json
+run program add agent --team main --json
+
 say "its folder, its identity home and its key are for this user alone"
 stat -c '%a %n' programs/reminders "$seat" "$seat/signing.key" | sed "s|$PWD/||"
 

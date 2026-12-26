@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -545,7 +546,7 @@ func TestAProgramsSeatSendsToItsPersonAndEnds(t *testing.T) {
 			t.Fatalf("remove answered %+v", removed)
 		}
 		requireNoFile(t, home)
-		if names := entriesOf(t, programs); !slices.Equal(names, []string{".gitignore"}) {
+		if names := entriesOf(t, programs); !slices.Equal(names, []string{".gitignore", ".reminders.ended.json"}) {
 			t.Fatalf("the folder of the programs holds %v", names)
 		}
 		if registered, labels := w.members(t, agentHome, "reminders"); registered != 0 || len(labels) != 0 {
@@ -669,7 +670,7 @@ func killedProgramAdds(t *testing.T, done bool) {
 			var sent programThread
 			w.as(t, added.IdentityHome, "mail", "send", "--to", "founder", "--subject", "Reminders", "--body", "Hello").ok(t, &sent)
 			w.program(t, &struct{}{}, "remove", "reminders")
-			if names := entriesOf(t, filepath.Dir(home)); !slices.Equal(names, []string{".gitignore"}) {
+			if names := entriesOf(t, filepath.Dir(home)); !slices.Equal(names, []string{".gitignore", ".reminders.ended.json"}) {
 				t.Fatalf("the folder of the programs holds %v", names)
 			}
 		})
@@ -718,6 +719,79 @@ func TestAProgramsSeatEndsWithItsMachine(t *testing.T) {
 	w.as(t, again.IdentityHome, mail...).ok(t, &programThread{})
 }
 
+// A program's mail never reads as somebody else's: the name of a person or an
+// agent is refused, in each team that the person is in, also when that member
+// left. The program's own name can be used again.
+func TestAProgramTakesNobodyElsesName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx)
+	// admit makes name a member of team, and ends that membership when left.
+	admit := func(team, name string, left bool) {
+		t.Helper()
+		controller, _, done, err := founderTeamController(w.founder.home, w.founder.stack.TXTResolver())(ctx, w.founder.domain, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		public, _, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := teamMembershipIssuer{TeamID: awid.BuildTeamID(w.founder.domain, team), Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}.issue(ctx,
+			awid.TeamCertificateFields{MemberDIDKey: awid.ComputeDIDKey(public), Alias: name, IdentityScope: awid.IdentityModeLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left {
+			if err := controller.registry.RevokeCertificate(ctx, controller.pin, w.founder.domain, team, cert.CertificateID, controller.key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	admit(orgcreate.MainTeam, "helper", false)
+	admit(orgcreate.MainTeam, "old-helper", true)
+	admit("admin", "Other-Helper", false)
+	// A team that the person is not in says nothing about the names.
+	file := filepath.Join(w.founder.directory, "aweb-org.yaml")
+	definition, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, append(definition, "  elsewhere:\n    souls: []\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	programs := filepath.Join(w.founder.directory, "programs")
+	refused := func(name, says string) {
+		t.Helper()
+		code, message := w.aweb(t, "program", "add", name, "--team", "main", "--json").refused(t)
+		if code != "E_INSTANCE_NAME_TAKEN" || !strings.Contains(message, says) {
+			t.Errorf("a program named %s: %s: %s; want %q", name, code, message, says)
+		}
+		requireNoFile(t, filepath.Join(programs, name))
+	}
+	refused("founder", "is the name of a member of admin") // The first team of the file that has them.
+	refused("helper", "is the name of a member of main")
+	refused("old-helper", "was the name of a member of main")
+	refused("other-helper", "is the name of a member of admin")
+
+	var seat programSeatAnswer
+	w.program(t, &seat, "add", "reminders", "--team", "main")
+	w.program(t, &struct{}{}, "remove", "reminders")
+	w.program(t, &seat, "add", "reminders", "--team", "main")
+	if seat.Status != "added" {
+		t.Fatalf("the program added again: %+v", seat)
+	}
+	w.program(t, &struct{}{}, "remove", "reminders")
+	// With no record that the member who left was this program, it is somebody
+	// else's name.
+	if err := os.Remove(filepath.Join(programs, ".reminders.ended.json")); err != nil {
+		t.Fatal(err)
+	}
+	refused("reminders", "was the name of a member of main")
+}
+
 // TestProgramSeatProof runs testdata/program-seat-proof.sh, which shows the
 // whole of a program's seat in the shell of a person, and prints what it
 // printed:
@@ -761,7 +835,7 @@ func TestProgramSeatProof(t *testing.T) {
 		return
 	}
 	for what, times := range map[string]int{`"status":"added"`: 1, `"status":"exists"`: 1, `"result":"sent"`: 2, `"result":"sent_before"`: 1,
-		`"code":"program_seat_only"`: 19, `"status":"removed"`: 1} {
+		`"code":"program_seat_only"`: 19, `"code":"E_INSTANCE_NAME_TAKEN"`: 2, `"status":"removed"`: 1} {
 		if got := strings.Count(printed, what); got != times {
 			t.Errorf("the script printed %s %d times, want %d", what, got, times)
 		}

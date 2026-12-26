@@ -11,23 +11,24 @@
  *   <organisation>/programs/<name>/seat.json                          the receipt of its steps, and its settings
  *   <organisation>/programs/<name>/.aweb-standing-seat/               its identity home, with its key
  *   <organisation>/programs/<name>/.aweb-standing-seat/program.json   the mark: making, ready or removing
+ *   <organisation>/programs/.<name>.ended.json                        the public keys of the name's ended seats
  *
  * The receipt is written before each step, as the kernel writes an agent's, so a run that is killed at any point leaves
  * what the next `add` or `remove` of the name needs to undo it.
  */
 import { randomInt } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { explicitInstanceName } from "./core.mjs";
 import { canonicalDeploymentPath } from "./deployment-path.mjs";
 import { withDirLock } from "./dir-lock.mjs";
 import { oatsError } from "./errors.mjs";
 import { ADMIN, MESSAGING, readOrganisation } from "./organisation.mjs";
-import { namesIn, runningClient, seatSettings } from "./seat-settings.mjs";
+import { NO_MEMBERSHIP, membersOf, runningClient, seatSettings } from "./seat-settings.mjs";
 import { loadLocal } from "./workspace.mjs";
 
 const messaging = (name) => import(new URL(`../oats-package/capabilities/aweb-messaging/lib/${name}.mjs`, import.meta.url).href);
-const [{ SEAT_HOME }, { runNative }, { startSeat }, { retireSeat }] = await Promise.all(["receipt", "native", "seat-start", "seat-retire"].map(messaging));
+const [{ SEAT_HOME, artifactRefs }, { runNative }, { startSeat }, { retireSeat }] = await Promise.all(["receipt", "native", "seat-start", "seat-retire"].map(messaging));
 
 const PROGRAMS = "programs";
 const RECORD = "seat.json";
@@ -65,10 +66,12 @@ function organisationAt(dir) {
   return { file: path, programs: join(realpathSync(dirname(canonicalDeploymentPath(join(dirname(path), "agents")))), PROGRAMS) };
 }
 
+const teamsIn = (file) => readOrganisation(readFileSync(file), file).teams;
+
 /** The team called `label` in the organisation's `file`; the only one when no label is given. */
 function teamOf(file, label) {
   if (label === ADMIN) throw oatsError("E_TEAM_NOT_ELIGIBLE", `a program does not join ${ADMIN}, the team of the people who administer the organisation: name another with --team`);
-  const teams = readOrganisation(readFileSync(file), file).teams.filter((team) => team.name !== ADMIN);
+  const teams = teamsIn(file).filter((team) => team.name !== ADMIN);
   const names = teams.map((team) => team.name).join(", ");
   if (!teams.length) throw oatsError("E_TEAM_NOT_ELIGIBLE", `${file} has no team but ${ADMIN}, which a program does not join`);
   if (label === undefined) {
@@ -125,6 +128,29 @@ const shown = ({ home, record: { name, team, person } }) => ({
   identity_home: join(home, SEAT_HOME), key: join(home, SEAT_HOME, "signing.key"),
 });
 
+const endedFile = (home) => join(dirname(home), `.${basename(home)}.ended.json`);
+const endedKeys = (home) => { const keys = readJson(endedFile(home))?.keys; return Array.isArray(keys) ? keys : []; };
+
+/** Keep the public key of the seat at `home`, whose folder goes: by it the next `add` of the name knows that a member
+ *  who left was this program. A seat that asked for no admission was no member, and has none to keep. */
+function keepEndedKey(home) {
+  const key = readJson(artifactRefs(home).intent("admit"))?.seat?.did_key;
+  if (typeof key === "string") writeRecord(endedFile(home), { v: VERSION, keys: [...new Set([...endedKeys(home), key])] });
+}
+
+/** Refuse the name of the program at `home` when the person could take its mail for somebody else's: when it is, or
+ *  was, the name of a person or an agent in a team of `file` that the person is in. Its own ended seats do not count. */
+function ensureOwnName({ file, home, team, person }) {
+  const name = basename(home), own = endedKeys(home);
+  for (const { name: label, teamId } of teamsIn(file)) {
+    const { members, why, code } = membersOf(teamId, person);
+    if (code === NO_MEMBERSHIP && teamId !== team.teamId) continue; // No mail of that team comes to them.
+    if (why) throw oatsError("E_TEAM_MEMBERSHIP", `the names taken in ${label} could not be read: ${why}`);
+    const other = members.find((m) => [m.alias, m.member_address?.split("/").pop()].some((taken) => taken?.toLowerCase() === name) && !(m.revoked_at && own.includes(m.member_did_key)));
+    if (other) throw oatsError("E_INSTANCE_NAME_TAKEN", `${name} ${other.revoked_at ? "was" : "is"} the name of a member of ${label}, and a program's mail must not read as somebody else's: choose another name`);
+  }
+}
+
 /** End the seat at `home` and delete its folder: null, or why it could not be ended, and then the folder stays, and the
  *  seat sends nothing. It may run again, and goes on where it stopped. */
 function undo({ home, record }) {
@@ -137,6 +163,7 @@ function undo({ home, record }) {
     if (!meta.retired && meta.reason !== "nothing-to-delete") return String(warning ?? meta.reason).replace(/^aweb\.messaging: /, "");
     // The service's invitation, which the seat had not spent, is a bearer token outside the home.
     if (settings.hosted_invitation_file) rmSync(settings.hosted_invitation_file, { force: true });
+    keepEndedKey(home);
   }
   rmSync(home, { recursive: true, force: true });
   return null;
@@ -165,7 +192,7 @@ export function addProgram({ dir, name, team: label }) {
     }
     // Who, where and how the team admits: the same three checks as a start of an agent.
     const { settings, person } = seatSettings({ slots: { messaging: MESSAGING }, defaultTeam: { team: team.teamId } });
-    if (namesIn(team.teamId, person, { past: false }).includes(name)) throw oatsError("E_INSTANCE_NAME_TAKEN", `${name} is the name of a member of ${team.name}: choose another`);
+    ensureOwnName({ file, home, team, person });
 
     const record = { v: VERSION, name, team: { name: team.name, id: team.teamId }, person: person.did_aw, settings, receipt: {} };
     const keep = (receipt) => { record.receipt = receipt; writeRecord(join(home, RECORD), record); };
