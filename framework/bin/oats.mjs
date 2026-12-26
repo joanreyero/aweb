@@ -2358,7 +2358,7 @@ async function programCmd() {
   if (verb === "remove") return console.log(`Removed ${answer.name}: its membership ended, and its folder and key are deleted.`);
   if (verb === "list") {
     if (!answer.programs.length) return console.log("There is no program here. Add one with: aweb program add <name>");
-    for (const p of answer.programs) console.log(`${p.name}  ${p.team ?? "?"}  ${p.state}  ${p.team ? `added by ${p.added_by_agent ?? "no agent"}  ` : ""}${shortPath(p.home)}${p.why ? `\n  ${terminalText(p.why)}` : ""}`);
+    for (const p of answer.programs) console.log(`${p.name}  ${p.team ?? "?"}  ${p.state}  ${p.team ? `added by ${terminalText(p.added_by_agent ?? "no agent")}  ` : ""}${shortPath(p.home)}${p.why ? `\n  ${terminalText(p.why)}` : ""}`);
     return;
   }
   console.log(`${answer.status === "added" ? "Added" : "There already"}: the program ${answer.name}, in the team ${answer.team}. It only sends mail to you (${answer.person}).`);

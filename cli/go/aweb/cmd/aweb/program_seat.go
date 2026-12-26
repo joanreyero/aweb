@@ -217,6 +217,13 @@ func startsWith(cmd *cobra.Command, word string) bool {
 	return cmd.Name() == word || cmd.HasAlias(word)
 }
 
+// given reports whether cmd's flag called name has a value that turns it on:
+// --name=false and --name= do not.
+func given(cmd *cobra.Command, name string) bool {
+	flag := cmd.Flags().Lookup(name)
+	return flag != nil && flag.Changed && flag.Value.String() != "" && flag.Value.String() != "false"
+}
+
 // checkCommand refuses cmd, with its parsed flags, when the seat may not run it.
 func (s programSeat) checkCommand(cmd *cobra.Command) error {
 	if help, err := cmd.Flags().GetBool("help"); err == nil && help {
@@ -224,7 +231,7 @@ func (s programSeat) checkCommand(cmd *cobra.Command) error {
 	}
 	path := cmd.CommandPath()
 	if s.program != nil && s.program.State != standinghome.ProgramReady {
-		if step, ok := programSeatPlumbing[path]; ok && cmd.Flags().Changed(step) {
+		if step, ok := programSeatPlumbing[path]; ok && given(cmd, step) {
 			return nil
 		}
 	}
@@ -245,7 +252,7 @@ func (s programSeat) checkCommand(cmd *cobra.Command) error {
 	case "aweb mail send":
 		return s.notReady()
 	case "aweb mail threads":
-		if !cmd.Flags().Changed("started") {
+		if !given(cmd, "started") {
 			return s.only("%s without --started", path)
 		}
 		return s.notReady()

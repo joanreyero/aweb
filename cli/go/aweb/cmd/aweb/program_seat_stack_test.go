@@ -890,6 +890,8 @@ func TestAProgramSaysWhichAgentAddedIt(t *testing.T) {
 		"its session":   {w.founder.directory, "OATS_INSTANCE_HOME=" + agent, "reviewer-1", "added by reviewer-1"},
 		"its identity":  {w.founder.directory, standinghome.EnvVar + "=" + filepath.Join(agent, programSeatHome), "reviewer-1", "added by reviewer-1"},
 		"no known home": {w.founder.directory, "OATS_INSTANCE=reviewer-2", "reviewer-2", "added by reviewer-2"},
+		// The name is the agent's own word: the list spells out what a terminal would obey.
+		"a name with control characters": {w.founder.directory, "OATS_INSTANCE=r\x1b[2K\rx", "r\x1b[2K\rx", `added by r\u{1b}[2K\u{d}x`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := w.command("program", "add", "reminders", "--json")

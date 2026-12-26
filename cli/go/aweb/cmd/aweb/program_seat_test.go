@@ -119,6 +119,10 @@ func TestAProgramsSeatRunsOnlyWhatIsOnItsList(t *testing.T) {
 	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "an-app", "run")
 	// Its threads are the ones that it started.
 	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "mail", "threads")
+	for _, off := range []string{"false", "0", "f", "FALSE"} {
+		programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "mail", "threads", "--started="+off)
+		programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "mail", "threads", "--started", "--started="+off)
+	}
 	// A flag that turns a refused one off is refused as well: it is not on the list.
 	programRefuses(t, codeProgramSeatOnly, "--identity-home", root, "mail", "send", "--to", "person", "--subject", "S", "--body", "B", "--human=")
 
@@ -269,9 +273,12 @@ func TestTheGuardLetsTheStepsOfASeatRunUntilItIsReady(t *testing.T) {
 			if err := checkProgramSeat(words); err == nil {
 				t.Errorf("%s: %s without --%s is let through", state, path, flag)
 			}
-			value := "x"
+			value, off := "x", ""
 			if flag == "retire-member" {
-				value = "true"
+				value, off = "true", "false"
+			}
+			if err := checkProgramSeat(append(slices.Clone(words), "--"+flag+"="+off)); err == nil {
+				t.Errorf("%s: %s --%s=%s is let through", state, path, flag, off)
 			}
 			err := checkProgramSeat(append(words, "--"+flag+"="+value))
 			if state == standinghome.ProgramReady {
