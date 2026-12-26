@@ -272,3 +272,18 @@ func TestAProgramsSeatWritesNoLineOfAThread(t *testing.T) {
 		t.Errorf("a refused line made %d requests", n)
 	}
 }
+
+// When the retirement of a seat has to run again, it names the command by
+// which a person ends that seat.
+func TestTheRetirementOfAProgramNamesItsOwnCommand(t *testing.T) {
+	root, _ := programHome(t, standinghome.ProgramRemoving)
+	if got := (&retirement{home: resolvedHome(t, root)}).command(); got != "aweb program remove" {
+		t.Errorf("a program's seat: %s", got)
+	}
+	if err := os.Remove(filepath.Join(root, standinghome.ProgramFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := (&retirement{home: resolvedHome(t, root)}).command(); got != "aweb retire" {
+		t.Errorf("an agent's seat: %s", got)
+	}
+}

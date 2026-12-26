@@ -676,6 +676,48 @@ func killedProgramAdds(t *testing.T, done bool) {
 	}
 }
 
+// A program's seat ends with its machine: the service refuses it once the
+// machine is removed. `aweb program remove` still ends its membership, and on
+// the machine, added again, the name makes a new seat.
+func TestAProgramsSeatEndsWithItsMachine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx)
+	var seat programSeatAnswer
+	w.program(t, &seat, "add", "reminders")
+	mail := []string{"mail", "send", "--to", "founder", "--subject", "Reminders", "--body", "Hello"}
+	w.as(t, seat.IdentityHome, mail...).ok(t, &programThread{})
+
+	resolver := w.founder.stack.TXTResolver()
+	defer withTeamServiceResolver(resolver)()
+	yes := func(string) (bool, error) { return true, nil }
+	terminal := func() error { return nil }
+	t.Chdir(canonicalDir(t))
+	if out, err := executeMachineRemove(ctx, machineRemover{Terminal: terminal, Confirm: yes}, resolver); err != nil || out.Status != "removed" {
+		t.Fatalf("remove the machine: %+v, %v", out, err)
+	}
+	t.Chdir(processDirectory)
+	if run := w.as(t, seat.IdentityHome, mail...); run.exit == 0 {
+		t.Fatalf("the seat of a removed machine sent a mail: %s", run.stdout)
+	}
+
+	w.program(t, &struct{}{}, "remove", "reminders")
+	requireNoFile(t, seat.Home)
+
+	selection, _ := selectedFounder(t, w.founder)
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal, person.Confirm = terminal, yes
+	if machine, err := executeMachineAdd(ctx, person, selection.Registry, resolver); err != nil || machine.Status != "added" {
+		t.Fatalf("add the machine again: %+v, %v", machine, err)
+	}
+	var again programSeatAnswer
+	w.program(t, &again, "add", "reminders")
+	if again.Status != "added" {
+		t.Fatalf("the program added again: %+v", again)
+	}
+	w.as(t, again.IdentityHome, mail...).ok(t, &programThread{})
+}
+
 // TestProgramSeatProof runs testdata/program-seat-proof.sh, which shows the
 // whole of a program's seat in the shell of a person, and prints what it
 // printed:
