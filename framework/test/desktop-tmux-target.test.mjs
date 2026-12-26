@@ -14,7 +14,7 @@ import { tmpdir as systemTmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmuxAttachTarget, openTerm, sweepViewers, viewerTables, listedTables, LOCKED_TABLE_BINDINGS, LOCKED_PREFIX_BINDINGS, PREFIX_KEY, PREFIX_TABLE_SUFFIX } from "../packages/desktop/tmux-target.mjs";
-import { tmuxForwardsBoundKey } from "../packages/desktop/local-tmux-io.mjs";
+import { tmuxForwardsBoundKey, tmuxReadsPasteMarks } from "../packages/desktop/local-tmux-io.mjs";
 import * as kernelViewer from "../lib/session-viewer.mjs";
 import { isolateSessionEnvironment, isolatedTmuxTmpdir } from "./helpers/host-fixture.mjs";
 
@@ -77,6 +77,7 @@ const fakeIo = (calls, opts = {}) => ({
   },
   spawnPty: (t, c, r) => { calls.push(["spawn", t, c, r]); if (opts.spawnFails) throw new Error("pty failed"); return opts.pty ?? {}; },
   forwardsBoundKey: () => opts.forwardsBoundKey ?? true,
+  readsPasteMarks: () => opts.readsPasteMarks ?? true,
   uniqueName: () => "oatsdesk-test-1",
 });
 /** The viewer's own two key tables (#1502), named after its session and bound once, as it is made: its
@@ -367,6 +368,14 @@ test("openTerm (#1502): below tmux 3.3 (or an unknown version) there is no C-b b
   assert.ok(!none.some(call => call.includes("C-b")), "an io that cannot say has no C-b");
 });
 
+test("openTerm: where tmux does not read a paste's marks (before 3.4, or an io that cannot say), its guess at a paste stays", () => {
+  for (const io of [(calls) => fakeIo(calls, { readsPasteMarks: false }), (calls) => { const { readsPasteMarks, ...without } = fakeIo(calls); return without; }]) {
+    const calls = [];
+    openTerm({ session: "s", window: "w" }, io(calls));
+    assert.ok(calls.some(call => call.includes("key-table")) && !calls.some(call => call.includes("assume-paste-time")));
+  }
+});
+
 test("openTerm (#1502): the viewer's tables are its own, named after it, and bound once: nothing is listed, emptied or removed", () => {
   const calls = [];
   const r = openTerm({ session: "s", window: "w" }, fakeIo(calls));
@@ -446,8 +455,10 @@ test("pinned to the kernel's viewer (#1502): the same bindings, the same C-b tab
     "tmux 4.0", "tmux next-3.3", "tmux next-3.2", "tmux next-3.6", "tmux 10.1-rc", "tmux master", "tmux openbsd-7.4", "not tmux 3.4",
     "tmux 3.4\n", "  tmux 3.5  ", "tmux", "3.4", "", undefined, null, 3.4]) {
     assert.equal(tmuxForwardsBoundKey(version), kernelViewer.tmuxForwardsBoundKey(version), JSON.stringify(version));
+    assert.equal(tmuxReadsPasteMarks(version), kernelViewer.tmuxReadsPasteMarks(version), JSON.stringify(version));
   }
   assert.equal(tmuxForwardsBoundKey("tmux 3.3"), true); assert.equal(tmuxForwardsBoundKey("tmux 3.2a"), false);
+  assert.equal(tmuxReadsPasteMarks("tmux 3.4"), true); assert.equal(tmuxReadsPasteMarks("tmux 3.3a"), false);
 });
 
 test("live tmux: real wheel events through an attached pty client — installed binding enters copy mode and scrolls; the viewer's own table holds only the approved keys", async (t) => {
@@ -536,6 +547,7 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
   const probe = spawnSync("tmux", ["-V"], { encoding: "utf8" });
   if (probe.error || probe.status !== 0) return t.skip("tmux not available");
   if (!tmuxForwardsBoundKey(probe.stdout)) return t.skip(`${probe.stdout.trim()}: before 3.3 the viewer has no C-b table`);
+  const marks = tmuxReadsPasteMarks(probe.stdout);
   let ptyMod;
   try {
     ptyMod = createRequire(join(RENDERER_PKG, "package.json"))("node-pty");
@@ -561,6 +573,7 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
     tmux: (args) => T(args),
     tmuxOut: (args) => T(args, true),
     forwardsBoundKey: () => tmuxForwardsBoundKey(T(["-V"], true)),
+    readsPasteMarks: () => marks,
     spawnPty: spawn,
   });
   const tableKeys = (name) => T(["list-keys"], true).split("\n").filter(line => new RegExp(`-T ${name}\\s`).test(line))
@@ -569,6 +582,8 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
   try {
     T(["new-session", "-d", "-s", "src", "-n", "instA", "sh"]);
     T(["new-window", "-t", "=src", "-n", "instB", "sh"]);
+    // Before 3.4 the viewer leaves tmux's guess at a paste on: the keys below are typed in one piece.
+    if (!marks) T(["set-option", "-g", "assume-paste-time", "0"]);
     T(["send-keys", "-t", "=src:=instA", "seq 1 200", "Enter"]);
     // More history than the pane is high.
     await until(() => Number(T(["display-message", "-p", "-t", "=src:=instA", "#{history_size}"], true)) > 100, true, "the shell wrote its lines");
@@ -604,6 +619,12 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
     const screen = () => T(["capture-pane", "-p", "-t", "=src:=instA"], true);
     client.write("x\x02n\x02c\x02l\x021\x02\x02\r");
     await until(() => screen().split("\n").at(-1), "x^Bn^Bc^Bl^B1^B^B", "the agent read x, C-b n, C-b c, C-b l, C-b 1 and C-b C-b");
+    // A paste is text for the agent, whatever is in it: C-b [ in one enters no copy mode.
+    if (marks) {
+      client.write("\x1b[200~p\x02[q\x1b[201~\r");
+      await until(() => screen().split("\n").at(-1), "p^B[q", "the agent read the paste");
+      assert.equal(mode(), "0");
+    }
     assert.deepEqual(T(["list-windows", "-t", `=${r.viewer}`, "-F", "#{window_name}"], true).split("\n"), ["instA"], "the viewer still holds only its linked window");
     assert.equal(T(["list-clients", "-F", "#{client_session}"], true), r.viewer, "the client never left the viewer");
     assert.equal(keyTable(), table);
