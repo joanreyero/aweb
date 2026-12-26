@@ -112,6 +112,7 @@ test("openTerm: linked-window viewer built in order, keys locked, pty attaches t
     ["tmux", "set-option", "-t", "oatsdesk-test-1", "prefix", "None"],         // key lock: no prefix → no window-management ops
     ["tmux", "set-option", "-t", "oatsdesk-test-1", "prefix2", "None"],
     ["tmux", "set-option", "-t", "oatsdesk-test-1", "key-table", "oatsdesk-test-1"], // its own table, named after it (#1502)
+    ["tmux", "set-option", "-t", "oatsdesk-test-1", "assume-paste-time", "0"], // keys that come in one piece are keys, not a paste
     ...LOCKED_TABLE_BINDINGS.map((b) => ["tmux", "bind-key", "-T", "oatsdesk-test-1", ...b]), // provisioned wheel, drag and Shift+PgUp bindings
     ...PREFIX_CALLS,                                                            // C-b [ scrolls back; C-b then any other key reaches the agent
     ["tmux", "set-option", "-t", "oatsdesk-test-1", "mouse", "on"],            // wheel events reach tmux
@@ -549,7 +550,12 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
     if (r.status !== 0) throw new Error(`tmux ${args.join(" ")} failed: ${r.stderr}`);
     return out ? r.stdout.trim() : undefined;
   };
-  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  /** Waits until `read()` gives `want`, and says what it gave last when that never comes. */
+  const until = async (read, want, what) => {
+    let last = read();
+    for (const end = Date.now() + 20_000; last !== want && Date.now() < end; last = read()) await new Promise((ok) => setTimeout(ok, 25));
+    assert.equal(last, want, what);
+  };
   const io = (spawn) => ({
     preflight: (target) => T(["list-panes", "-t", target]),
     tmux: (args) => T(args),
@@ -564,41 +570,40 @@ test("live tmux (#1502): through a real attached client, C-b [ and Shift+PgUp sc
     T(["new-session", "-d", "-s", "src", "-n", "instA", "sh"]);
     T(["new-window", "-t", "=src", "-n", "instB", "sh"]);
     T(["send-keys", "-t", "=src:=instA", "seq 1 200", "Enter"]);
-    await sleep(800); // more history than the pane is high
+    // More history than the pane is high.
+    await until(() => Number(T(["display-message", "-p", "-t", "=src:=instA", "#{history_size}"], true)) > 100, true, "the shell wrote its lines");
     const r = openTerm({ session: "src", window: "instA", cols: 80, rows: 24 },
       io((target, cols, rows) => ptyMod.spawn("tmux", ["-S", sock, "attach-session", "-t", target], { name: "xterm-256color", cols, rows, env: process.env })));
     client = r.pty;
-    await sleep(1200); // client attached
     const [table, prefixTable] = viewerTables(r.viewer);
     const mode = () => T(["display-message", "-p", "-t", r.viewer, "#{pane_in_mode}"], true);
     const keyTable = () => T(["list-clients", "-F", "#{client_key_table}"], true);
+    await until(keyTable, table, "the client is attached, and reads the viewer's own table");
     assert.equal(mode(), "0");
-    assert.equal(keyTable(), table, "the client reads the viewer's own table");
     assert.deepEqual(tableKeys(prefixTable), ["Any", "MouseDrag1Pane", "S-PPage", "WheelUpPane", "["], "its own C-b table: the approved keys only");
 
     // C-b [ enters copy mode; the agent reads nothing.
     client.write("\x02[");
-    await sleep(600);
-    assert.equal(mode(), "1", "C-b [ entered copy mode");
-    client.write("q"); await sleep(400);
-    assert.equal(mode(), "0", "q left it");
+    await until(mode, "1", "C-b [ entered copy mode");
+    client.write("q");
+    await until(mode, "0", "q left it");
     assert.equal(keyTable(), table, "back in the locked table after the one key");
 
     // Shift+PgUp, as the Desktop's key path writes it (CSI 5;2 ~): copy mode, a page up.
     client.write("\x1b[5;2~");
-    await sleep(600);
-    assert.equal(mode(), "1", "Shift+PgUp entered copy mode");
+    await until(mode, "1", "Shift+PgUp entered copy mode");
     assert.ok(Number(T(["display-message", "-p", "-t", r.viewer, "#{scroll_position}"], true)) > 0, "and scrolled back a page");
-    client.write("q"); await sleep(400);
-    assert.equal(mode(), "0");
+    client.write("q");
+    await until(mode, "0", "q left it");
 
-    // C-b then any other key: both keys reach the agent, as typed; nothing navigates.
+    // C-b then any other key: both keys reach the agent, as typed; nothing navigates. They come in one
+    // piece, as after a slow line: tmux took the third key and those after it for a paste, and of
+    // `x C-b n` the agent read `xn`.
     T(["send-keys", "-t", "=src:=instA", "clear; cat -v", "Enter"]);
-    await sleep(500);
-    client.write("\x02n\x02c\x02l\x021\x02\x02\r");
-    await sleep(800);
-    const screen = T(["capture-pane", "-p", "-t", "=src:=instA"], true);
-    assert.match(screen, /\^Bn\^Bc\^Bl\^B1\^B\^B/, `the agent read C-b n, C-b c, C-b l, C-b 1 and C-b C-b:\n${screen}`);
+    await until(() => T(["display-message", "-p", "-t", "=src:=instA", "#{pane_current_command}"], true), "cat", "the agent reads");
+    const screen = () => T(["capture-pane", "-p", "-t", "=src:=instA"], true);
+    client.write("x\x02n\x02c\x02l\x021\x02\x02\r");
+    await until(() => screen().split("\n").at(-1), "x^Bn^Bc^Bl^B1^B^B", "the agent read x, C-b n, C-b c, C-b l, C-b 1 and C-b C-b");
     assert.deepEqual(T(["list-windows", "-t", `=${r.viewer}`, "-F", "#{window_name}"], true).split("\n"), ["instA"], "the viewer still holds only its linked window");
     assert.equal(T(["list-clients", "-F", "#{client_session}"], true), r.viewer, "the client never left the viewer");
     assert.equal(keyTable(), table);

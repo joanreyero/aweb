@@ -128,6 +128,7 @@ test("without a detach key the viewer's tmux calls are exactly these, in this or
     ["set-option", "-t", name, "prefix2", "None"],
     ["-V"],
     ["set-option", "-t", name, "key-table", name],
+    ["set-option", "-t", name, "assume-paste-time", "0"],
     ["set-option", "-t", name, "status", "on"],
     ["set-option", "-t", name, "status-format[0]", "Shift+PgUp to scroll back"],
     ["set-option", "-t", name, "detach-on-destroy", "on"],
@@ -169,6 +170,7 @@ test("with a detach key the viewer reads a table of its own, named as its sessio
       ["set-option", "-t", name, "prefix2", "None"],
       ["-V"],
       ["set-option", "-t", name, "key-table", name],
+      ["set-option", "-t", name, "assume-paste-time", "0"],
       ["set-option", "-t", name, "status", "off"],
       ["set-option", "-t", name, "detach-on-destroy", "on"],
       ["unbind-key", "-a", "-q", "-T", name],
@@ -308,6 +310,7 @@ test("the C-b table only where tmux forwards a bound key (tmux 3.3: send-keys wi
   assert.deepEqual(on.calls.slice(on.calls.findIndex((c) => c[0] === "-V")), [
     ["-V"],
     ["set-option", "-t", name, "key-table", name],
+    ["set-option", "-t", name, "assume-paste-time", "0"],
     ["set-option", "-t", name, "status", "on"],
     ["set-option", "-t", name, "status-format[0]", VIEWER_SCROLL_HINT],
     ["set-option", "-t", name, "detach-on-destroy", "on"],

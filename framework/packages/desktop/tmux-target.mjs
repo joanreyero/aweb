@@ -247,6 +247,9 @@ export function openTerm(spec, io) {
     io.tmux(["set-option", "-t", viewer, "prefix", "None"]);
     io.tmux(["set-option", "-t", viewer, "prefix2", "None"]);
     io.tmux(["set-option", "-t", viewer, "key-table", table]);
+    // No guess that fast keys are a paste, as in the kernel's viewer (lib/session-viewer.mjs): tmux
+    // before 3.7 sent keys that came in one piece past the tables, and the agent lost a C-b.
+    io.tmux(["set-option", "-t", viewer, "assume-paste-time", "0"]);
     for (const binding of LOCKED_TABLE_BINDINGS) {
       io.tmux(["bind-key", "-T", table, ...binding]);
     }

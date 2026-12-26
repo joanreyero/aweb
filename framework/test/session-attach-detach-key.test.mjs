@@ -95,14 +95,11 @@ process.stdout.write("pane-ready:");
 const grabbingProgram = join(base, "agent-pane-mouse.mjs");
 writeFileSync(grabbingProgram, readFileSync(paneProgram, "utf8").replace('process.stdout.write("pane-ready:");', 'process.stdout.write("\\u001b[?1000h\\u001b[?1006hpane-ready:");'));
 tmuxOn(AGENTS, "new-session", "-d", "-s", SESSION, "-n", "hq", "-x", "120", "-y", "40", "-c", base, "cat");
-// press() sends a whole key sequence at once. Before 3.7, tmux takes keys it handles less than
-// `assume-paste-time` (1 ms) apart for a paste and, from the third key, gives them to the pane
-// without reading any key table: 3.4 as keys, 3.6 as the terminal's bytes (Up is `^[OA` from a
-// terminal in keypad mode). tmux 3.7 no longer guesses for a terminal that brackets its pastes, as
-// TERM does. Off, every key pressed here goes through the viewer's tables on every tmux, whatever
-// its timing. Typed keys that reach tmux buffered (a slow link) can still meet the guess on 3.6:
-// that is tmux's, with or without a viewer (tmux/tmux#5031), not what these tests check (#1735).
-tmuxOn(AGENTS, "set-option", "-g", "assume-paste-time", "0");
+// press() sends a whole key sequence at once, as keys arrive that a slow line held back. Before 3.7, tmux
+// takes keys it handles less than `assume-paste-time` (1 ms) apart for a paste and, from the third key,
+// gives them to the pane without reading any key table (#1735, tmux/tmux#5031). The viewer turns that
+// guess off for its own session, so nothing here does it for the server: every key pressed goes through
+// the viewer's tables on every tmux.
 // The terminals. A pane stays after its command so that a failure can show what it printed.
 tmuxOn(TERM, "new-session", "-d", "-s", "term", "-n", "hold", "-x", "120", "-y", "40", "-c", base, "cat");
 tmuxOn(TERM, "set-option", "-g", "remain-on-exit", "on");
@@ -277,10 +274,11 @@ for (const order of ["keyed, then plain", "plain, then keyed"]) {
     assert.equal(plain.isAttached(), true);
     assert.equal(plain.status(), null);
 
-    // The key in the keyed viewer: that client leaves, its agent never reads the key.
-    keyed.press("C-\\");
+    // The key in the keyed viewer: that client leaves, its agent never reads the key, also when the key
+    // comes in one piece with the keys before it.
+    keyed.press("y", "z", "C-\\");
     assert.equal(await keyed.ended(), SESSION_DETACHED_EXIT, keyed.shows());
-    assert.equal(typed(keyedAgent), "^Bd", "the key is taken from the agent's input");
+    await waitUntil(() => typed(keyedAgent) === "^Bdyz", `the key is taken from the agent's input (it read ${JSON.stringify(typed(keyedAgent))})`);
     assert.equal(plain.isAttached(), true, "the other viewer is untouched");
     assert.equal(plain.status(), null);
     assert.deepEqual(viewerSessions(), [plain.session]);
@@ -398,15 +396,16 @@ test("a viewer without a detach key: its status line names its scroll keys; C-b 
   viewer.press("q");
   await waitUntil(() => inMode(a) === "0", "q left copy mode");
   assert.equal(typed(a), "", "the agent read nothing of C-b [ or q");
-  // Every other key after C-b: both keys, in order, nothing lost and no timeout.
-  viewer.press("C-b", "n", "C-b", "c", "C-b", "C-b", "C-b", "Up", "z");
-  await waitUntil(() => typed(a) === "^Bn^Bc^B^B^B^[[Az", `the agent read every key (it read ${JSON.stringify(typed(a))})`);
+  // Every other key after C-b: both keys, in order, nothing lost and no timeout. The key before the first
+  // C-b makes the key after it the third of one piece, which tmux took for a paste (the C-b was lost).
+  viewer.press("x", "C-b", "n", "C-b", "c", "C-b", "C-b", "C-b", "Up", "z");
+  await waitUntil(() => typed(a) === "x^Bn^Bc^B^B^B^[[Az", `the agent read every key (it read ${JSON.stringify(typed(a))})`);
   // C-b then the wheel: the C-b reaches the agent, and the wheel scrolls as it does alone.
   viewer.press("C-b"); viewer.send(WHEEL_UP);
   await waitUntil(() => inMode(a) === "1", `the wheel after C-b put the pane in copy mode; the terminal shows: ${viewer.shows()}`);
   viewer.press("q");
   await waitUntil(() => inMode(a) === "0", "q left copy mode");
-  assert.equal(typed(a), "^Bn^Bc^B^B^B^[[Az^B");
+  assert.equal(typed(a), "x^Bn^Bc^B^B^B^[[Az^B");
   // The lock: the viewer keeps one window, and its agent's window ending ends it.
   assert.deepEqual(lines(tmuxOn(AGENTS, "list-windows", "-t", `=${viewer.session}`, "-F", "#{window_name}")), [a.name]);
   assert.equal(viewer.isAttached(), true);

@@ -232,6 +232,12 @@ export function prepareSessionViewer(target, { exec = execFileSync, detachKey, s
     const probe = probeTmux(exec, run);
     prefixed = locked && probe.forwards;
     run(["set-option", "-t", viewer, "key-table", table]);
+    // By default tmux takes keys that come within 1 ms of each other for a paste, from the third one
+    // on, and sends them to the pane past every key table. Keys that a slow line held back come so: of
+    // `x C-b c` in one piece, C-b still switched the table and c went past it, so the agent read `xc`,
+    // without the C-b; and it read a detach key, or Shift+PageUp. A real paste needs no guess: the
+    // terminal marks it (bracketed paste), and tmux 3.7 and later do not guess for such a terminal.
+    run(["set-option", "-t", viewer, "assume-paste-time", "0"]);
     // The viewer shows one agent, so a status line would only repeat its name: a keyed viewer has
     // none. The locked viewer's status line is its scroll keys, which a person can find nowhere
     // else (#1502 part D); it takes the client's last row. Session-scoped on the temporary
