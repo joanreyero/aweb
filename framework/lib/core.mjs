@@ -6751,6 +6751,12 @@ function worktreeAdminMissing(work) {
   if (!path) return true;
   return !existsSync(join(resolve(work, path), "HEAD"));
 }
+/** Whether work/ holds what Git has in a work tree before the tree's entry has its HEAD: nothing, or
+ *  the gitfile alone. Git writes no file of the repository until then, so there is no work in it. */
+function onlyBegunByGit(work) {
+  try { return lstatSync(work).isDirectory() && readdirSync(work, { withFileTypes: true }).every((entry) => entry.name === ".git" && entry.isFile()); }
+  catch { return false; }
+}
 /** A repository's status as Git printed it, as bytes. A path that is not
  *  UTF-8 is in there as it is: the work state compares these bytes
  *  (repositoryGitState). Output that does not decode is not a failure; only
@@ -12004,15 +12010,19 @@ function retireSteps(root, name, o, found, at) {
   // an incomplete item; --force (which removes the home it sits in) refuses before anything runs.
   // (An own tree: a directory of the home under a record that says `worktree` is no worktree that lost
   // its entry. It is copied and removed with the home, #962.)
-  const orphanedWork = workIs.is === "own-tree" && meta.work === "worktree" && existsSync(workPath) && worktreeAdminMissing(workPath);
+  const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
+  const entryMissing = workIs.is === "own-tree" && meta.work === "worktree" && existsSync(workPath) && worktreeAdminMissing(workPath);
+  // One that a killed spawn's Git had only begun holds nothing that anybody made: it is removed as
+  // the tree that this retire owes, and it is no orphan.
+  const begunTree = entryMissing && owesWorktree && !!quarantine.inProgress && onlyBegunByGit(workPath);
+  const orphanedWork = entryMissing && !begunTree;
   if (orphanedWork && o.force) {
     throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the work directory ${workPath} has no git admin entry in ${meta.repo ?? "its repository"}, so retiring the home would delete it with whatever it holds; move it out or delete it by hand, then retire again; nothing was run or removed`);
   }
   const orphanItem = orphanedWork ? `git worktree ${workPath}: its admin entry is missing; the directory is kept — move it out or delete it by hand, then retire again` : null;
-  const inspectableWorktree = isWorktree && !orphanedWork;
+  const inspectableWorktree = isWorktree && !entryMissing;
   // First inspection is non-destructive. Only after it succeeds may OATS quiesce
   // the managed harness; recovery copying never races a live managed Pi.
-  const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
   const recordedBranch = quarantine ? { repo: meta.repo, branch: meta.branch } : undefined;
   // Whether this retire removes the worktree, when it gets to that step.
   const worktreeRemoval = { removes: !!(o.discardWorktree || owesWorktree), repo: workMeta.repo };
@@ -12023,7 +12033,7 @@ function retireSteps(root, name, o, found, at) {
   // `readWorkBytes`: whether the worktree's bytes are likely to be read right after this inspection,
   // so that it takes them in its own read (worktreeDigests). A guess either way costs time, never a proof.
   const inspect = (disclosure, readWorkBytes = false) => {
-    try { return inspectRetirementWork(found.home, workPath, inspectableWorktree, { recordedBranch, worktreeRemoval, directory, directoryMode, link, instance: name, orphanedWork, disclosure, readWorkBytes }); }
+    try { return inspectRetirementWork(found.home, workPath, inspectableWorktree, { recordedBranch, worktreeRemoval, directory, directoryMode, link, instance: name, orphanedWork: entryMissing, disclosure, readWorkBytes }); }
     catch (e) { throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `${disclosure}.`, `could not inspect the home of ${name} or its work`); }
   };
   const initialObservation = inspect(nothingYet());
@@ -12594,7 +12604,7 @@ function retireSteps(root, name, o, found, at) {
       // HEAD as it is now against HEAD as the final inspection read it: a
       // worktree whose HEAD moved since is not removed, and nothing else is
       // done. Whatever moved it may have made a commit only it reaches.
-      if (existsSync(workPath)) {
+      if (existsSync(workPath) && !begunTree) {
         let now;
         try { now = worktreeHead(workPath); }
         catch (e) { throw oatsError("E_WORK_INSPECTION_FAILED", `${e.message}. The worktree was not removed.${alreadyDone()} The home and the worktree are kept, and so is any recovery the retire wrote; retry the retire.`); }
@@ -12618,7 +12628,12 @@ function retireSteps(root, name, o, found, at) {
           // Git locks a tree while it makes it ("initializing"), and one that is killed leaves the
           // lock. The spawn that ran this Git is gone, and no process works in the home (above).
           if (quarantine?.inProgress && parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real && r.locked === "initializing")) gitRepoRun(gitDir.dir, ["worktree", "unlock", workPath]);
-          if (present) gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]);
+          if (present && begunTree) {
+            // Git removes no tree whose entry has no HEAD. A file and an empty folder, never a walk.
+            if (!onlyBegunByGit(workPath)) throw new Error("something was written in it since it was inspected");
+            rmSync(join(workPath, ".git"), { force: true });
+            rmdirSync(workPath);
+          } else if (present) gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]);
           gitRepoRun(gitDir.dir, ["worktree", "prune"]);
           if (entryAt(workPath) || parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real)) throw new Error("it is still there after `git worktree remove`");
         } catch (e) {

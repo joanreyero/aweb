@@ -302,7 +302,10 @@ A self-contained package has an `oats.json`:
   - before Git makes the **work tree**, for a `work: worktree` spawn: the
     Git steps `worktree` and `branch` are owed. Git can go on with a checkout
     when its spawn is killed: a retire refuses while a process works in the
-    home, and it unlocks a tree that Git left locked as `initializing`;
+    home, and it unlocks a tree that Git left locked as `initializing`. A
+    `work/` that Git had only begun (empty, or with its `.git` file alone, and
+    no `HEAD` in the tree's entry) is removed too; one that holds anything else
+    without an entry is kept, as in every retire;
   - before its first **spawn hook**, in every work mode, when a capability
     with a spawn hook also has a retire hook. Until the spawn writes its
     final `instance.json`, the home's record is a stub that names neither the

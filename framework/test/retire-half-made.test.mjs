@@ -149,6 +149,36 @@ test("a start that is killed while Git makes its work tree: a retire waits for t
   assert.deepEqual([org.trees(), org.branches()], [0, []], "no tree and no branch is left");
 });
 
+test("a start that is killed while Git writes the first files of its work tree: a retire removes the tree, and keeps one that holds a file", async (t) => {
+  const org = organisation(t), at = (name) => org.home("builder", name), work = (name) => join(at(name), "work");
+  // No hook of Git's runs between these writes. So the start is cut before its Git, a real Git makes the tree, and
+  // what Git writes after the moment of the kill is taken away again: its entry's HEAD is the last (Git 2.56).
+  const entry = ["locked", "gitdir", "commondir"], moments = { folder: [entry.slice(0, 1), []], entry: [entry.slice(0, 2), []], gitfile: [entry, [".git"]], filled: [entry, [".git"]] };
+  const cut = async (name) => {
+    await org.cutAt("builder", name, { fn: "renameSync", arg: 1, path: join(at(name), MARKER), nth: 2, when: "after" });
+    const { branch } = JSON.parse(readFileSync(join(at(name), MARKER), "utf8")).inProgress;
+    git(org.clone, "worktree", "add", "-q", "-b", branch, work(name));
+    const admin = readFileSync(join(work(name), ".git"), "utf8").slice("gitdir: ".length).trim(), [kept, files] = moments[name];
+    writeFileSync(join(admin, "locked"), "initializing");
+    for (const [folder, keep] of [[admin, kept], [work(name), files]]) for (const file of readdirSync(folder)) if (!keep.includes(file)) rmSync(join(folder, file), { recursive: true });
+  };
+  await Promise.all(["folder", "entry"].map(cut));
+  await Promise.all(["gitfile", "filled"].map(cut));
+  assert.equal(org.branches().length, 4);
+
+  // A file that somebody wrote there is nowhere else.
+  const notes = join(work("filled"), "notes.md");
+  writeFileSync(notes, "mine\n");
+  const kept = org.oats("retire", "filled");
+  assert.deepEqual([kept.exit, kept.result.removedDir, readFileSync(notes, "utf8")], [1, false, "mine\n"], JSON.stringify(kept));
+  assert.match(kept.result.rollbackIncomplete[0], /its admin entry is missing; the directory is kept/);
+  assert.equal(org.oats("retire", "filled", "--force").error?.code, "E_WORK_PRESERVATION_FAILED");
+  rmSync(notes);
+
+  for (const name of Object.keys(moments)) org.retires("builder", name, name);
+  assert.deepEqual([org.trees(), org.branches()], [0, []], "no tree and no branch is left");
+});
+
 test("a retire removes an empty folder only as the home of a soul of the organisation, by its name", async (t) => {
   const org = organisation(t), elsewhere = join(org.fx.base, "elsewhere"), instances = dirname(org.home("helper", "x"));
   assert.equal(spawnSync(process.execPath, org.start("helper", "whole"), { cwd: org.dir, env: org.env }).status, 0);
