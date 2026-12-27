@@ -592,9 +592,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         const rules = record.state === "record" && !provided && liveness.running === true && reportsActivity ? { rules: rulesRow(home) } : {};
         const row = { ...recorded, ...claims, home, instance: e.name, ...(record.state === "record" && !herdr && !provided ? { backend: "tmux" } : {}), ...facts, color: readInstanceColor(home), ...topLevelThreadsRow(meta), ...threadStays.row(meta), ...forThreadRow(meta), ...(readInstanceBackground(home) ? { background: true } : {}), ...(readInstancePin(home) ? { pinned: true } : {}), ...(related ? { relatedWork: true } : {}), ...(related?.parent ? { sameWork: true } : {}), ...(identity ? { identity } : {}), ...(meta.launch && typeof meta.launch === "object" ? { launch: redactLaunchRecipe(meta.launch) } : {}), ...(typeof meta.command === "string" ? { command: redactLaunchCommand(meta.command) } : {}), ...liveness, ...(sessionEnd ? { sessionEnd } : {}), waitingOnYou, ...activity, ...rules, board, ...(rollbackIncomplete ? { rollbackIncomplete } : {}), ...(spawnInProgress ? { spawnInProgress } : {}), ...(retirePending ? { retirePending } : {}), ...(retire ? { retire } : {}) };
         // Feature thread-tie: a failure of this home's last start, when one is known (lib/live-state.mjs): a
-        // quarantined home, a start's record that it failed, or a provider launch with no recorded outcome
-        // that no spawn or lifecycle command is making now.
-        liveRows.push({ row, failed: !!rollbackIncomplete || readStartFailed(home) !== null || (provided?.unsettled === true && !spawnInProgress && !lifecycleHeld(home)) });
+        // quarantined home, a home its spawn left empty, a start's record that it failed, or a provider
+        // launch with no recorded outcome that no spawn or lifecycle command is making now.
+        liveRows.push({ row, failed: !!rollbackIncomplete || (record.state === "absent" && isEmptyHome(home)) || readStartFailed(home) !== null || (provided?.unsettled === true && !spawnInProgress && !lifecycleHeld(home)) });
         if (provided?.ask && askProviders) providerAsks.push({ row, home, ...provided.ask, mayEnd: settled, reportsActivity });
         else if (provided?.ask) row.runtimeError = "its session provider was not asked (a listing that asks no provider)";
         // A home OATS stopped: its presence is read with its provider's batch (answerProviderRows).
@@ -636,6 +636,17 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
   return out;
 }
 
+/** The quarantine marker of `home` as it is on disk, a spawn in progress's too: the one beside a
+ *  directory home when there is one, else the home's own; undefined when there is none. */
+export function readQuarantineMarker(home) {
+  const fallback = directoryRollbackPath(home);
+  const path = existsSync(fallback) ? fallback : join(home, ".oats-rollback-incomplete.json");
+  if (!existsSync(path)) return undefined;
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return { reason: "rollback incomplete" }; }
+}
+/** Whether nothing is in the folder `home`: a spawn makes it so, and one killed at once leaves it so. */
+export function isEmptyHome(home) { try { return !readdirSync(home).length; } catch { return false; } }
+
 /** What is beside and in `home` about a retire of it, as its status row reads it (listInstances,
  *  openRetirements): `rollbackIncomplete` (the quarantine marker), `spawnInProgress`,
  *  `retirePending` (the pending marker) and `retire` (retireStateOf). Each is undefined when it
@@ -643,13 +654,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
 export function readRetireFacts(home) {
   // A home retained by an incomplete rollback is NOT a live instance: it
   // is preserved state awaiting cleanup, and must read that way.
-  const fallback = directoryRollbackPath(home);
-  const quarantine = existsSync(fallback) ? fallback : join(home, ".oats-rollback-incomplete.json");
-  let rollbackIncomplete, spawnInProgress;
-  if (existsSync(quarantine)) {
-    try { rollbackIncomplete = JSON.parse(readFileSync(quarantine, "utf8")); }
-    catch { rollbackIncomplete = { reason: "rollback incomplete" }; }
-    // #796: a spawn still running its spawn or worktree hooks keeps a marker that names it
+  let rollbackIncomplete = readQuarantineMarker(home), spawnInProgress;
+  if (rollbackIncomplete) {
+    // #796: a spawn that has not written its record keeps a marker that names it
     // (`inProgress`). While that process is verifiably alive the home is a spawn in
     // progress, not a failed one; otherwise the marker reads as the quarantine. A process whose
     // start cannot be read is not shown in progress either: on a host that never reads it, the

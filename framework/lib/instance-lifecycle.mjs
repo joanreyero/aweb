@@ -7,7 +7,7 @@
  * plan instead of acting on a world the human did not see. Idempotency keys
  * make a retried apply return the first receipt rather than act twice.
  * Unknown is reported as unknown — never as "clean" or "no children". */
-import { retireCleanupAdmission } from "./retire-admission.mjs";
+import { isEmptyStart, retireCleanupAdmission } from "./retire-admission.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -514,7 +514,8 @@ const PLAN_NOT_COPIED_CAP = 16;
  *  always false. */
 export function planRetire(ctx, root, name, { home, force = false } = {}) {
   const me = resolveTarget(ctx, root, name, { home });
-  retireCleanupAdmission(me.home, name, { force }, instanceWork);
+  // (A home that a spawn made and never wrote into has nothing to admit: the retire removes the folder.)
+  if (!isEmptyStart(me.root, me.home)) retireCleanupAdmission(me.home, name, { force }, instanceWork);
   const kids = descendantsOf(me.root, name);
   // Read once, after the lineage: every fact of the plan that the record gives is of this read.
   const recorded = targetRecord(me.home);

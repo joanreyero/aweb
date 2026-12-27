@@ -1,8 +1,8 @@
 // Internal lifecycle admission shared by Remove plans and retire apply.
 // The record and cleanup readers live here; core re-exports only its existing API.
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { directoryRollbackPath, isCapturedHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { directoryRollbackPath, isCapturedHome, isEmptyHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
 import { isPlainObject } from "./session-inspect.mjs";
 import { recordsSessionProvider } from "./session-providers.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
@@ -10,6 +10,8 @@ import { processLiveness } from "./worktree-hooks.mjs";
 import { lifecycleBusy, oatsError } from "./errors.mjs";
 import { WORK_MODES } from "./work-briefing.mjs";
 import { clientCommand } from "./framework-pair.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { findRetirementBaseline } from "./session-receipt.mjs";
 
 /** The work modes spawn accepts (lib/work-briefing.mjs) — also the enum a quarantine cleanup descriptor
  * must satisfy, so the retry cannot skip Git cleanup on an unrecognised value. */
@@ -48,6 +50,9 @@ export function identifiedHomeRecord(home, nothing) {
 export function nonEmptyString(v) { return typeof v === "string" && !!v.trim(); }
 export function usableCleanupDescriptor(marker) {
   const c = marker?.cleanup;
+  // A spawn's own marker, from its home's first moment on: nothing is outstanding until the spawn makes
+  // something outside its home, and it names no capability until their hooks run.
+  const spawning = isPlainObject(marker?.inProgress);
   if (!isPlainObject(c)) return false;
   if (c.version !== QUARANTINE_CLEANUP_VERSION) return false;
   if (!nonEmptyString(c.repo)) return false;
@@ -61,7 +66,7 @@ export function usableCleanupDescriptor(marker) {
   // cleared when the directory is no longer there or has its admin entry back.
   const orphanDebt = c.outstanding?.orphanedWork === true && c.work === "worktree";
   if (c.outstanding?.orphanedWork !== undefined && !orphanDebt) return false;
-  if (!Array.isArray(c.capabilityRuntime) || (!c.capabilityRuntime.length && !directoryDebt && !orphanDebt)) return false;
+  if (!Array.isArray(c.capabilityRuntime) || (!c.capabilityRuntime.length && !directoryDebt && !orphanDebt && !spawning)) return false;
   if (!c.capabilityRuntime.every((cap) => isPlainObject(cap) && nonEmptyString(cap.id))) return false;
   if (!isPlainObject(c.outstanding) || !Array.isArray(c.outstanding.hooks) || !Array.isArray(c.outstanding.git)) return false;
   if (!c.outstanding.hooks.every(nonEmptyString)) return false;
@@ -73,7 +78,7 @@ export function usableCleanupDescriptor(marker) {
   // obligation of zero. Directory preservation is also real debt: the retry's
   // independent-authority inspection and verified snapshots must succeed even
   // when no capability has a retire hook. It is never a Git/shared-work escape.
-  if (!c.outstanding.hooks.length && !c.outstanding.git.length && !directoryDebt && !orphanDebt) return false;
+  if (!c.outstanding.hooks.length && !c.outstanding.git.length && !directoryDebt && !orphanDebt && !spawning) return false;
   // The retry must be ABLE to rerun what it must prove: an outstanding hook whose
   // capability is not in the set could never run, so the quarantine would never
   // clear — and the home would be unremovable without --force.
@@ -90,6 +95,19 @@ export function capturedHomeCapabilities(meta) {
   const intents = isPlainObject(meta?.captured?.hookIntents) ? Object.keys(meta.captured.hookIntents) : [];
   const failures = Array.isArray(meta?.captured?.hookFailures) ? meta.captured.hookFailures.map(failure => failure?.capability).filter(nonEmptyString) : [];
   return [...new Set([...order, ...withMeta, ...intents, ...failures])].sort();
+}
+/** Whether `home` is a home that a spawn made and was killed before it wrote its first file: nothing
+ *  is in it, so nothing names its process, and nothing outside it was made. Only an organisation's own:
+ *  `home` is, by its real path, <root>/<soul>/instances/<name>, `root` the agents folder beside an
+ *  aweb-org.yaml and <soul> a soul that is there. A home that has a receipt was a whole one once, and
+ *  somebody emptied it: what it registered outside may still be there, so it is no such home. */
+export function isEmptyStart(root, home) {
+  try {
+    const instances = dirname(home), soul = dirname(instances);
+    return existsSync(join(dirname(root), ORG_FILE)) && existsSync(join(soul, "soul", "soul.yaml"))
+      && realpathSync(home) === join(realpathSync(root), basename(soul), "instances", basename(home))
+      && isEmptyHome(home) && !existsSync(findRetirementBaseline(home));
+  } catch { return false; }
 }
 /** Read and admit the recorded cleanup before any lifecycle effect. Shared by
  *  Remove plans and every retire apply, including deferred self retirement.
@@ -161,6 +179,9 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
   // record only wins when it is a complete spawn record (repo + work present).
   const liveIsSpawnRecord = !!liveMeta && nonEmptyString(liveMeta.repo) && WORK_MODES.includes(liveMeta.work);
   const meta = liveIsSpawnRecord || !quarantine ? (liveMeta || quarantine?.cleanup || {}) : { ...liveMeta, ...quarantine.cleanup };
+  // A directory home's receipt is written once its work/ is there: before that the home of a spawn that
+  // was killed is read as what it is, a home with perhaps a folder in it, which is copied like any other.
+  if (quarantine?.inProgress && !liveIsSpawnRecord && meta.work === "directory" && !existsSync(findRetirementBaseline(home))) delete meta.work;
   // Compensation metadata is the SPAWN's, from whichever record survived — never
   // a failed retry's report, which says nothing about what still needs undoing.
   if (!liveMeta?.capabilityMeta && quarantine?.cleanup?.capabilityMeta) meta.capabilityMeta = quarantine.cleanup.capabilityMeta;
