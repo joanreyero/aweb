@@ -347,11 +347,23 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 		return err
 	}
 	done, err := refreshAgent(ctx, fw, out, errOut, agent, opts)
-	if err != nil || done == nil || !opts.jsonOutput {
+	if err != nil || done == nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(done)
+	if opts.jsonOutput {
+		if err := json.NewEncoder(out).Encode(done); err != nil {
+			return err
+		}
+	}
+	if done.Status == refreshBehind {
+		return &retainedResult{exit: exitRefreshFailed, message: done.Status}
+	}
+	return nil
 }
+
+// refreshBehind is the status of an agent whose rules stay old after the
+// refresh, whatever else moved: the command then exits 1, as --live does for it.
+const refreshBehind = "behind"
 
 // frameworkRunner runs the build's framework, which was proven once.
 type frameworkRunner struct {
@@ -624,13 +636,13 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 
 	behind := plan.stayedOld()
 	if behind != "" {
-		recordStep("keep", "behind", behind)
+		recordStep("keep", refreshBehind, behind)
 	}
 
 	if !plan.hasChanges() {
 		status := "already_current"
 		if behind != "" {
-			status = "behind"
+			status = refreshBehind
 			recordStep("plan", "nothing to move", "")
 		} else {
 			recordStep("plan", "already current", "")
@@ -759,9 +771,13 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		return nil, err
 	}
 
+	status := "refreshed"
+	if plan.stayedOld() != "" {
+		status = refreshBehind
+	}
 	return &refreshApplyOutput{
 		Agent:        agent,
-		Status:       "refreshed",
+		Status:       status,
 		Stopped:      stopped,
 		Upgraded:     upgraded,
 		Started:      started,
