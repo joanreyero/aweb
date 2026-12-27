@@ -253,6 +253,16 @@ A self-contained package has an `oats.json`:
   hook intents, hook failures or lifecycle marked `*-cleanup-required`,
   proves that no capability's spawn hook ran. Missing
   information proves nothing.
+- <a id="empty-home"></a>**An empty home of an organisation's agent is retired
+  without `--force`.** A spawn that is killed in the moment between its home's
+  folder and the marker leaves the folder empty: nothing outside it was made.
+  `oats retire` removes it, as an empty folder only (`rmdir`), when it is
+  `<organisation>/agents/<soul>/instances/<name>` by its real path, `<soul>`
+  is a soul that is there, and the kernel holds no receipt of the home. A home
+  with a receipt was whole once and somebody emptied it, so it is refused as
+  any home without a record. Nothing in an empty folder names a process: when
+  its spawn still runs, that spawn is refused with `E_PLACEMENT_TAKEN`, and has
+  made nothing.
 - The **escape hatch is `oats retire <instance> --force`**. This includes
   homes spawned before `capabilityRuntime`, captured homes without proof of
   no spawn hooks, a home without a usable record or cleanup descriptor, and
@@ -280,10 +290,19 @@ A self-contained package has an `oats.json`:
   success, and every Git step it records must be re-run and verified. A retry that resolves no
   capabilities — a hand-edited descriptor, or config drift since the spawn — is an
   incomplete cleanup, not a clean one, and the home stays.
-- **A spawn in progress** (0.49.0). A spawn writes the same marker before
-  the first hook whose effects a retire would have to undo, so a parent
-  killed from there on (SIGKILL, a container stop, a dropped connection)
-  leaves a home `oats retire` can clean up:
+- **A spawn in progress** (0.49.0). A spawn writes the same marker as the
+  first file of its home, and again before each step whose effects a retire
+  would have to undo, so a parent killed from there on (SIGKILL, a container
+  stop, a dropped connection) leaves a home `oats retire` can clean up:
+  - as its home's **first file**, in every work mode and for every soul. The
+    spawn has made nothing outside the home then: `outstanding` is empty, and
+    `capabilityRuntime` names no capability, so a retire runs no hook. (Before
+    this, a spawn that was killed ahead of its hooks, or whose capabilities
+    have no retire hook, left a home that only `--force` could remove);
+  - before Git makes the **work tree**, for a `work: worktree` spawn: the
+    Git steps `worktree` and `branch` are owed. Git can go on with a checkout
+    when its spawn is killed: a retire refuses while a process works in the
+    home, and it unlocks a tree that Git left locked as `initializing`;
   - before its first **spawn hook**, in every work mode, when a capability
     with a spawn hook also has a retire hook. Until the spawn writes its
     final `instance.json`, the home's record is a stub that names neither the
@@ -308,8 +327,10 @@ A self-contained package has an `oats.json`:
   and the process group of the worktree hook running. The spawn removes the marker
   once its final `instance.json` is written, before it takes the final
   baseline; a failure's compensation replaces it in one rename.
-  Such a marker satisfies every rule above, so a reader that does not know
-  `inProgress` reads it as a quarantine. While the spawning process is
+  Such a marker satisfies every rule above but one, so a reader that does not
+  know `inProgress` reads it as a quarantine: with nothing outstanding, or no
+  capability named, it is usable only because it has `inProgress`. An older
+  kernel refuses that one until `--force`. While the spawning process is
   verifiably alive (its pid runs with the recorded start time):
   - `oats status` gives the home's row `spawnInProgress: true` and no
     `rollbackIncomplete`;

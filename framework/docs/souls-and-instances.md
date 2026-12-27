@@ -663,11 +663,13 @@ retired without proposing, the operator proposes from its retirement recovery
 copy ([the flow](knowledge.md#the-flow)). Retirement never waits for a model
 or GitHub.
 
-A spawn that is killed after its spawn hooks started and before it wrote the
-home's record (SIGKILL, a container stop, a dropped connection) leaves a home
-`oats retire` still cleans up: the spawn records, before its first spawn hook,
-which retire hooks a retire must run, and the retire runs them before it
-removes the home. A home whose record does not say which retire hooks to run,
+A spawn that is killed before it wrote the home's record (SIGKILL, a container
+stop, a dropped connection) leaves a home that `oats status` calls `FAILED` and
+`oats retire` still cleans up: from the home's first file on, the spawn records
+what a retire must undo, which is the work tree and its branch, and the retire
+hooks once a spawn hook runs. In an organisation's directory that holds for a
+home that is still [empty](capabilities.md#empty-home) too. A home whose record
+does not say which retire hooks to run,
 and that has no such marker, is refused with `E_UNIDENTIFIED_INSTANCE_HOME`
 and kept; `--force` removes it without running a hook, once what its
 capabilities registered is cleaned up by hand
