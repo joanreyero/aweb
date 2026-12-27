@@ -664,8 +664,8 @@ export function sharedReads(dir) {
 /** Why no member capability of a home with a package soul moves: nothing says which ones a spawn has now. */
 const NOT_OFFERED = "the workspace does not offer its package soul now";
 /** The member capabilities that a home still has old after a `members` plan, and why, in one line; else null. */
-export function oldMembers({ memberDrift }) {
-  return memberDrift.length ? `${memberDrift.map((row) => row.module).join(", ")} stayed old: ${NOT_OFFERED}` : null;
+export function oldMembers({ members, undo, memberDrift }) {
+  return members && !undo && memberDrift.length ? `${memberDrift.map((row) => row.module).join(", ")} stayed old: ${NOT_OFFERED}` : null;
 }
 const TRANSIENT = "(?:network|timeout|killed|unknown)";
 /** Why the plan could not be made when the network is the cause (a repository does not answer), else null:
@@ -673,7 +673,8 @@ const TRANSIENT = "(?:network|timeout|killed|unknown)";
 export function unreadSource(error) {
   const said = () => `sources unreachable: ${String(error.message).split("\n")[0].trim()}`;
   if (error?.code === "E_REMOTE_UNREADABLE") return new RegExp(`^${TRANSIENT}$`).test(error.details?.reason ?? error.provenance?.reason ?? "") ? said() : null;
-  return error?.code === "E_UPGRADE_SOUL" && new RegExp(`\\(${TRANSIENT}\\)$`).test(error.details?.unread ?? "") ? said() : null;
+  // `unread` is a failed read's own message, whose first brackets name the reason (remote.mjs).
+  return error?.code === "E_UPGRADE_SOUL" && new RegExp(`^[^()]*\\(${TRANSIENT}[,)]`).test(error.details?.unread ?? "") ? said() : null;
 }
 /** A plan of the upgrade with all that its application needs. With `opts.live` (feature live-rules) it is
  *  a plan for a home whose agent runs (lib/live-renewal.mjs): a module that the running program holds, and
@@ -861,14 +862,15 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
         const soulEntry = soulCandidates(discovery)
           .map((c) => c.entry)
           .find((e) => e.package === soulMeta.package.id && e.name === (soulMeta.name ?? meta.agent));
-        if (soulEntry) {
-          // An organisation's file reads a default of a member that does not answer as a package's.
-          const unread = Object.values(meta.modules)
+        // A repository that was not read is named as that: discovery leaves the soul out, and an
+        // organisation's file takes a default of such a member for a package's.
+        const unread = soulEntry
+          ? Object.values(meta.modules)
             .map((m) => (m.from.kind === "member" ? memberRowByKey(discovery.members || [], m.from.repoKey) : null))
-            .find((row) => row?.reason === "cannot-read");
-          if (unread) throw fail("E_UPGRADE_SOUL", `${name}'s member capabilities of ${unread.key} cannot be read; restore access or respawn`, { unread: unread.detail });
-          freshResolution = await resolveNow(soulEntry);
-        }
+            .find((row) => row?.reason === "cannot-read")?.detail
+          : (discovery.problems || []).find((p) => p.package === soulMeta.package.id && p.code === "E_REMOTE_UNREADABLE")?.message;
+        if (unread) throw fail("E_UPGRADE_SOUL", `${name}'s capabilities cannot be read: ${unread}`, { unread });
+        if (soulEntry) freshResolution = await resolveNow(soulEntry);
       }
     }
     const ids = [
@@ -2293,7 +2295,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
           at: new Date().toISOString(),
         };
         writeJson(path, complete);
-        recordUpgraded(home, opts.members ? oldMembers(p.plan) : null);
+        recordUpgraded(home, oldMembers(p.plan));
         return complete;
       }
       // No receipt means no hook was invoked. An interrupted preparation is
@@ -2525,7 +2527,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     if (kernel) pruneModulesStores(home);
     // What the agent is told when it goes on with its conversation (feature live-rules).
     writeNotice(home, { stopped: true });
-    recordUpgraded(home, opts.members && p ? oldMembers(p.plan) : null);
+    recordUpgraded(home, p ? oldMembers(p.plan) : null);
     return finishCleanup(home, path, receipt);
   } catch (error) {
     if (error?.[SETTLED]) throw error;

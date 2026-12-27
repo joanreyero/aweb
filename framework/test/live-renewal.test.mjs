@@ -3,11 +3,12 @@ import "../scripts/test-file-tmpdir.mjs";
  *  again in place, the notice of the net change waits, and what the running program holds stays. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
+import { pathToFileURL } from "node:url";
+import { git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
@@ -475,10 +476,10 @@ async function withPackageSoul(t, { souls } = {}) {
   t.after(pkg.cleanup);
   const seat = await running(t, { souls });
   const { fx } = seat;
-  const workspace = (version, capabilities = ["local.rules"]) => fx.commit({ "oats-workspace.yaml": { yaml: {
-    schemaVersion: 2, name: "fixture", members: [fx.ref], teams: { global: { description: "Fixture team" } },
+  const workspace = (version, more = {}, members = []) => fx.commit({ "oats-workspace.yaml": { yaml: {
+    schemaVersion: 2, name: "fixture", members: [fx.ref, ...members], teams: { global: { description: "Fixture team" } },
     ...(version ? { packages: { "acme.pkg": `${pkg.ref}@v${version}` } } : {}),
-    defaults: { knowledge: "none", messaging: "none", tasks: "none", capabilities: Object.fromEntries(["oats.core", ...capabilities].map((id) => [id, { from: fx.key }])) },
+    defaults: { knowledge: "none", messaging: "none", tasks: "none", capabilities: { "oats.core": { from: fx.key }, "local.rules": { from: fx.key }, ...more } },
   } } });
   const done = (args) => { const r = fx.cli([...args, "--json"]); assert.equal(r.status, 0, r.stdout + r.stderr); return r.json().result; };
   workspace("1.0.0");
@@ -512,7 +513,7 @@ test("renew: an agent whose soul is from a package gets the new rules of a membe
   // A newer package and one more rule for everybody: the rule comes, and the body of the soul stays.
   pkg.release("1.1.0", { keeper: {} });
   fx.commit({ "capabilities/local.more/oats.json": { json: { capability: "local.more", version: "1.0.0", description: "more", inject: "inject.md" } }, "capabilities/local.more/inject.md": "## More\nBe kind." });
-  workspace("1.1.0", ["local.rules", "local.more"]);
+  workspace("1.1.0", { "local.more": { from: fx.key } });
   done(["sync"]);
   assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed");
   assert.match(keeper.rules(), /# keeper \(package 1\.0\.0\)[^]*Be kind\./);
@@ -550,16 +551,81 @@ test("renew: an agent whose rule cannot move is behind, never renewed; a run ove
   const command = fx.cli(["instance", "renew", keeper.instance], { env: { PATH: `${bin}:${fx.env.PATH}` } });
   assert.deepEqual([command.status, command.stdout], [1, `${keeper.instance}: behind (${run.agents[1].reason})\nbehind: 1 of 1\n`], command.stderr);
 
-  // A restart's upgrade of the stopped home does not hide it.
+  // An upgrade of the stopped home says it too, also where no renewal looked before.
+  rmSync(join(keeper.home, LIVE_DIR), { recursive: true });
   stop(keeper.home);
   const options = { remoteOptions: fx.remoteOptions, members: true, io };
   const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, keeper.instance, options));
   await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, keeper.instance, { ...options, planRevision: plan.planRevision, idempotencyKey: "k" }));
   assert.equal(rulesRow(keeper.home).state, "behind");
   recordLaunch(keeper.home, keeper.instance, join(fx.base, "private-socket"));
+  runner(keeper.home);
+  assert.equal(rulesRow(keeper.home).state, "behind");
   workspace("1.0.0");
   assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed", "it is offered again");
   assert.equal(rulesRow(keeper.home).state, "waiting");
+});
+
+test("renew: when one repository of a package soul's agent does not answer, its home stays as it is, and the next run catches up", async (t) => {
+  const { fx, renew, pkg, workspace, done, keeper } = await withPackageSoul(t);
+  // A member of its own for one rule: the workspace and the soul are read without it.
+  const far = join(fx.base, "remotes", "far.git"), seed = join(fx.base, "far");
+  for (const args of [["init", "-q", "--bare", "-b", "main", far], ["init", "-q", "-b", "main", seed]]) git(fx.base, ...args);
+  mkdirSync(join(seed, "capabilities", "far.rules"), { recursive: true });
+  writeFileSync(join(seed, "oats-membership.yaml"), `schemaVersion: 2\nworkspace: ${fx.ref}\n`);
+  writeFileSync(join(seed, "capabilities/far.rules/oats.json"), JSON.stringify({ capability: "far.rules", version: "1.0.0", description: "far", compatibility: { oats: ">=0.24.0" }, inject: "inject.md" }));
+  writeFileSync(join(seed, "capabilities/far.rules/inject.md"), "## Far\nBe near.");
+  for (const args of [["add", "-A"], ["commit", "-qm", "far"], ["push", "-q", far, "HEAD:main"]]) git(seed, ...args);
+  const wider = (version) => workspace(version, { "far.rules": { from: `local/${far}` } }, [pathToFileURL(far).href]);
+  wider("1.0.0");
+  assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed");
+  assert.match(keeper.rules(), /Be near\./);
+
+  const now = () => contentDigest(keeper.home, { allowSymlinks: () => true, omit: (path) => path.startsWith(LIVE_DIR) });
+  const silent = async (hit) => {
+    const before = now();
+    const exec = async (args, options) => {
+      if (hit(args.join(" "))) throw Object.assign(new Error("git failed"), { code: 128, stderr: "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com" });
+      return runGit(args, options);
+    };
+    const run = await renew({ name: keeper.instance, remoteOptions: { ...fx.remoteOptions, exec } });
+    assert.deepEqual([run.status, run.code, now() === before], ["failed", SOURCES_UNREACHABLE, true], JSON.stringify(run));
+    assert.match(run.agents[0].reason, /^sources unreachable: /);
+    assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed", "the next run catches up");
+  };
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe long." });
+  await silent((args) => args.includes("far.git"));
+
+  // The package: the lock names a release that this cache never read, and one read of it fails.
+  const cache = fx.remoteOptions.cacheDir;
+  pkg.release("1.1.0", { keeper: {} });
+  wider("1.1.0");
+  cpSync(cache, `${cache}.before`, { recursive: true });
+  done(["sync"]);
+  rmSync(cache, { recursive: true });
+  renameSync(`${cache}.before`, cache);
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe calm." });
+  let failed = 0;
+  await silent((args) => args.includes("fetch") && args.includes("pkg.git") && !failed++);
+  assert.equal(failed > 0, true);
+  assert.match(keeper.rules(), /Be calm\./);
+});
+
+test("renew: an undo of a stopped agent leaves it old on purpose, and is no reason to call it behind", async (t) => {
+  const { fx, home, renew } = await running(t);
+  runner(home);
+  await renew();
+  stop(home);
+  const upgraded = async (more, idempotencyKey) => {
+    const options = { remoteOptions: fx.remoteOptions, members: true, io, ...more };
+    const { planRevision } = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", options));
+    await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { ...options, planRevision, idempotencyKey }));
+  };
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe loud." });
+  await upgraded({}, "k1");
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe calm." });
+  await upgraded({ undo: true }, "k2");
+  assert.notEqual(rulesRow(home).state, "behind", rulesRow(home).reason);
 });
 
 test("renew: a soul that says now that its thread stays, and nothing else: the record of the running home moves, and nobody is told", async (t) => {
