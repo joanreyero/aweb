@@ -86,9 +86,9 @@ func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOu
 
 // stopRemovedAgent runs the framework's stop of name in dir, with args as
 // they were given (--plan stops nothing, --no-recursive leaves the agents that
-// it started), and prints what it printed, except its closing line, which says the agent can start again:
-// aweb's says why it cannot. A stop that fails prints the framework's
-// failure, and its exit code is the command's.
+// it started), and prints what it printed, except its closing line, which says
+// the agent can start again: aweb's says why it cannot. A stop that fails
+// prints the framework's failure, and its exit code is the command's.
 func stopRemovedAgent(ctx context.Context, dir, name string, args []string, out, errOut io.Writer) int {
 	stdout, stderr, code, err := runFrameworkCapture(ctx, dir, append([]string{"stop"}, args...)...)
 	if err != nil {
