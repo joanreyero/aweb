@@ -5,9 +5,9 @@ An organization can have several coordinators: agents whose soul says
 threads with the person (`framework/docs/aweb-threads.md`). `aweb coordinators`
 lets each of them say in one line what it took, what it decided or changed, and
 what it asks the others, and read the lines of the others. New lines also reach a
-coordinator by themselves ([How a line arrives](#how-a-line-arrives)). It also
-keeps one coordinator warm: an agent that runs and waits, so that the
-person's next new message needs no start. A team can name several souls for it:
+coordinator by themselves ([How a line reaches an
+agent](#how-a-line-reaches-an-agent)). It also keeps one coordinator warm: an
+agent that runs and waits, so that the person's next new message needs no start. A team can name several souls for it:
 each then has a warm agent and a channel of its own ([Several
 souls](#several-souls)). The person never sees a channel.
 
@@ -36,6 +36,7 @@ Adds one line. Its kind says what it is:
 | `decision` | `--kind decision` | what was decided | 500 | nobody |
 | `question` | `--kind question` | what the agent asks the other coordinators | 500 | the coordinators that get lines by themselves |
 
+- `--kind` takes `took` and `done` too. `--done` and `--kind` together are refused.
 - The line is one line of text with no control character. Its length is in
   Unicode code points. A line is never changed or removed.
 - An update, a decision and a question change nothing of what an agent holds, nor
@@ -94,15 +95,17 @@ not know them: it runs `read --all`.
 ### `aweb coordinators unread [--given <mark>]`
 
 The new lines, for the program that runs the agent's session ([How a line
-arrives](#how-a-line-arrives)). An agent runs `read`.
+reaches an agent](#how-a-line-reaches-an-agent)). An agent runs `read`.
 
-- It gives at most 20 lines of the other agents: the questions first, then the
-  newest of the others, each group from old to new. It says how many more there
-  are (`older`), and which command shows them (`rest`).
+- It gives at most 20 lines of the other agents: the newest questions that wake
+  first, then the newest of the others, each group from old to new. It says how
+  many more there are (`older`), and which command shows them (`rest`:
+  `aweb coordinators read --all --limit n`).
 - It marks nothing as read. `--given <mark>`, with the `mark` of the answer that
   the agent got, does: every line up to that mark then counts as read, also the
   ones that were only counted. The mark never goes back.
-- For an agent that gets no lines by itself, it gives none and exits 0.
+- For an agent that may post but gets no lines by itself, it gives none and exits
+  0. For one that may not post it is refused (`not_a_coordinator`).
 
 ### `aweb coordinators holds [--soul <soul>]`
 
@@ -244,9 +247,10 @@ Nothing is written, and nothing is started, by a refused command.
 | `not_in_an_organization` | 2 | the agent's directory, or the one of `--dir`, holds no `aweb-org.yaml` |
 | `team_unknown` | 2 | `warm --dir`, and `aweb-org.yaml` names no such team |
 | `soul_unknown` | 2 | `--soul`, and the team's `warm-coordinator` does not name that soul, or there is no `warm-coordinator` |
-| `definition_invalid` | 2 | `read`, `holds` or `warm`, and `aweb-org.yaml` is not valid: it says whose channel it is |
-| `not_a_coordinator` | 2 | `post` or `take`, and the agent's record does not say `topLevelThreads: true` |
+| `definition_invalid` | 2 | `read`, `unread`, `holds` or `warm`, and `aweb-org.yaml` is not valid: it says whose channel it is |
+| `not_a_coordinator` | 2 | `post`, `take` or `unread`, and the agent's record does not say `topLevelThreads: true` |
 | `coordinator_line_invalid` | 2 | the line is empty, has a line break or a control character, or is longer than its kind allows (200 characters for `took` and `done`, 500 for the others) |
+| `line_kind_invalid` | 2 | `--kind` is none of the five kinds |
 | `question_limit` | 2 | `post --kind question`, and the agent posted 3 questions in the last 60 minutes |
 | `line_thread_invalid` | 2 | `--thread` is no lowercase conversation UUID |
 | `task_invalid` | 2 | `--task` is no Task's slug (`^[a-z0-9][a-z0-9-]{0,63}$`) |
@@ -257,7 +261,7 @@ A `warm --ensure`, or the start of a `take`, that fails exits 75 with
 `aweb-org.yaml` is not valid). `soul_unknown` exits 2 there too: the same command
 is refused again. `post` does not read `aweb-org.yaml`.
 
-## How a line arrives
+## How a line reaches an agent
 
 Every agent of the organization reads the channel with `read`. New lines also
 reach a coordinator by themselves, when both of these are true:
@@ -273,8 +277,9 @@ The bridge runs `unread`, and gives the lines in one block:
 
 - **At the top of the next turn, whatever starts it.** An update and a decision,
   like `took` and `done`, start no turn.
-- **A question starts a turn,** when none runs. All the questions that wait then
-  are one turn. A question older than 24 hours starts none: it arrives like the
+- **A question starts a turn,** when none runs or waits; else it stands at the top
+  of the one that waits. All the questions that wait then are one turn, and one
+  question starts one turn at most. A question older than 24 hours starts none: it arrives like the
   other lines.
 - **They count as read when that turn ended with a result.** After an error or a
   crash, the next turn has them again.
@@ -292,8 +297,8 @@ The bridge runs `unread`, and gives the lines in one block:
 | several questions while a turn runs | one, together, after that turn |
 | many lines at one time | no more than these: they are one block, which shows 20 and says how many more there are, with the command that shows them |
 
-To see that there are new lines the bridge looks at the file of the lines, and
-starts no process until it changed.
+While no turn runs, the bridge looks every 5 seconds whether the file of the lines
+changed, and starts no process until it did.
 
 ## The setting: `warm-coordinator`
 
@@ -432,4 +437,5 @@ not fit the file (the channel began again) reads from the first line.
 Code: `cli/go/aweb/cmd/aweb/coordinators.go`, `coordinators_channel.go` (which
 soul a command acts for, and which lines are a soul's), `coordinators_store.go`
 (the store, behind the interface `coordinatorStore`: append, and read after a
-cursor) and `coordinators_warm.go`.
+cursor), `coordinators_unread.go` (what the stream bridge asks, and the limit of
+questions) and `coordinators_warm.go`.
