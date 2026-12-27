@@ -9,10 +9,12 @@ import (
 	"io/fs"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -144,7 +146,7 @@ func (l *appLink) look(ctx context.Context) {
 			wait = 0
 		}
 		wait = l.longer(wait)
-		if !sleep(ctx, wait) {
+		if !sleepUntil(ctx, wait) {
 			return
 		}
 	}
@@ -179,7 +181,7 @@ func (l *appLink) tell(ctx context.Context, app string) {
 			}
 			wait = l.longer(wait)
 			// Not every machine at one moment, when the server is back.
-			if !sleep(ctx, l.times.retryFirst/2+rand.N(wait)) {
+			if !sleepUntil(ctx, l.times.retryFirst/2+rand.N(wait)) {
 				return
 			}
 			continue
@@ -189,7 +191,7 @@ func (l *appLink) tell(ctx context.Context, app string) {
 			l.logf("app-link: %s takes this machine's reports", app)
 		}
 		wait = 0
-		if !sleep(ctx, l.times.apart) {
+		if !sleepUntil(ctx, l.times.apart) {
 			return
 		}
 		// A sign of life comes a little before the time that the server named.
@@ -204,15 +206,6 @@ func (l *appLink) tell(ctx context.Context, app string) {
 
 func (l *appLink) longer(wait time.Duration) time.Duration {
 	return min(max(2*wait, l.times.retryFirst), l.times.retryMost)
-}
-
-func sleep(ctx context.Context, wait time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(wait):
-		return true
-	}
 }
 
 // send signs one report as the machine and gives it to the server at app. It
@@ -280,22 +273,28 @@ func signedAgentReport(key ed25519.PrivateKey, machine linkedMachine, client, ap
 	}{string(report), signaturewire.SignStd(key, append([]byte(appLinkPrefix), report...))})
 }
 
-var appLinkCode = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
+// appLinkCodes are the codes that the contract names.
+var appLinkCodes = []string{"too_large", "malformed", "signature_invalid", "wrong_service", codeAppLinkClock,
+	"machine_not_yours", "cannot_check", "report_not_newer", "too_soon"}
 
-// appLinkFailure is err with no text of the server's: its status and its code.
+// appLinkFailure says why a call failed and repeats nothing that came from the
+// other end, since an agent can read the log: a code only when the contract
+// names it, and not the transport's error, which can quote what a peer wrote
+// (enrolmentRefused) and names a port that is new at each call.
 func appLinkFailure(err error) error {
 	var refused *awid.APIError
-	if !errors.As(err, &refused) {
-		return err
-	}
-	code := awid.RefusalCode(err)
-	switch {
+	var unreached *url.Error
+	switch code := awid.RefusalCode(err); {
 	case code == codeAppLinkClock:
 		return errors.New("its clock and this machine's differ, as they can after a sleep (" + code + ")")
-	case appLinkCode.MatchString(code):
+	case errors.As(err, &refused) && slices.Contains(appLinkCodes, code):
 		return fmt.Errorf("HTTP %d %s", refused.StatusCode, code)
+	case refused != nil:
+		return fmt.Errorf("HTTP %d", refused.StatusCode)
+	case errors.As(err, &unreached):
+		return errors.New("it could not be reached, or what answered there is not a web service")
 	}
-	return fmt.Errorf("HTTP %d", refused.StatusCode)
+	return errors.New("its answer is not the agreed one")
 }
 
 // appLinkExitNotSetUp is EX_CONFIG: started again as it is, the service ends

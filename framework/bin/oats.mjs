@@ -152,7 +152,8 @@ const AWEB_USAGE = {
     "      --doing <what>      it opens no thread; what it does for that thread",
     "      --for-task <slug>   the Task it does: in its agent line (--doing), or in the thread it opens (--thread-title)",
   ],
-  status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
+  status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change",
+    "      --json --watch --rows  only what each agent is and does, at a tenth of the work"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: [
     "  aweb start <agent>",
@@ -5658,7 +5659,7 @@ function usageText() {
 Usage:
   oats version [--json]                      kernel version; --json emits the
                                             Desktop CLI API v1 probe payload
-  ${clientCommand()} status [--json [--watch]]             agents, souls, running instances; --watch: again at each change
+  ${clientCommand()} status [--json [--watch [--rows]]]    agents, souls, running instances; --watch: again at each change; --rows: the instances alone
       [--max-age <s>]                        reuse head observations up to <s> s old (below)
   oats reader --stdio                        the warm reader: a client starts it as its child and
                                             asks it status and workspace status reads, one JSON

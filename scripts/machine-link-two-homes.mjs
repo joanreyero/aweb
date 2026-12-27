@@ -177,48 +177,48 @@ let failed;
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const app = `http://127.0.0.1:${server.address().port}`;
-  const sirius = machineOf("Sirius"), meteor = machineOf("Meteor");
-  say(`release: ${aweb(sirius, "version").trim().split("\n")[0]}`);
-  startAgent(sirius, "helper-one");
-  startAgent(meteor, "helper-two");
+  const office = machineOf("office"), laptop = machineOf("laptop");
+  say(`release: ${aweb(office, "version").trim().split("\n")[0]}`);
+  startAgent(office, "helper-one");
+  startAgent(laptop, "helper-two");
   say("each machine has one agent; no service runs, and the server has no report");
   assert.equal(reports.length, 0);
 
-  startLink(sirius, app); startLink(meteor, app);
-  await until(() => of(sirius).length && of(meteor).length, "a first report of each machine");
-  for (const machine of [sirius, meteor]) {
+  startLink(office, app); startLink(laptop, app);
+  await until(() => of(office).length && of(laptop).length, "a first report of each machine");
+  for (const machine of [office, laptop]) {
     const first = of(machine)[0];
     assert.deepEqual(first.machine, { id: machine.key.id, did_key: machine.key.did, domain: "acme.example", name: machine.name });
     assert.deepEqual(first.agents.map(({ name, agent, soul, harness, model }) => ({ name, agent, soul, harness, model })),
-      [{ name: machine === sirius ? "helper-one" : "helper-two", agent: machine.agentKey.did, soul: "helper", harness: "claude", model: "claude-test-1" }]);
+      [{ name: machine === office ? "helper-one" : "helper-two", agent: machine.agentKey.did, soul: "helper", harness: "claude", model: "claude-test-1" }]);
     say(`${machine.name}: the first report: "${states(first)}"`);
   }
 
-  await change(sirius, "a turn starts", () => turn(sirius, "turn-start"), "helper-one working");
-  await change(meteor, "a turn starts", () => turn(meteor, "turn-start"), "helper-two working");
-  await change(sirius, "the turn ends", () => turn(sirius, "turn-end"), "helper-one idle");
-  await change(meteor, "the agent is stopped", () => aweb(meteor, "stop", "helper-two"), "helper-two stopped");
-  assert.equal(states(of(sirius).at(-1)), "helper-one idle", "a change on one machine is not one of the other");
+  await change(office, "a turn starts", () => turn(office, "turn-start"), "helper-one working");
+  await change(laptop, "a turn starts", () => turn(laptop, "turn-start"), "helper-two working");
+  await change(office, "the turn ends", () => turn(office, "turn-end"), "helper-one idle");
+  await change(laptop, "the agent is stopped", () => aweb(laptop, "stop", "helper-two"), "helper-two stopped");
+  assert.equal(states(of(office).at(-1)), "helper-one idle", "a change on one machine is not one of the other");
 
-  const quiet = of(sirius).length;
-  await until(() => of(sirius).length >= quiet + 2, "two signs of life");
-  const [last, before] = of(sirius).slice(-2).reverse();
-  say(`Sirius: with no change, a sign of life ${((last.at - before.at) / 1000).toFixed(1)} s after the one before (the server asked for 5 s)`);
+  const quiet = of(office).length;
+  await until(() => of(office).length >= quiet + 2, "two signs of life");
+  const [last, before] = of(office).slice(-2).reverse();
+  say(`office: with no change, a sign of life ${((last.at - before.at) / 1000).toFixed(1)} s after the one before (the server asked for 5 s)`);
 
-  const end = await stopLink(sirius);
+  const end = await stopLink(office);
   await sleep(500); // for a report that was on its way
-  const [stopped, other] = [of(sirius).length, of(meteor).length];
-  turn(sirius, "turn-start");
-  say(`Sirius: the service is stopped (it ended with ${end}), and then a turn starts`);
+  const [stopped, other] = [of(office).length, of(laptop).length];
+  turn(office, "turn-start");
+  say(`office: the service is stopped (it ended with ${end}), and then a turn starts`);
   await sleep(12_000);
-  assert.equal(of(sirius).length, stopped, "a stopped service sends nothing");
-  assert.ok(of(meteor).length > other, "the other machine goes on");
-  say(`Sirius: ${of(sirius).length - stopped} reports in 12 s after the stop; Meteor: ${of(meteor).length - other}`);
+  assert.equal(of(office).length, stopped, "a stopped service sends nothing");
+  assert.ok(of(laptop).length > other, "the other machine goes on");
+  say(`office: ${of(office).length - stopped} reports in 12 s after the stop; laptop: ${of(laptop).length - other}`);
 
-  startLink(sirius, app);
-  await until(() => of(sirius).length > stopped, "a report of the service that runs again");
-  assert.equal(states(of(sirius).at(-1)), "helper-one working");
-  say('Sirius: the service runs again, and its first report says "helper-one working"');
+  startLink(office, app);
+  await until(() => of(office).length > stopped, "a report of the service that runs again");
+  assert.equal(states(of(office).at(-1)), "helper-one working");
+  say('office: the service runs again, and its first report says "helper-one working"');
 
   assert.ok(reports.every((report) => report.signed), "each report is signed by the machine that it names");
   assert.ok(!JSON.stringify(reports).includes(base), "no report holds a path of the machine");

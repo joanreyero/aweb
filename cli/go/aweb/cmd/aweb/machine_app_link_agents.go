@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -58,7 +59,6 @@ type linkedRow struct {
 	} `json:"launch"`
 	SpawnedBy json.RawMessage `json:"spawnedBy"`
 	StartedAt string          `json:"startedAt"`
-	CreatedAt string          `json:"createdAt"`
 	ForThread *struct {
 		ConversationID string `json:"conversationId"`
 		OpensThread    *bool  `json:"opensThread"`
@@ -136,7 +136,7 @@ func linkedAgents(line []byte) ([]linkedAgent, error) {
 			}
 			agent := linkedAgent{Name: row.Instance, Agent: key, Soul: soul.Name,
 				Model: formed(linkModel, cmp.Or(row.Launch.Model, row.Model)), Harness: formed(linkName, row.Harness),
-				StartedBy: formed(linkName, startedBy(row.SpawnedBy)), StartedAt: formed(linkTime, cmp.Or(row.StartedAt, row.CreatedAt)),
+				StartedBy: formed(linkName, startedBy(row.SpawnedBy)), StartedAt: formed(linkTime, row.StartedAt),
 				TopLevelThreads: row.TopLevelThreads}
 			if row.ForThread != nil {
 				if agent.Thread = formed(linkThread, row.ForThread.ConversationID); agent.Thread != nil {
@@ -166,18 +166,22 @@ func startedBy(spawnedBy json.RawMessage) string {
 }
 
 // agentKey is the public key that the mail of the agent in agentHome shows, ""
-// when it has none (yet).
+// when it has none (yet). The agent can write what it is read from, so what is
+// no key is not said.
 func agentKey(agentHome string) string {
 	if agentHome == "" {
 		return ""
 	}
+	key := ""
 	if identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(agentHome, agentSeatDir, standinghome.IdentityFile)); err == nil {
-		return strings.TrimSpace(identity.DID)
+		key = strings.TrimSpace(identity.DID)
+	} else if grant, err := awconfig.LoadGrantHome(filepath.Join(agentHome, permanentGrantDir)); err == nil {
+		key = strings.TrimSpace(grant.Subject.DIDKey)
 	}
-	if grant, err := awconfig.LoadGrantHome(filepath.Join(agentHome, permanentGrantDir)); err == nil {
-		return strings.TrimSpace(grant.Subject.DIDKey)
+	if _, err := awid.ExtractPublicKey(key); err != nil {
+		return ""
 	}
-	return ""
+	return key
 }
 
 // watchLinkedAgents says the agents of the organization in dir, now and at each

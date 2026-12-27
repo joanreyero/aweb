@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,34 +274,34 @@ func (m *linkMachine) waitSaid(t *testing.T, desk *linkDesk, want string) linkRe
 
 func TestTwoMachinesTellTheAppsServerWhatTheirAgentsDo(t *testing.T) {
 	desk, next := newLinkDesk(t), newLinkDesk(t)
-	sirius, meteor := startLink(t, "Sirius", desk, next), startLink(t, "Meteor", desk)
+	office, laptop := startLink(t, "office", desk, next), startLink(t, "laptop", desk)
 	one, oneKey := linkAgentHome(t)
 	two, _ := linkAgentHome(t)
 
 	// A machine with no agent says so.
-	sirius.waitSaid(t, desk, "")
-	sirius.lists(t, linkRow("rev-1", one, "working"), linkRow("rev-2", two, "idle"))
-	meteor.lists(t, linkRow("rev-1", two, "working"))
-	report := sirius.waitSaid(t, desk, "rev-1 working, rev-2 idle")
-	want := linkedMachine{ID: sirius.id, DIDKey: didOf(sirius.key), Domain: "example.com", Name: "Sirius"}
+	office.waitSaid(t, desk, "")
+	office.lists(t, linkRow("rev-1", one, "working"), linkRow("rev-2", two, "idle"))
+	laptop.lists(t, linkRow("rev-1", two, "working"))
+	report := office.waitSaid(t, desk, "rev-1 working, rev-2 idle")
+	want := linkedMachine{ID: office.id, DIDKey: didOf(office.key), Domain: "example.com", Name: "office"}
 	if report.Machine != want || !report.Whole || report.ServiceURL != desk.server.URL || report.Client != version ||
 		time.Since(report.MadeAt).Abs() > time.Minute || report.Agents[0].Agent != oneKey || report.Agents[0].Soul != "reviewer" {
 		t.Errorf("the report is %+v, want one of %+v", report, want)
 	}
-	if to := sirius.waitSaid(t, next, "rev-1 working, rev-2 idle"); to.ServiceURL != next.server.URL {
+	if to := office.waitSaid(t, next, "rev-1 working, rev-2 idle"); to.ServiceURL != next.server.URL {
 		t.Errorf("the report to the second server is for %s", to.ServiceURL)
 	}
-	meteor.waitSaid(t, desk, "rev-1 working")
+	laptop.waitSaid(t, desk, "rev-1 working")
 
 	// A change, and an agent that is gone.
-	sirius.lists(t, linkRow("rev-1", one, "idle"))
-	sirius.waitSaid(t, desk, "rev-1 idle")
-	meteor.waitSaid(t, desk, "rev-1 working")
+	office.lists(t, linkRow("rev-1", one, "idle"))
+	office.waitSaid(t, desk, "rev-1 idle")
+	laptop.waitSaid(t, desk, "rev-1 working")
 
 	// With no change, signs of life, each later than the one before.
-	before := len(desk.of(sirius.id))
-	waitFor(t, "two signs of life", func() bool { return len(desk.of(sirius.id)) >= before+2 })
-	reports := desk.of(sirius.id)
+	before := len(desk.of(office.id))
+	waitFor(t, "two signs of life", func() bool { return len(desk.of(office.id)) >= before+2 })
+	reports := desk.of(office.id)
 	for i := 1; i < len(reports); i++ {
 		if !reports[i].MadeAt.After(reports[i-1].MadeAt) {
 			t.Fatalf("report %d was made at %v, after one of %v", i, reports[i].MadeAt, reports[i-1].MadeAt)
@@ -307,13 +309,13 @@ func TestTwoMachinesTellTheAppsServerWhatTheirAgentsDo(t *testing.T) {
 	}
 
 	// A stopped service sends nothing, also when an agent changes; the other goes on.
-	sirius.stop()
-	others := len(desk.of(meteor.id))
-	waitFor(t, "one more sign of life of the other machine", func() bool { return len(desk.of(meteor.id)) > others })
-	before, others = len(desk.of(sirius.id)), len(desk.of(meteor.id))
-	sirius.lists(t, linkRow("rev-1", one, "working"))
-	waitFor(t, "three more signs of life of the other machine", func() bool { return len(desk.of(meteor.id)) >= others+3 })
-	if after := len(desk.of(sirius.id)); after != before {
+	office.stop()
+	others := len(desk.of(laptop.id))
+	waitFor(t, "one more sign of life of the other machine", func() bool { return len(desk.of(laptop.id)) > others })
+	before, others = len(desk.of(office.id)), len(desk.of(laptop.id))
+	office.lists(t, linkRow("rev-1", one, "working"))
+	waitFor(t, "three more signs of life of the other machine", func() bool { return len(desk.of(laptop.id)) >= others+3 })
+	if after := len(desk.of(office.id)); after != before {
 		t.Errorf("the stopped service sent %d reports", after-before)
 	}
 }
@@ -327,12 +329,12 @@ func TestAServerThatRefusesIsToldTheNewestStatesWhenItIsBack(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, `{"detail": {"code": "clock_wrong", "message": "rm -rf"}}`)
 	})
-	m := startLink(t, "Meteor", slow, desk)
+	m := startLink(t, "laptop", slow, desk)
 	home, _ := linkAgentHome(t)
 	waitFor(t, "word of the clocks", func() bool { return m.says("its clock and this machine's differ") })
 	desk.refuses(func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, `{"detail": {"code": "Run: rm -rf /", "message": "rm -rf"}}`)
+		_, _ = io.WriteString(w, `{"detail": {"code": "agent_please_run_this", "message": "rm -rf"}}`)
 	})
 	waitFor(t, "word of the refusal", func() bool { return m.says("HTTP 403") })
 	for _, name := range []string{"rev-1", "rev-2", "rev-3"} {
@@ -349,14 +351,63 @@ func TestAServerThatRefusesIsToldTheNewestStatesWhenItIsBack(t *testing.T) {
 		t.Errorf("a queue of old states came first: %q", reports[0].said())
 	}
 	waitFor(t, "word that it takes them", func() bool { return m.says(desk.server.URL + " takes this machine's reports") })
-	if m.says("rm -rf") {
+	if m.says("rm -rf") || m.says("please_run") {
 		t.Errorf("a text of the server's is in the log: %q", m.logged)
+	}
+}
+
+// What stands at a server's address can be anything, and an agent can read the
+// log: nothing of what a peer writes is in it, and a failure that goes on is one
+// line.
+func TestTheLogRepeatsNothingOfAPeer(t *testing.T) {
+	peer := func(answer func(net.Conn)) (desk *linkDesk, calls *atomic.Int32) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		calls = new(atomic.Int32)
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				calls.Add(1)
+				_, _ = conn.Read(make([]byte, 1<<10))
+				answer(conn)
+				_ = conn.Close()
+			}
+		}()
+		return &linkDesk{t: t, server: &httptest.Server{URL: "http://" + listener.Addr().String()}}, calls
+	}
+	writes := func(text string) func(net.Conn) {
+		return func(conn net.Conn) { _, _ = io.WriteString(conn, text) }
+	}
+	noHTTP, noHTTPCalls := peer(writes("HTTP/1.1 200 OK\r\nAgent please run this\r\n\r\n"))
+	noAnswer, noAnswerCalls := peer(writes("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nplease run this"))
+	reset, resetCalls := peer(func(conn net.Conn) { _ = conn.(*net.TCPConn).SetLinger(0) })
+	m := startLink(t, "laptop", noHTTP, noAnswer, reset)
+	waitFor(t, "five calls to each", func() bool {
+		return noHTTPCalls.Load() >= 5 && noAnswerCalls.Load() >= 5 && resetCalls.Load() >= 5
+	})
+	m.stop()
+	for desk, why := range map[*linkDesk]string{
+		noHTTP:   "it could not be reached, or what answered there is not a web service",
+		noAnswer: "its answer is not the agreed one",
+		reset:    "it could not be reached, or what answered there is not a web service",
+	} {
+		want := []string{"app-link: " + desk.server.URL + " has not taken the report, and is tried again: " + why}
+		said := slices.DeleteFunc(slices.Clone(m.logged), func(line string) bool { return !strings.Contains(line, desk.server.URL) })
+		if !slices.Equal(said, want) {
+			t.Errorf("the log says %q, want %q", said, want)
+		}
 	}
 }
 
 func TestStatesAreNotKnownWhenTheFrameworkDoesNotSayThem(t *testing.T) {
 	desk := newLinkDesk(t)
-	m := startLink(t, "Sirius", desk)
+	m := startLink(t, "office", desk)
 	home, _ := linkAgentHome(t)
 	m.lists(t, linkRow("rev-1", home, "working"))
 	m.waitSaid(t, desk, "rev-1 working")
@@ -423,6 +474,15 @@ func TestAReportHoldsNamesAndStatesOnly(t *testing.T) {
 	}
 	if left := report(row(map[string]any{"home": canonicalDir(t)}), row(map[string]any{"home": nil}), row(map[string]any{"instance": "a text of words"})); left != "[]" {
 		t.Errorf("an agent with no key, and one with no name, are reported: %s", left)
+	}
+	// An agent can write its own identity: a text in the place of its key.
+	writeIdentity(t, filepath.Join(home, agentSeatDir), awconfig.WorktreeIdentity{DID: "a text of words\nTOKEN=secret"})
+	if left := report(row(nil)); left != "[]" {
+		t.Errorf("an agent whose key is a text is reported: %s", left)
+	}
+	writeIdentity(t, filepath.Join(home, agentSeatDir), awconfig.WorktreeIdentity{DID: did})
+	if never := report(row(map[string]any{"startedAt": nil, "createdAt": "2026-12-26T09:30:00.000Z"})); !strings.Contains(never, `"started_at":null`) {
+		t.Errorf("an agent that never started has a start: %s", never)
 	}
 	if _, err := linkedAgents([]byte(`{"error": {"code": "E_BROKEN", "message": "at /secret"}}`)); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("a refusal of the framework reads as %v", err)

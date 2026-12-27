@@ -13,8 +13,9 @@ agents it has and what each one does. Nothing here goes to the hosted service.
    server never opens a connection to a machine. What a machine gets, it gets as
    the answer to its own call.
 2. **The report is data.** The answer holds one number and nothing that the
-   machine carries out. Of a refusal the machine reads the status and a code; it
-   ignores every other field, and there is none for free text.
+   machine carries out. Of a refusal the machine reads the status and a code of
+   the table below; it ignores any other code and every other field, and there is
+   none for free text.
 3. **Names and states only.** The fields below are all of them, and the server
    drops any other. No text of a session or of a task, no path, no secret, no
    private key and no certificate. A new field needs the word of the machines'
@@ -32,7 +33,7 @@ machine sends no `Origin` and follows no redirect.
 ```
 
 ```json
-{"machine": {"id": "did:aw:…", "did_key": "did:key:…", "domain": "example.com", "name": "Sirius"},
+{"machine": {"id": "did:aw:…", "did_key": "did:key:…", "domain": "example.com", "name": "laptop"},
  "client": "0.1.12",
  "service_url": "http://127.0.0.1:4292",
  "made_at": "2026-12-27T10:00:00.000Z",
@@ -69,7 +70,11 @@ machine sends no `Origin` and follows no redirect.
   characters; a model's may also hold `:`, `/`, `@`, `[` and `]`.
 - **The agent's team is not in the report.** The server finds it by the agent's
   public key.
-- **At most** 1,000 agents and 262,144 bytes.
+- **At most** 1,000 agents and 262,144 bytes. The bytes are reached first: about
+  600 agents with every field.
+- **One organisation's directory for each machine and server.** A service reports
+  the agents of the directory that it runs in. Two of them on one machine, to one
+  server, would each replace the list of the other.
 
 `state` is upstream's word (awebai/aweb, its page on an agent's state), the first
 that applies:
@@ -152,7 +157,8 @@ organisation's directory. It stays in the foreground until it is stopped.
   (`RestartPreventExitStatus=78`). It does not end for a server that does not
   answer, or for a framework that does not run: it tries again.
 - It writes to its standard error when a server takes its reports, when one
-  begins not to, and why; not at each call.
+  begins not to, and why; not at each call. An agent can read that, so it repeats
+  nothing that a server wrote but a code of the table above.
 
 It reads the agents from the framework's `status --json --watch --rows`, which
 looks every 2 seconds. When that says nothing for 2 minutes because it fails,
