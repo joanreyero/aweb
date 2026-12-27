@@ -3030,17 +3030,19 @@ async function status() {
 const STATUS_WATCH_MS = 2000;
 /** `status --watch --json`: status's answer, a refusal included, on one line, now and whenever an
  *  instance's row changes. It ends with the process that started it, whose end it cannot otherwise
- *  learn while nothing changes. */
+ *  learn while nothing changes. `--rows` prints the listing that it compares and reads nothing
+ *  more: a tenth of the work, for a caller that wants what each agent does and no drift. */
 async function watchStatus(ctx) {
   if (!JSON_MODE) cmdFail("E_BAD_ARGS", "--watch goes with --json");
   if (ctx.team) return sayRead(await statusAnswer(ctx));
   const startedBy = process.ppid;
   for (let shown; process.ppid === startedBy; await new Promise((next) => setTimeout(next, STATUS_WATCH_MS))) {
-    let rows;
+    let rows, listed = true;
     try { rows = JSON.stringify(listInstances(ensureRoot(ctx.dir), undefined, undefined, { askProviders: false })); }
-    catch (e) { rows = e.message; }
+    catch (e) { rows = e.message; listed = false; }
     if (rows === shown) continue;
     shown = rows;
+    if (listed && args.includes("--rows")) { console.log(`{"agents":${rows}}`); continue; }
     // Its remote budget is each read's own.
     const session = callSession({ maxAge: maxAgeGiven, budgetMs: readBudgetMs });
     try {
@@ -5558,6 +5560,7 @@ if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) {
   if (cmd === "session") sessionHome = requireOrganisationsHome();
   else requireOrganisation();
 }
+if (cmd === "status" && args.includes("--rows") && !args.includes("--watch")) cmdFail("E_BAD_ARGS", "--rows goes with --watch");
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
