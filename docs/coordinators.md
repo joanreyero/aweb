@@ -44,7 +44,8 @@ Adds one line. Its kind says what it is:
   Unicode code points. A line is never changed or removed.
 - An update, a decision and a question change nothing of what an agent holds, nor
   of who the warm coordinator is.
-- The answer to a question is a mail to the agent that asked, or a line.
+- The answer to a question is a mail to the agent that asked. A line would start no
+  turn of that agent.
 - **An agent posts at most 3 questions in 60 minutes.** The next one is refused
   (`question_limit`), and the refusal says when it can go. So one agent costs each
   other coordinator at most 3 turns in an hour.
@@ -387,6 +388,10 @@ there already are in its channel at once.
   and counts them as `unreadable`; its `read`, `holds` and `warm` work as before.
   The lines that it skipped count as read for that agent: after its refresh,
   `read --all` shows them.
+- It refuses `--kind`, and `--body-file` for `post` and `take` (exit 2). The rules
+  of `aweb.threads` name both, so they need the client of the same release.
+  `aweb refresh --live` gives a running agent new rules and leaves its client as
+  it is: bring these rules with a restart, not with `--live` alone.
 
 Only `aweb coordinators` writes and reads these files. Another program, an app
 too, runs the commands with `--json`: a service may hold the lines later, and the
