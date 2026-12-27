@@ -8,7 +8,7 @@
  *
  * A run of the client is a process, so there is one only when it can say something new: the channel's file
  * (`watch`) changed, a mark is to be handed back, or a turn ended while there were lines (the agent can have read
- * them by a command). Else a look costs one `stat`, and an agent that holds no top-level threads has none at all.
+ * them by a command). Else a look costs one `stat`, and an agent that may not post in the channel has none at all.
  *
  * A fault is said, and stops nothing: the turn goes without the lines, and a later one has them.
  */
@@ -25,11 +25,11 @@ function answerOf({ ok, stdout }) {
   if (!ok) return null;
   let value;
   try { value = JSON.parse(stdout); } catch { return null; }
-  const { lines, text, older, rest, questions, mark, watch } = value ?? {};
-  const whole = Array.isArray(lines) && [older, questions].every(Number.isInteger) && [text, rest, mark, watch].every((part) => typeof part === "string") && isAbsolute(watch)
+  const { lines, text, older, rest, questions, unreadable, mark, watch } = value ?? {};
+  const whole = Array.isArray(lines) && [older, questions, unreadable].every(Number.isInteger) && [text, rest, mark, watch].every((part) => typeof part === "string") && isAbsolute(watch)
     // The mark is an argument of the next run.
     && /^[\w.:-]{0,200}$/.test(mark);
-  return whole ? { lines, text: text.trim(), older, rest, questions, mark, watch } : null;
+  return whole ? { lines, text: text.trim(), older, rest, questions, unreadable, mark, watch } : null;
 }
 
 /** Why a run gave no answer, in the client's own words: with `--json` a refusal is on stdout. */
@@ -48,8 +48,8 @@ const questionsOf = ({ lines }) => lines.filter((line) => line?.kind === "questi
 export class CoordinatorLines {
   #run; #say; #now; #retryMs;
   #running = null; #answer = null; #watch = ""; #stamp = null; #stale = true; #mark = ""; #failed = 0; #retryAt = 0; #fault = ""; #woke = new Set();
-  /** `run(args, lasts)`: a run of the seat's client → `{ ok, stdout, diagnostic }`; it never rejects. `lasts`: it
-   *  hands a mark back, so the bridge's end waits for it. `retryMs`: the waits after 1, 2, ... failures. */
+  /** `run(args)`: a run of the seat's client → `{ ok, stdout, diagnostic }`. One that rejects failed. `retryMs`: the
+   *  waits after 1, 2, ... failures. */
   constructor({ on, run, say, now, retryMs }) { this.on = on; this.#run = run; this.#say = say; this.#now = now; this.#retryMs = retryMs; }
 
   /** Asks the client when it can say something new → a promise of the end of that run, or null for none. */
@@ -60,7 +60,7 @@ export class CoordinatorLines {
     const stamp = this.#watch ? stampOf(this.#watch) : null, mark = this.#mark;
     if (!this.#stale && !mark && stamp === this.#stamp) return null;
     this.#stale = false;
-    this.#running = this.#run(["coordinators", "unread", "--json", ...(mark ? ["--given", mark] : [])], Boolean(mark)).then((result) => {
+    this.#running = this.#run(["coordinators", "unread", "--json", ...(mark ? ["--given", mark] : [])]).catch((error) => ({ ok: false, stdout: "", diagnostic: String(error?.message ?? error) })).then((result) => {
       this.#running = null;
       const answer = answerOf(result);
       if (!answer) return this.#fails(whyNot(result));
@@ -85,7 +85,8 @@ export class CoordinatorLines {
 
   /** The lines for the turn that starts now, or null. */
   take() { return this.#answer?.text ? this.#answer : null; }
-  /** The turn that had `lines` ended with a result: they are read. */
+  /** The turn that had `lines` ended with a result: they are read. When the bridge ends before the client took the
+   *  mark, the next start gives them one time more. */
   given(lines) {
     this.#mark = lines.mark;
     this.#answer = null;
