@@ -9,8 +9,9 @@
 // starts in tmux, with a program that only waits in the place of Claude and
 // writes down how it was started. The run shows what a stop and a start do
 // today, a restart that keeps the conversation, one that waits for the end of
-// a turn, and those that refuse and stop nothing. `--long` adds a turn that
-// does not end, which takes the whole two minutes.
+// a turn, those that refuse and stop nothing, and one that is asked for an
+// empty conversation. `--long` adds a turn that does not end, which takes the
+// whole two minutes.
 //
 // It asks no registry and no hosted service, and it ends all that it started.
 import assert from "node:assert/strict";
@@ -160,6 +161,12 @@ try {
   fresh.turn("turn-end");
   refused(await aweb("restart", "fresh", "--json"), fresh, freshPid, "E_CONTINUE_UNAVAILABLE");
   assert.equal(fresh.starts().length, 1);
+
+  say("aweb restart fresh --empty");
+  const emptied = await done("restart", "fresh", "--empty", "--json");
+  assert.deepEqual([emptied.answer.result.resume, emptied.answer.result.restart.wasRunning, alive(freshPid), alive(fresh.pid())], [undefined, true, false, true]);
+  assert.doesNotMatch(fresh.starts().at(-1), /--resume/);
+  say(`  exit 0: ${JSON.stringify(emptied.answer.result.restart)}; the program starts with "${fresh.starts().at(-1).replace(/^\d+ /, "")}"`);
 
   for (const [args, code] of [[["restart", "nobody", "--json"], "E_SESSION_UNKNOWN"], [["restart", "lead", "--model", "claude-test-2", "--json"], "E_BAD_ARGS"]]) {
     const wrong = await aweb(...args);

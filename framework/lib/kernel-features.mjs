@@ -12,7 +12,7 @@ import { THREAD_TIE_FEATURE } from "./thread-tie.mjs";
 export const LIVE_RULES_FEATURE = "live-rules";
 
 /** `oats restart <instance>` (lib/agent-restart.mjs): one agent's program started again with its conversation,
- *  or nothing stopped. */
+ *  or nothing stopped; with an empty one on `--empty`. */
 export const AGENT_RESTART_FEATURE = "agent-restart";
 
 /** The harnesses the kernel can select and advertise without loading the launcher. */

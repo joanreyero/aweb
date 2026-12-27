@@ -166,7 +166,8 @@ const AWEB_USAGE = {
   restart: ["  aweb restart <agent>", "      Start an agent's program again, with its conversation. The agents it started run on.",
     "      It waits for the end of the agent's turn, two minutes at most. When the conversation",
     "      cannot go on, or the turn does not end, it stops nothing and says why.",
-    "      --now               do not wait: a turn that runs is cut"],
+    "      --now               do not wait: a turn that runs is cut",
+    "      --empty             start with an empty conversation, on the agent's task, instead"],
   retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
@@ -4266,19 +4267,20 @@ async function startCmd() {
 }
 
 /** `oats restart <instance>` (feature agent-restart, lib/agent-restart.mjs): the program again, with its
- *  conversation, or nothing stopped. */
+ *  conversation, or nothing stopped; with an empty one only on `--empty`. */
 async function restartCmd() {
   const name = args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
+  const empty = args.includes("--empty");
   try {
     const { home } = namedInstance(name);
     // Its own stop would end this command before its start.
     if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
     outliveReader();
     const { restartAgent } = await import("../lib/agent-restart.mjs");
-    const result = await restartAgent(home, { now: args.includes("--now"), env: process.env, ...(await homeLiveTeams(home)), say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    const result = await restartAgent(home, { now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), say: (line) => console.error(`${clientCommand()}: ${line}`) });
     if (JSON_MODE) { jsonOk(result); return; }
-    console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with its conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
+    console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
     for (const w of isFrameworkPair() ? personsWarnings(result.warnings) : result.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
   } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
 }
@@ -5811,9 +5813,9 @@ Usage:
       <file> [--json]                       upload's remote half)
   ${clientCommand()} start <instance> [--resume | --continue]  start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
-  ${clientCommand()} restart <instance> [--now]            start an agent's program again with its conversation,
+  ${clientCommand()} restart <instance> [--now] [--empty]  start an agent's program again with its conversation,
       [--home <abs>] [--dir <d>] [--json]    at the end of its turn, or stop nothing; --now cuts
-                                            the turn
+                                            the turn; --empty starts an empty conversation instead
   ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
       [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home

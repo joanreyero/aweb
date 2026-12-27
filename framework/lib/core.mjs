@@ -8451,9 +8451,10 @@ function startClaimed(verb, home, o) {
 /** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
  *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
  *  conversation in its place. So one that begins a new conversation is refused while the restart holds the
- *  home, two minutes at most; the command line waits for the restart's end (bin/oats.mjs). */
+ *  home, two minutes at most; the command line waits for the restart's end (bin/oats.mjs). `holdsHome`: the
+ *  caller is the restart that holds it (lib/agent-restart.mjs), and lets it go itself. */
 function refuseBesideRestart(home, o) {
-  if (o.resume === true || o.continue === true || !restartHolds(home)) return;
+  if (o.resume === true || o.continue === true || o.holdsHome === true || !restartHolds(home)) return;
   throw lifecycleBusy("running", `a quiet restart of ${basename(home)} is at work, and brings it back with its conversation; nothing was started`, "wait for it to finish, two minutes at most", { instance: basename(home), home, action: QUIET_RESTART });
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
@@ -9109,7 +9110,8 @@ function startSession(home, o) {
   // The planned recipe names the configuration (null: the bare harness), never the recorded recipe's.
   recordStartBoundary(realHome, { startId: id, startedAt, harness: launchPlan?.harness || harness, backend: "tmux", launchConfig: launchPlan?.recipe.launchConfig ?? null, phase: o.restart ? "restart" : "start" });
   // (A restart's hold stays until its program is seen to live: lib/renewal-record.mjs.)
-  if (o.continue === true) markStarted(realHome, startedAt); else releaseHold(realHome);
+  if (o.holdsHome === true) { /* lib/agent-restart.mjs lets it go when it has seen that */ }
+  else if (o.continue === true) markStarted(realHome, startedAt); else releaseHold(realHome);
   // Keep launch evidence until the command exits or the target disappears.
   // A transient child (for example the native-start recorder) is not proof that startup
   // has finished. A later start reconciles the receipt without a watcher.

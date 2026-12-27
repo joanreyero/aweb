@@ -1227,7 +1227,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
-| `oats restart <instance> [--now]` | Starts one agent's program again with its conversation, at the end of its turn, or stops nothing ([Restart with the conversation](#restart-with-the-conversation)). |
+| `oats restart <instance> [--now] [--empty]` | Starts one agent's program again with its conversation, at the end of its turn, or stops nothing; `--empty` begins an empty conversation instead ([Restart with the conversation](#restart-with-the-conversation)). |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
 | `oats retire <instance>` | Ends the session and retires the instance ([souls-and-instances.md](souls-and-instances.md#retire)). |
 
@@ -1578,12 +1578,19 @@ later ordinary start opens a fresh conversation.
 <a id="restart-with-the-conversation"></a>
 #### Restart with the conversation (`aweb restart`)
 
-`aweb restart <agent> [--now] [--home <abs>] [--dir <d>] [--json]` (feature
-`agent-restart`; `oats restart <instance>` is the same) starts the program of
-one agent again, with its conversation. **The conversation goes on, or nothing
-is stopped:** it looks the conversation up before it does anything else, and it
-never starts an empty one in its place. An empty start is a command of its own:
-`aweb stop <agent> --no-recursive`, then `aweb start <agent>`.
+`aweb restart <agent> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`
+(feature `agent-restart`; `oats restart <instance>` is the same) starts the
+program of one agent again, with its conversation. **The conversation goes on,
+or nothing is stopped:** it looks the conversation up before it does anything
+else, and it never starts an empty one in its place.
+
+**`--empty` is the choice of an empty conversation.** The wait, the lock and the
+codes are the same, but it looks up no conversation, and the new program begins
+with the agent's task, as an ordinary start does. So it works where the
+conversation cannot go on: `E_CONTINUE_UNAVAILABLE`, `E_LAUNCH_ENV_CHANGED` and
+`E_LAUNCH_LEGACY` do not come. `E_LAUNCH_ENV_MISSING` does, because no start can
+do without the value. The old conversation is not deleted, but the new one is
+now the last one, so a later restart goes on with that.
 
 - **Only that agent.** The agents that it started run on.
 - **The turn.** It waits for the end of a turn that runs, two minutes at most,
@@ -1593,12 +1600,13 @@ never starts an empty one in its place. An empty start is a command of its own:
   turn, and the agent gets a turn after its start, so that it goes on.
 - **One lock.** The stop and the start share the home's lifecycle claim, and
   every check of the start passes before the stop. So no other command works on
-  the agent between the two.
+  the agent between the two, and no other restart begins before this one has its
+  answer.
 - **The launch is the recorded one,** as for `--continue`: the restart takes no
   model, harness or launch configuration.
 - **What a restart ends:** the agent's timers and its background commands. The
-  agent is told so. It gets a turn for it only when it can have had one of them.
-- **An agent that does not run** is started, with its conversation. So the
+  agent is told so, when its conversation goes on. It gets a turn for it only when it can have had one of them.
+- **An agent that does not run** is started, by the same rule. So the
   command can be run again after a restart that was killed.
 - **The new program must live for five seconds,** or the restart failed.
 
@@ -1614,7 +1622,8 @@ two minutes at most that is refused `E_LIFECYCLE_BUSY`, and `aweb start <agent>
 
 **The answer** (`--json`, exit code 0) is that of `session start --continue`,
 with `resume` (`resumed: true`, `sessionId`, and `waiting` when Claude's own
-dialog waits for a person), and `restart`:
+dialog waits for a person), and `restart`. With `--empty` it is that of an
+ordinary `session start`, which has no `resume`, and `restart`:
 
 | Field | What it says |
 |---|---|
@@ -1634,6 +1643,7 @@ whether the agent is down.
 | `E_LIFECYCLE_BUSY` | Another restart, a stop, an upgrade or a retire of the agent is at work | no |
 | `E_RESTART_SELF` | An agent asked for its own restart, from its own turn | no |
 | `E_LAUNCH_ENV_CHANGED`, `E_LAUNCH_ENV_MISSING` | A value that the launch reads from the environment or a file is another one, or gone ([below](#the-launch-environment-a-resume-runs-under)) | no |
+| `E_LAUNCH_LEGACY` | The home records no launch recipe: an earlier framework made it | no |
 | `E_SESSION_STOP_FAILED` | The program was asked to end and still runs after 20 seconds. Nothing was started | it was asked to |
 | `E_SESSION_START_FAILED` | The new program did not live. The conversation is kept: run the command again | yes |
 

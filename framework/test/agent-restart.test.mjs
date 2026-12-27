@@ -148,10 +148,51 @@ test("a restart waits for the end of the turn, keeps other restarts away meanwhi
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`), "the cut turn goes on");
 });
 
-test("a restart of an agent on a session provider is refused, and its session runs on", async (t) => {
+test("a restart with --empty begins an empty conversation, with the same wait and the same lock", async (t) => {
+  const { fx, run, ok, agent } = world(t);
+  const seat = await agent("seat"), pid = seat.pid();
+  const refusal = async (options) => { try { await restartAgent(seat.home, options); return null; } catch (error) { return error; } };
+  const EMPTY = /^\d+ (?!.*--resume).*\[@TASK\.md\]$/;
+
+  // The turn is waited for here too, and the refusal names the same command.
+  seat.turn(true);
+  const long = await refusal({ empty: true, waitMs: 1_200 });
+  assert.deepEqual([long?.code, long?.details.turn, long?.details.running], ["E_TURN_RUNNING", "running", true]);
+  assert.match(long.message, /restart seat --empty --now` cuts it/);
+  assert.deepEqual([seat.pid(), seat.runs(), seat.held()], [pid, true, false]);
+
+  // No other restart comes in until this one has its answer, also when its new program runs already.
+  seat.turn(false);
+  const first = spawn(process.execPath, [CLI, "restart", "seat", "--empty", "--json"], { cwd: fx.dep, env: fx.env });
+  let answer = "";
+  first.stdout.on("data", (chunk) => { answer += chunk; });
+  const closed = new Promise((resolve) => first.once("close", resolve));
+  for (const end = Date.now() + 60_000; seat.starts().length < 2;) { assert.ok(Date.now() < end && first.exitCode === null, answer); await sleep(50); }
+  assert.equal((await refusal({ empty: true, now: true }))?.code, "E_LIFECYCLE_BUSY");
+  assert.equal(await closed, 0, answer);
+  const { result } = JSON.parse(answer);
+  assert.deepEqual([result.instance, result.resume, result.restart.wasRunning, result.restart.cut], ["seat", undefined, true, false]);
+  assert.equal(seat.starts().length, 2);
+  assert.match(seat.starts().at(-1), EMPTY);
+  assert.deepEqual([seat.runs(), seat.held()], [true, false]);
+
+  // It leaves a conversation that is there, and --now cuts a turn.
+  seat.talked();
+  seat.turn(true);
+  assert.equal(ok("restart", "seat", "--empty", "--now").restart.cut, true);
+  assert.match(seat.starts().at(-1), EMPTY);
+  ok("stop", "seat", "--no-recursive");
+  assert.equal(ok("restart", "seat", "--empty").restart.wasRunning, false);
+  assert.match(seat.starts().at(-1), EMPTY);
+  assert.equal(seat.starts().length, 4);
+});
+
+test("a restart of an agent on a session provider is refused, and its session runs on; an empty one is not", async (t) => {
   const fx = providerDeployment(t);
   await fx.launch("seat-prov");
   const { error } = fx.cli(["restart", "seat-prov", "--json"]).json();
   assert.deepEqual([error?.code, error?.details?.reason], ["E_CONTINUE_UNAVAILABLE", "provider-unsupported"], JSON.stringify(error));
   assert.notEqual(error.details.running, false);
+  const { result, error: refused } = fx.cli(["restart", "seat-prov", "--empty", "--now", "--json"]).json();
+  assert.deepEqual([result?.instance, result?.resume, result?.restart.wasRunning], ["seat-prov", undefined, true], JSON.stringify(refused));
 });
