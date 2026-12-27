@@ -58,6 +58,8 @@ func newCoordinatorsCommand() *cobra.Command {
 			"      give one that you trust, as for aweb status, and never one from a request\n" +
 			"  aweb coordinators take \"<line>\" [--thread <conversation_id>] [--task <slug>]\n" +
 			"      post what you took, and start the next warm coordinator of your soul\n\n" +
+			"With --body-file <file> in the place of \"<line>\", post and take read the line from a file. Use it for the words of\n" +
+			"another one: in double quotes, a shell runs what stands in backticks.\n\n" +
 			"When the team's warm-coordinator names several souls, each has its own channel and its own warm coordinator.\n" +
 			"A command acts for your own soul, or for the first of them when yours is not named; --soul names another one.",
 	}
@@ -127,25 +129,43 @@ func folderCoordinator(folder, team string) (*coordinator, error) {
 }
 
 // lineFlags are the flags of a line.
-type lineFlags struct{ thread, task string }
+type lineFlags struct{ thread, task, file string }
 
 func (f *lineFlags) add(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.thread, "thread", "", "The conversation ID of the thread that you took")
 	cmd.Flags().StringVar(&f.task, "task", "", "The slug of the Task that you took")
+	cmd.Flags().StringVar(&f.file, "body-file", "", "Read the line from this file, so that no shell reads the words of others")
+}
+
+// line is the text that the command was given: its argument, or what the file
+// of --body-file holds.
+func (f *lineFlags) line(cmd *cobra.Command, args []string) (string, error) {
+	if !cmd.Flags().Changed("body-file") {
+		return args[0], nil
+	}
+	text, err := readFileBounded(f.file, maxBodyFileBytes)
+	if err != nil {
+		return "", fmt.Errorf("read the line from %q: %w; nothing was posted", f.file, err)
+	}
+	return string(text), nil
 }
 
 func oneLineArg(use string) cobra.PositionalArgs {
-	return func(_ *cobra.Command, args []string) error {
-		if len(args) != 1 {
-			return usage("usage: aweb coordinators %s: the line is one argument, in quotes", use)
+	return func(cmd *cobra.Command, args []string) error {
+		want := 1
+		if cmd.Flags().Changed("body-file") {
+			want = 0
+		}
+		if len(args) != want {
+			return usage("usage: aweb coordinators %s: the line is one argument, in quotes, or the text of --body-file", use)
 		}
 		return nil
 	}
 }
 
 const (
-	postUse = `post "<line>" [--thread <conversation_id>] [--task <slug>] [--done | --kind update|decision|question]`
-	takeUse = `take "<line>" [--thread <conversation_id>] [--task <slug>]`
+	postUse = `post "<line>"|--body-file <file> [--thread <conversation_id>] [--task <slug>] [--done | --kind update|decision|question]`
+	takeUse = `take "<line>"|--body-file <file> [--thread <conversation_id>] [--task <slug>]`
 )
 
 func newCoordinatorsPostCommand() *cobra.Command {
@@ -167,7 +187,11 @@ func newCoordinatorsPostCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			line, err := c.post(kind, args[0], flags)
+			raw, err := flags.line(cmd, args)
+			if err != nil {
+				return err
+			}
+			line, err := c.post(kind, raw, flags)
 			if err != nil {
 				return err
 			}

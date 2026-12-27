@@ -83,6 +83,46 @@ func TestCoordinatorsPostTakesEachKind(t *testing.T) {
 	}
 }
 
+// The line of --body-file is held to the same rules, and no shell reads it.
+func TestCoordinatorsPostReadsTheLineFromAFile(t *testing.T) {
+	o := newCoordinatorsOrg(t, "")
+	first := o.agent(t, "planner-1", true)
+	file := filepath.Join(t.TempDir(), "line")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("The person: \"`date` and $HOME\"\n")
+	const want = `The person: "` + "`date`" + ` and $HOME"`
+	var posted struct{ Posted coordinatorLine }
+	first.answers(t, &posted, "post", "--body-file", file, "--kind", "decision")
+	if posted.Posted.Text != want || posted.Posted.Kind != "decision" {
+		t.Fatalf("post --body-file: %+v", posted.Posted)
+	}
+	first.answers(t, &posted, "take", "--body-file", file)
+	if posted.Posted.Text != want || posted.Posted.Kind != "took" {
+		t.Fatalf("take --body-file: %+v", posted.Posted)
+	}
+
+	before := o.lines(t)
+	write("Two\nlines\n")
+	first.refusedWith(t, "coordinator_line_invalid", "post", "--body-file", file)
+	write("\n")
+	first.refusedWith(t, "coordinator_line_invalid", "post", "--body-file", file)
+	write(strings.Repeat("é", 201))
+	first.refusedWith(t, "coordinator_line_invalid", "post", "--body-file", file)
+	for _, args := range [][]string{{"post", "The page", "--body-file", file}, {"post"}, {"take"}, {"post", "--body-file", file + ".none"}, {"post", "--body-file", ""}} {
+		if code, _, errOut := first.run(args...); code == 0 || errOut == "" {
+			t.Fatalf("aweb coordinators %q: exit %d, %q", args, code, errOut)
+		}
+	}
+	if o.lines(t) != before {
+		t.Fatalf("a refused post wrote something: %q", o.lines(t))
+	}
+}
+
 // An update, a decision and a question change nothing of who holds what, and
 // nothing of who is warm.
 func TestCoordinatorsHoldsAndWarmTakeNoOtherKind(t *testing.T) {
