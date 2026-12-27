@@ -71,7 +71,7 @@ import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
-import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
+import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, endedMeanwhile, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
 import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
 import { PANE_PATH_FIX, harnessNotOnPanePath, harnessUnavailable, launchConfigAmbiguous, launchConfigUnknown, launchConfigUnknownFix, launchLayers, launchPreferenceUnmatched, launchPreferenceUnmatchedProblem, launchReport, selectionFrom } from "./launch-preference.mjs";
@@ -8366,11 +8366,6 @@ export function continuedConversation(home, meta, nothing) {
   const resume = resumeConversation(home, meta), reason = resume.unread ? LOOKUP_FAILED : resume.reason;
   if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason, harness: resume.harness } });
   return resume;
-}
-/** The refusal of a restart whose agent ran when it began (`mustRun`), and does not run when it would be
- *  stopped: somebody stopped it meanwhile, or it ended. A stop is not undone by a restart from before it. */
-export function endedMeanwhile(instance) {
-  return oatsError("E_SESSION_NOT_RUNNING", `${instance} does not run any more: it was stopped, or its program ended, while the restart was at work; nothing was started. \`${clientCommand()} restart ${instance}\` starts it`);
 }
 /** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
  *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that

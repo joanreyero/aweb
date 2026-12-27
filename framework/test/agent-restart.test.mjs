@@ -122,12 +122,14 @@ test("a restart that cannot keep the conversation stops nothing", async (t) => {
     assert.deepEqual([beside.exit, beside.error?.code, beside.error?.details.running, seat.pid(), seat.starts().length, seat.held()], [1, code, true, pid, 1, false], verb);
   }
 
-  // A record that cannot be read has the code that a start gives it.
+  // A record that cannot be read has the code that a start gives it. A restart gives it to a missing one too.
   const record = join(seat.home, "instance.json"), kept = readFileSync(record, "utf8");
   writeFileSync(record, "{");
   const unread = [run(["start", "seat"]).error.code, run(["restart", "seat"]).error.code, run(["restart", "seat", "--empty"]).error.code];
+  rmSync(record);
+  unread.push(run(["restart", "seat"]).error.code);
   writeFileSync(record, kept);
-  assert.deepEqual(unread, ["E_UNIDENTIFIED_INSTANCE_HOME", "E_UNIDENTIFIED_INSTANCE_HOME", "E_UNIDENTIFIED_INSTANCE_HOME"]);
+  assert.deepEqual(unread, Array(4).fill("E_UNIDENTIFIED_INSTANCE_HOME"));
 
   // A turn that does not end in the time, and a program that does not say whether one runs.
   const inProcess = async (waitMs) => { try { await restartAgent(seat.home, { waitMs }); return { exit: 0 }; } catch (error) { return { exit: 1, ok: false, error }; } };

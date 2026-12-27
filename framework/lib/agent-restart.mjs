@@ -11,11 +11,11 @@
  *  `now` cuts the turn.
  *
  *  A stop wins over a restart that is at work: an agent that ran, and does not run any more when it is
- *  its turn to be stopped, is not started again (core.mjs endedMeanwhile). */
+ *  its turn to be stopped, is not started again (errors.mjs endedMeanwhile). */
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { continuedConversation, endedMeanwhile, identifiedHomeRecord, inspectInstanceSession, restartInstanceSession, startInstanceSession } from "./core.mjs";
-import { lifecycleBusy, oatsError } from "./errors.mjs";
+import { continuedConversation, identifiedHomeRecord, inspectInstanceSession, restartInstanceSession, startInstanceSession } from "./core.mjs";
+import { endedMeanwhile, lifecycleBusy, oatsError } from "./errors.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 import { doing } from "./quiet-restart.mjs";
 import { hold, holdOn, HOLD_MS, release } from "./renewal-record.mjs";
@@ -60,7 +60,8 @@ async function turnEnded(home, meta, { ran, waitMs, say, again, io }) {
 export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, ...start } = {}) {
   let holds = false;
   try {
-    const { meta } = identifiedHomeRecord(home, "nothing was stopped or started");
+    const { meta, path } = identifiedHomeRecord(home, "nothing was stopped or started");
+    if (!meta) throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${path} is not there, so ${basename(home)} cannot be told; nothing was stopped or started`);
     const again = `${clientCommand()} restart ${meta.instance}${empty ? " --empty" : ""}`;
     const how = { ...start, io, holdsHome: true, ...(empty ? {} : { continue: true }) };
     if (!empty) {
