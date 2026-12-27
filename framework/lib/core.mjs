@@ -8359,6 +8359,13 @@ export function resumeConversation(home, meta) {
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
+/** The conversation that a start or a restart with `continue` goes on with (resumeConversation), or its one
+ *  refusal: E_CONTINUE_UNAVAILABLE, never a fresh start in its place. `nothing`: what was not done. */
+export function continuedConversation(home, meta, nothing) {
+  const resume = resumeConversation(home, meta);
+  if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason: resume.reason, harness: resume.harness } });
+  return resume;
+}
 /** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
  *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that
  *  goes on with its conversation (`conversation`) is told at its next turn that it was started again, and
@@ -8396,7 +8403,8 @@ export function startInstanceSession(home, o = {}) {
   if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
   const flagName = o.continue === true ? "--continue" : "--resume";
   // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
-  if (o.restart) throw oatsError("E_BAD_ARGS", o.continue === true ? "--continue starts a stopped home with its last conversation; it is not a restart: use session start --continue" : "--resume brings back a session that was lost; it is not a restart: use session start --resume");
+  // (A restart with `continue` is `oats restart`: lib/agent-restart.mjs.)
+  if (o.restart && o.resume === true) throw oatsError("E_BAD_ARGS", "--resume brings back a session that was lost; it is not a restart: use session start --resume");
   const chosen = [[o.launchConfig !== undefined, "--launch-config"], [o.harness !== undefined, "--harness"], [o.model !== undefined && o.model !== null, "--model"], [o.yolo === true, "--yolo"], [o.yolo === false, "--no-yolo"], [o.reselectLaunch === true, "--reselect-launch"], [o.launchChoices !== undefined && o.launchChoices !== null, "--launch-choice"]].filter(([given]) => given).map(([, name]) => name);
   if (chosen.length) throw oatsError("E_BAD_ARGS", `${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
   return startClaimed(o.resume === true ? "resume" : "start", home, o);
@@ -8757,15 +8765,15 @@ function startSession(home, o) {
     if (!hasRecipe) throw oatsError("E_LAUNCH_LEGACY", `${meta.instance || realHome} records no launch recipe (an earlier kernel spawned it): re-spawn it from the deployment; nothing was changed`);
     const observed = recordedState();
     if (observed.error) { const e = observed.error; throw oatsError("E_SESSION_UNKNOWN", `cannot establish whether ${meta.instance} is running, so nothing was started: ${String(e.stderr ?? e.message ?? "").trim() || e.message}`); }
-    if (observed.state.present && observed.state.state !== "shell") throw oatsError("E_SESSION_RUNNING", `${meta.instance} is running (${observed.state.state}); nothing was started`);
+    if (observed.state.present && observed.state.state !== "shell" && !o.restart) throw oatsError("E_SESSION_RUNNING", `${meta.instance} is running (${observed.state.state}); nothing was started`);
     // A home whose retire runs, cannot be told, failed or was interrupted is owed it, never a
     // resume (read as its status row reads it, under the claim this resume holds).
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
     if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
-    resume = resumeConversation(realHome, meta);
-    if (o.continue === true && !resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; nothing was started`), { details: { reason: resume.reason, harness: resume.harness } });
+    // (A restart reads it here too, before its stop below: with none, nothing is stopped.)
+    resume = o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a

@@ -177,6 +177,8 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
   { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
     usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "restart", operands: ["instance"], values: ["--home", "--dir"], switches: ["--now", "--json"],
+    usage: `usage: ${clientCommand()} restart <instance> [--now] [--home <abs>] [--dir <d>] [--json]` },
   { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
   { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],

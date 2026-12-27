@@ -128,7 +128,7 @@ const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
@@ -163,6 +163,10 @@ const AWEB_USAGE = {
     "      --resume            carry on from where it was, after a crash or a restart",
     "      --continue          carry on from where it was, after it was stopped",
   ],
+  restart: ["  aweb restart <agent>", "      Start an agent's program again, with its conversation. The agents it started run on.",
+    "      It waits for the end of the agent's turn, two minutes at most. When the conversation",
+    "      cannot go on, or the turn does not end, it stops nothing and says why.",
+    "      --now               do not wait: a turn that runs is cut"],
   retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
@@ -214,7 +218,7 @@ const AWEB_USAGE = {
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session", "program"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "retire", "session", "program"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -4261,6 +4265,24 @@ async function startCmd() {
   await sessionCmd();
 }
 
+/** `oats restart <instance>` (feature agent-restart, lib/agent-restart.mjs): the program again, with its
+ *  conversation, or nothing stopped. */
+async function restartCmd() {
+  const name = args[1];
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
+  try {
+    const { home } = namedInstance(name);
+    // Its own stop would end this command before its start.
+    if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
+    outliveReader();
+    const { restartAgent } = await import("../lib/agent-restart.mjs");
+    const result = await restartAgent(home, { now: args.includes("--now"), env: process.env, ...(await homeLiveTeams(home)), say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    if (JSON_MODE) { jsonOk(result); return; }
+    console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with its conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
+    for (const w of isFrameworkPair() ? personsWarnings(result.warnings) : result.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
+  } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+}
+
 /** `oats stop <instance>`: instance stop's plan, applied at once. */
 function stopCmd() {
   const name = args[1];
@@ -5529,7 +5551,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5594,6 +5616,7 @@ else if (cmd === "version" || cmd === "--version" || cmd === "-v") versionCmd();
 else if (cmd === "reader") await readerCmd();
 else if (cmd === "session") await sessionCmd(sessionHome);
 else if (cmd === "start") await startCmd();
+else if (cmd === "restart") await restartCmd();
 else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
@@ -5788,6 +5811,9 @@ Usage:
       <file> [--json]                       upload's remote half)
   ${clientCommand()} start <instance> [--resume | --continue]  start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
+  ${clientCommand()} restart <instance> [--now]            start an agent's program again with its conversation,
+      [--home <abs>] [--dir <d>] [--json]    at the end of its turn, or stop nothing; --now cuts
+                                            the turn
   ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
       [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home

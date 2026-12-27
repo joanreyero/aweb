@@ -137,11 +137,14 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	}
 
 	var discard bytes.Buffer
-	_, _, err = beforeFrameworkVerb(ctx, "start", []string{"agent-1"}, false, &discard, &discard)
-	var refused *refusal
-	if !errors.As(err, &refused) || refused.code != "agent_machine_removed" ||
-		refused.message != "agent-1 cannot start: its machine was removed. Retire it with `aweb retire agent-1`, then spawn a new one." {
-		t.Fatalf("start of agent-1: %v", err)
+	// A restart is refused as a start is, before anything is stopped.
+	for _, verb := range []string{"start", "restart"} {
+		_, _, err = beforeFrameworkVerb(ctx, verb, []string{"agent-1"}, false, &discard, &discard)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != "agent_machine_removed" ||
+			refused.message != "agent-1 cannot start: its machine was removed. Retire it with `aweb retire agent-1`, then spawn a new one." {
+			t.Fatalf("%s of agent-1: %v", verb, err)
+		}
 	}
 	for _, name := range []string{"perm-1", "kept-1", "lost-1"} {
 		if _, handled, err := beforeFrameworkVerb(ctx, "start", []string{name}, false, &discard, &discard); handled || err != nil {
