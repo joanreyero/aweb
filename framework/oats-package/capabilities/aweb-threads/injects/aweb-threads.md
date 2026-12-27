@@ -158,15 +158,15 @@ which the person does not see.
 
 - **Read the channel before you act:** before you start a thing, change one
   that others use, or ask the person,
-  `"$AWEB_STANDING_CLIENT" coordinators read`. When your soul is one that
-  keeps a warm agent, or while you hold an effort that you took there, new
-  lines also come by themselves, at the top of your next turn.
+  `"$AWEB_STANDING_CLIENT" coordinators read`. Behind aweb's stream bridge
+  (your instructions say so), new lines also come by themselves, at the top of
+  your next turn, when your soul is one that keeps a warm agent, or while you
+  hold an effort that you took there.
 - **Post what the others need, in the same turn:** a decision of the person,
   a thing that is merged or live, an order of the work, a fault, a new rule,
   a change of a thing that others use; your own, and what a lead tells you.
-  It needs nobody's word. Progress stays in your thread, and what a mail marks
-  "by mail only" in the mail. A line never holds a secret or anything of the
-  person's private life.
+  It needs nobody's word. Progress stays in your thread. A line never holds a
+  secret or anything of the person's private life.
   `"$AWEB_STANDING_CLIENT" coordinators post --body-file <f> --kind decision`,
   or `--kind update` for the rest; `<f>` holds the one line.
 - **Answer a lead's question in the turn in which it comes:** the answer, "ask
@@ -188,7 +188,8 @@ with no start time.
 - **At your start,** run `"$AWEB_STANDING_CLIENT" coordinators read`. When it
   says that there are no new lines and you know none, add `--all`.
 - **Then wait.** Start no work and open no thread. A line, or a question that
-  you answer, does not end your wait.
+  you answer, does not end your wait. When you do not run behind the stream
+  bridge, read the new lines about each hour, by a timer of your harness.
 - **A new effort ends your wait:** the person's own message, or a mail of
   another coordinator that passes the person's words on to you. First run
   `"$AWEB_STANDING_CLIENT" coordinators holds`. When another agent holds that
