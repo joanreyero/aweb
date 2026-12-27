@@ -18,7 +18,8 @@ function channel(t, more = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "coordinator-lines-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const watch = join(dir, "lines.jsonl"), runs = [], said = [], clock = { now: 0 };
-  const run = (args, lasts) => new Promise((resolve) => runs.push({ args, lasts, answer: async (result) => { resolve(result); await new Promise(setImmediate); } }));
+  const ends = (end) => async (result) => { end(result); await new Promise(setImmediate); };
+  const run = (args) => new Promise((resolve, reject) => runs.push({ args, answer: ends(resolve), rejects: ends(reject) }));
   const lines = new CoordinatorLines({ on: true, run, say: (text) => said.push(text), now: () => clock.now, retryMs: RETRY, ...more });
   const has = (list, mark) => ({ ok: true, diagnostic: "", stdout: JSON.stringify({ lines: list, text: list.map((line) => line.text).join("\n"), older: 0, rest: "", questions: list.filter((line) => line.kind === "question").length, unreadable: 0, mark, watch }) });
   /** The next run, which must have started, gets this answer. */
@@ -48,7 +49,7 @@ test("the client runs only when it can say something new: the file changed, a tu
   assert.ok(lines.read(), "the agent can have read them by a command in that turn");
   await answered([UPDATE]);
   lines.given(lines.take());
-  assert.deepEqual(runs.map(({ args, lasts }) => [...args.slice(3), lasts]), [[false], [false], ["--given", "m1", true]]);
+  assert.deepEqual(runs.map(({ args }) => args.slice(3)), [[], [], ["--given", "m1"]]);
   assert.equal(lines.take(), null, "no other turn has them");
   await answered([]);
   assert.equal(lines.read(), null);
@@ -126,4 +127,27 @@ test("a run that fails is tried again after a time that grows, its fault is said
   lines.read();
   await answered([]);
   assert.equal(lines.read(), null, "it works again");
+});
+
+test("a client that cannot be started is a run that failed: it is said, and a later run has the lines", async (t) => {
+  const { lines, runs, said, clock, answered } = channel(t);
+  const run = lines.read();
+  await runs.at(-1).rejects(new Error("spawn ETXTBSY"));
+  await run;
+  assert.deepEqual(said, ["the coordinators' channel could not be read: spawn ETXTBSY; turns go on without its new lines"]);
+  clock.now += RETRY[0];
+  assert.ok(lines.read());
+  await answered([UPDATE]);
+  assert.equal(lines.take().text, "It is up");
+});
+
+test("lines that the client could not read make nothing for a turn alone, and are counted with the next one", async (t) => {
+  const { lines, runs, has, post } = await rested(t);
+  const unreadable = (list) => { const { stdout, ...rest } = has(list, "m1"); return { ...rest, stdout: JSON.stringify({ ...JSON.parse(stdout), unreadable: 2 }) }; };
+  for (const [list, taken] of [[[], undefined], [[UPDATE], 2]]) {
+    post();
+    lines.read();
+    await runs.at(-1).answer(unreadable(list));
+    assert.equal(lines.take()?.unreadable, taken);
+  }
 });
