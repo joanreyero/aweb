@@ -89,7 +89,9 @@ type coordinatorUnread struct {
 	Older int    `json:"older"`
 	Rest  string `json:"rest"`
 	// Questions is how many unread questions wake the agent.
-	Questions  int    `json:"questions"`
+	Questions int `json:"questions"`
+	// Unreadable is how many lines this client cannot read, of a later client's
+	// kind for example. Mark counts them as read too.
 	Unreadable int    `json:"unreadable"`
 	Mark       string `json:"mark"`
 	Watch      string `json:"watch"`
@@ -166,13 +168,14 @@ func (l coordinatorLine) askedAfter(since time.Time) bool {
 }
 
 func (u coordinatorUnread) said() string {
+	said := u.Text
 	if len(u.Lines) == 0 {
-		return "No new lines.\n"
+		said = "No new lines.\n"
 	}
-	if u.Older == 0 {
-		return u.Text
+	if u.Older > 0 {
+		said += fmt.Sprintf("%s not shown: %s shows them.\n", howMany(u.Older, "older line"), u.Rest)
 	}
-	return u.Text + fmt.Sprintf("%s not shown: %s shows them.\n", howMany(u.Older, "older line"), u.Rest)
+	return said + unreadableSaid(u.Unreadable)
 }
 
 // markGiven moves the agent's cursor in its own channel to mark, the mark of an

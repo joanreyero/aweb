@@ -171,6 +171,9 @@ func TestCoordinatorsSkipAKindOfALaterClient(t *testing.T) {
 	if unread := second.unread(t); len(unread.Lines) != 1 || unread.Unreadable != 1 {
 		t.Fatalf("unread: %+v", unread)
 	}
+	if out := second.says(t, "unread"); !strings.HasSuffix(out, "1 line could not be read, and is skipped.\n") {
+		t.Fatalf("unread as text: %q", out)
+	}
 	var read coordinatorRead
 	second.answers(t, &read, "read")
 	if len(read.Lines) != 1 || read.Unreadable != 1 {
