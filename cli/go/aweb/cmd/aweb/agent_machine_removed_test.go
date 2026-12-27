@@ -28,7 +28,7 @@ import (
 // running, the instances given, each with its seat binding's issuer as the
 // framework's status --json gives it (capabilityMeta aweb.messaging), and
 // whose stop prints the framework's own closing line, or, for "broken",
-// fails as the framework does.
+// fails as the framework does. A stop with a flag prints only its arguments.
 func removedMachineOats(t *testing.T, instances []map[string]any) string {
 	t.Helper()
 	status, err := json.Marshal(map[string]any{"agents": []any{map[string]any{"name": "aweb-agent", "instances": instances}}})
@@ -43,6 +43,7 @@ func removedMachineOats(t *testing.T, instances []map[string]any) string {
 		"status) cat '"+answer+"' ;;\n"+
 		"stop)\n"+
 		"  [ \"$2\" = broken ] && { echo 'cannot stop broken: its session is busy' >&2; exit 4; }\n"+
+		"  [ $# -gt 2 ] && { echo \"$*\"; exit 0; }\n"+
 		"  echo \"  $2: stopped\"\n"+
 		"  echo 'stopped; home, work, transcript and launch configuration retained — start it again with `aweb start`' ;;\n"+
 		"*) exit 9 ;;\n"+
@@ -160,6 +161,15 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	if !handled || err != nil || exit != 4 || strings.Contains(stopOut.String(), "is stopped") ||
 		!strings.Contains(stopErr.String(), "cannot stop broken: its session is busy") {
 		t.Fatalf("a failed stop of broken: exit %d, handled %v, %v: %q %q", exit, handled, err, stopOut.String(), stopErr.String())
+	}
+	// Its flags reach the framework: a plan stops nothing, and --no-recursive
+	// leaves the agents that it started.
+	for _, flag := range []string{"--plan", "--no-recursive"} {
+		stopOut.Reset()
+		exit, handled, err = beforeFrameworkVerb(ctx, "stop", []string{"agent-1", flag}, false, &stopOut, &stopErr)
+		if !handled || err != nil || exit != 0 || stopOut.String() != "stop agent-1 "+flag+"\n" {
+			t.Fatalf("stop of agent-1 with %s: exit %d, handled %v, %v: %q", flag, exit, handled, err, stopOut.String())
+		}
 	}
 	if _, handled, err := beforeFrameworkVerb(ctx, "stop", []string{"perm-1"}, false, &discard, &discard); handled || err != nil {
 		t.Fatalf("stop of perm-1 is the framework's: handled %v, %v", handled, err)

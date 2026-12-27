@@ -368,7 +368,7 @@ for `--no-recursive`) is never ignored.
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
 | `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | none | none |
-| `oats stop` | `<instance>` | `--home`, `--dir` | `--no-recursive`, `--json` | none | none |
+| `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--json` | none | none |
 | `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | `--native-record` | none |
 | `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
 | `oats session resume` | none | `--deployment` | `--plan`, `--without-provider-inspect`, `--json` | `--native-record`, `--server` | none |
@@ -6055,6 +6055,18 @@ Children first: SIGTERM to the harness processes and a bounded wait
 (`--grace-ms`, 1–300000, default 20000), never escalated. Home, work,
 transcript and launch configuration are kept; `oats session restart` brings
 the instance back.
+
+```text
+oats stop <instance> --plan [--no-recursive] [--home <abs>] [--dir <d>] --json
+oats stop <instance> --plan-revision <rev> --idempotency-key <key> [--no-recursive] [--home <abs>] [--dir <d>] --json
+```
+
+The same plan and the same receipt, with the same refusals, by the command that
+`aweb` hands over (`aweb stop`; it does not hand over `oats instance`). The two
+flags go together, as in `oats retire`, and not with `--plan` (`E_BAD_ARGS`).
+`--no-recursive` is given to both commands: the plan with it has a revision of
+its own. With none of them, `oats stop` plans and applies at once. A framework
+from before these flags refuses them (`E_BAD_ARGS`) and stops nothing.
 
 <a id="stop-claim"></a>
 **A stop holds the claim of every target** (OATS 0.52.0, feature

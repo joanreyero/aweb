@@ -65,7 +65,7 @@ func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOu
 		if verb == "start" {
 			return 1, false, refuse("agent_machine_removed", "%s cannot start: its machine was removed. Retire it with `aweb retire %s`, then spawn a new one.", name, name)
 		}
-		code := stopRemovedAgent(ctx, dir, name, out, errOut)
+		code := stopRemovedAgent(ctx, dir, name, args, out, errOut)
 		return code, true, nil
 	}
 	notes := machineOfAgents(ctx, dir, "")
@@ -84,12 +84,13 @@ func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOu
 	return 0, false, nil
 }
 
-// stopRemovedAgent runs the framework's stop of name in dir and prints what
-// it printed, except its closing line, which says the agent can start again:
+// stopRemovedAgent runs the framework's stop of name in dir, with args as
+// they were given (--plan stops nothing, --no-recursive leaves the agents that
+// it started), and prints what it printed, except its closing line, which says the agent can start again:
 // aweb's says why it cannot. A stop that fails prints the framework's
 // failure, and its exit code is the command's.
-func stopRemovedAgent(ctx context.Context, dir, name string, out, errOut io.Writer) int {
-	stdout, stderr, code, err := runFrameworkCapture(ctx, dir, "stop", name)
+func stopRemovedAgent(ctx context.Context, dir, name string, args []string, out, errOut io.Writer) int {
+	stdout, stderr, code, err := runFrameworkCapture(ctx, dir, append([]string{"stop"}, args...)...)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1

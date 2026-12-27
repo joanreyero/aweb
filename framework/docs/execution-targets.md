@@ -1434,7 +1434,11 @@ bounded authority. A prompt receipt does not assert receive readiness.
 
 `aweb stop <instance>` stops an agent and the agents it started, and `aweb
 start <instance>` starts it again. They are `oats instance stop`, planned and
-applied at once, and `oats session start`, by name.
+applied at once, and `oats session start`, by name. To see first what a stop would
+stop: `aweb stop <instance> --plan`, and then the same command with that plan's
+`--plan-revision <rev>` and an `--idempotency-key <key>` of your own. It stops
+only what the plan showed: when an agent started since, it is refused
+(`E_PLAN_STALE`) and nothing is stopped.
 
 `oats instance stop <instance> --plan` reports the session state, recorded
 children and uncommitted work, with a `planRevision`. `--apply --plan-revision

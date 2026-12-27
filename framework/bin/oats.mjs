@@ -154,7 +154,9 @@ const AWEB_USAGE = {
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change",
     "      --json --watch --rows  only what each agent is and does, at a tenth of the work"],
-  stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
+  stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone",
+    "      --plan              show what would be stopped, and stop nothing",
+    "      --plan-revision <rev> --idempotency-key <key>  stop only what that plan showed"],
   start: [
     "  aweb start <agent>",
     "      Start a stopped agent again with its recorded launch settings.",
@@ -1863,12 +1865,7 @@ async function instanceCmd() {
     if (wantPlan === wantApply) return bail("E_BAD_ARGS", "stop needs exactly one of --plan or --apply");
     try {
       if (wantPlan) {
-        const plan = planStop(dirFlag(), root, name, { home: homeOpt, recursive });
-        if (JSON_MODE) { jsonOk(plan); return; }
-        console.log(`stop ${name}${recursive ? " (and recorded children)" : ""} — plan ${plan.planRevision}`);
-        for (const t of plan.targets) console.log(`  ${"  ".repeat(t.depth)}${t.instance}: session ${t.session.state}${t.work.observed ? `, ${t.work.changed} changed / ${t.work.untracked} untracked on ${t.work.branch ?? "detached"}` : ", work not observed"}${t.midTask === true ? " — mid-task" : t.midTask === "unknown" ? " — activity unknown" : ""}`);
-        for (const n of plan.notes) console.log(`  note: ${terminalText(n)}`);
-        console.log(`apply with: oats instance stop ${name} --apply --plan-revision ${plan.planRevision} --idempotency-key <key>`);
+        stopPlanAnswer(planStop(dirFlag(), root, name, { home: homeOpt, recursive }), `oats instance stop ${name} --apply`);
         return;
       }
       const rev = flag("plan-revision"), key = flag("idempotency-key"), grace = flag("grace-ms");
@@ -4261,21 +4258,37 @@ async function startCmd() {
   await sessionCmd();
 }
 
-/** `oats stop <instance>`: instance stop's plan, applied at once. */
+/** `oats stop <instance>`: instance stop's plan, applied at once. `--plan` answers that plan and stops
+ *  nothing; `--plan-revision` with `--idempotency-key` applies the plan that a person was shown, as
+ *  `instance stop --apply` does, so that nothing else than what they saw is stopped. */
 function stopCmd() {
-  const name = args[1];
-  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
+  const name = args[1], usage = commandFlags(args).usage;
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(usage));
+  const shown = flag("plan-revision"), key = flag("idempotency-key"), planOnly = args.includes("--plan");
+  if (shown === true || key === true) return cmdFail("E_BAD_ARGS", "--plan-revision and --idempotency-key need values");
+  if ((shown === undefined) !== (key === undefined)) return cmdFail("E_BAD_ARGS", "--plan-revision and --idempotency-key go together");
+  if (planOnly && shown !== undefined) return cmdFail("E_BAD_ARGS", usageOf(usage));
   let receipt;
   try {
     const { root, home } = namedInstance(name), recursive = !args.includes("--no-recursive");
-    const { planRevision } = planStop(dirFlag(), root, name, { home, recursive });
+    const plan = shown === undefined ? planStop(dirFlag(), root, name, { home, recursive }) : null;
+    if (planOnly) return stopPlanAnswer(plan, `${clientCommand()} stop ${name}`);
     outliveReader();
-    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision, idempotencyKey: randomUUID() });
+    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision: shown ?? plan.planRevision, idempotencyKey: key ?? randomUUID() });
   } catch (e) {
     const details = { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) };
     return lifecycleFail(e, "E_LIFECYCLE_FAILED", Object.keys(details).length ? details : undefined);
   }
   stopAnswer(receipt);
+}
+
+/** Prints a stop's plan. `apply`: the command that carries it out, up to its revision. */
+function stopPlanAnswer(plan, apply) {
+  if (JSON_MODE) { jsonOk(plan); return; }
+  console.log(`stop ${plan.instance}${plan.recursive ? " (and recorded children)" : ""} — plan ${plan.planRevision}`);
+  for (const t of plan.targets) console.log(`  ${"  ".repeat(t.depth)}${t.instance}: session ${t.session.state}${t.work.observed ? `, ${t.work.changed} changed / ${t.work.untracked} untracked on ${t.work.branch ?? "detached"}` : ", work not observed"}${t.midTask === true ? " — mid-task" : t.midTask === "unknown" ? " — activity unknown" : ""}`);
+  for (const n of plan.notes) console.log(`  note: ${terminalText(n)}`);
+  console.log(`apply with: ${apply}${plan.recursive ? "" : " --no-recursive"} --plan-revision ${plan.planRevision} --idempotency-key <key>`);
 }
 
 /** Prints a stop's receipt. */
@@ -5788,7 +5801,9 @@ Usage:
       <file> [--json]                       upload's remote half)
   ${clientCommand()} start <instance> [--resume | --continue]  start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
-  ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
+  ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started; --plan
+      [--plan | --plan-revision <rev>        shows what would be stopped, and the revision and a
+      --idempotency-key <key>]               key of your own stop only what it showed
       [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home
       [--model m] [--launch-config n|none]  (recorded recipe as is; a selection re-resolves it
