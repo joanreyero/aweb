@@ -661,6 +661,12 @@ function heldByProgram(meta, id, manifests) {
 export function sharedReads(dir) {
   return { dir, trees: new Map(), packages: new Map(), lock: null, discovery: null };
 }
+/** Why no member capability of a home with a package soul moves: nothing says which ones a spawn has now. */
+const NOT_OFFERED = "the workspace does not offer its package soul now";
+/** The member capabilities that a home still has old after a `members` plan, and why, in one line; else null. */
+export function oldMembers({ memberDrift }) {
+  return memberDrift.length ? `${memberDrift.map((row) => row.module).join(", ")} stayed old: ${NOT_OFFERED}` : null;
+}
 const TRANSIENT = "(?:network|timeout|killed|unknown)";
 /** Why the plan could not be made when the network is the cause (a repository does not answer), else null:
  *  a fault that the next run may not have, and none of the home or of its rules. */
@@ -801,6 +807,14 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
         teamThreadsTarget = souls !== null ? souls : known ? null : undefined;
       }
       const soulMeta = meta.workspace.soul;
+      // The capabilities that a spawn of the soul has now.
+      const resolveNow = (soulEntry) => resolveSoul(discovery, soulEntry, {
+        local,
+        lock,
+        spawn: {},
+        catalog: opts.catalog ?? officialPackageCatalog(),
+        remoteOptions: opts.remoteOptions,
+      });
       if (!soulMeta.package) {
         const member = memberRowByKey(discovery.members || [], soulMeta.repoKey);
         const standaloneOwn =
@@ -827,13 +841,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
             `${name}'s soul ${meta.agent} is no longer present in ${soulMeta.repoKey}@${member.commit.slice(0, 12)}; respawn the instance`,
           );
         }
-        freshResolution = await resolveSoul(discovery, soulEntry, {
-          local,
-          lock,
-          spawn: {},
-          catalog: opts.catalog ?? officialPackageCatalog(),
-          remoteOptions: opts.remoteOptions,
-        });
+        freshResolution = await resolveNow(soulEntry);
         soulPlan = {
           name: meta.agent,
           repoKey: soulEntry.repoKey,
@@ -848,6 +856,19 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
         const definition = await recordedSoulDefinition(name, soulMeta, opts.remoteOptions);
         threadsTarget = declaredTopLevelThreads(definition);
         staysTarget = threadStays.declared(definition);
+        // Its member capabilities move, as a member soul's do. When the workspace does not offer the soul
+        // now, they stay, and `memberDrift` names each one that is old (oldMembers).
+        const soulEntry = soulCandidates(discovery)
+          .map((c) => c.entry)
+          .find((e) => e.package === soulMeta.package.id && e.name === (soulMeta.name ?? meta.agent));
+        if (soulEntry) {
+          // An organisation's file reads a default of a member that does not answer as a package's.
+          const unread = Object.values(meta.modules)
+            .map((m) => (m.from.kind === "member" ? memberRowByKey(discovery.members || [], m.from.repoKey) : null))
+            .find((row) => row?.reason === "cannot-read");
+          if (unread) throw fail("E_UPGRADE_SOUL", `${name}'s member capabilities of ${unread.key} cannot be read; restore access or respawn`, { unread: unread.detail });
+          freshResolution = await resolveNow(soulEntry);
+        }
       }
     }
     const ids = [
@@ -1087,7 +1108,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
                 : members
                   ? freshResolution
                     ? "current"
-                    : "not checked (package soul)"
+                    : `not checked: ${NOT_OFFERED}`
                   : "member module"
               : !entry
                 ? "package no longer locked"
@@ -2272,7 +2293,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
           at: new Date().toISOString(),
         };
         writeJson(path, complete);
-        recordUpgraded(home);
+        recordUpgraded(home, opts.members ? oldMembers(p.plan) : null);
         return complete;
       }
       // No receipt means no hook was invoked. An interrupted preparation is
@@ -2504,7 +2525,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     if (kernel) pruneModulesStores(home);
     // What the agent is told when it goes on with its conversation (feature live-rules).
     writeNotice(home, { stopped: true });
-    recordUpgraded(home);
+    recordUpgraded(home, opts.members && p ? oldMembers(p.plan) : null);
     return finishCleanup(home, path, receipt);
   } catch (error) {
     if (error?.[SETTLED]) throw error;

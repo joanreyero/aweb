@@ -76,10 +76,12 @@ export function recordRenewal(home, { restart = [], respawn = [], at = new Date(
 export function recordFailure(home, reason, at = new Date().toISOString()) {
   write(home, "renewal.json", { ...readRenewal(home), failed: { at, reason } });
 }
-/** An upgrade of the stopped home brought its files up: what is left for a start is the program itself. */
-export function recordUpgraded(home) {
+/** An upgrade of the stopped home brought its files up: what is left for a start is the program itself, and
+ *  what of its rules stayed old (`stayed`, or null). */
+export function recordUpgraded(home, stayed = null) {
   const old = readRenewal(home);
   if (old) recordRenewal(home, { restart: (old.restart?.reasons ?? []).filter((reason) => ofProgram([reason])), respawn: old.respawn });
+  if (old && stayed) recordFailure(home, stayed);
 }
 /** A start of the home's program → `{ runner, mute }`: what the last one said of itself (runner.json), or
  *  null; and whether the program is one that gives no notices, as its last start showed. */

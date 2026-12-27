@@ -7,8 +7,9 @@ import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rename
 import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
+import { packageRepo } from "./helpers/package-repo.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
 import { contentDigest, runGit } from "../lib/remote.mjs";
 import { findRetirementBaseline, rebaseUpgradeRetirementBaseline, retirementHomeChanged } from "../lib/core.mjs";
@@ -465,6 +466,100 @@ test("renew: no agent that runs is nothing to do", async (t) => {
     const none = await renew({ name });
     assert.deepEqual([none.status, none.agents], ["nothing", []]);
   }
+});
+
+/** `running`, with an agent `acme-pkg-keeper-mid` too, whose soul is from a package: its rules `local.rules` are the
+ *  workspace's default, from a member. In a run over all it comes between `first` (when `souls` has `abel`) and `seat`. */
+async function withPackageSoul(t, { souls } = {}) {
+  const pkg = packageRepo();
+  t.after(pkg.cleanup);
+  const seat = await running(t, { souls });
+  const { fx } = seat;
+  const workspace = (version, capabilities = ["local.rules"]) => fx.commit({ "oats-workspace.yaml": { yaml: {
+    schemaVersion: 2, name: "fixture", members: [fx.ref], teams: { global: { description: "Fixture team" } },
+    ...(version ? { packages: { "acme.pkg": `${pkg.ref}@v${version}` } } : {}),
+    defaults: { knowledge: "none", messaging: "none", tasks: "none", capabilities: Object.fromEntries(["oats.core", ...capabilities].map((id) => [id, { from: fx.key }])) },
+  } } });
+  const done = (args) => { const r = fx.cli([...args, "--json"]); assert.equal(r.status, 0, r.stdout + r.stderr); return r.json().result; };
+  workspace("1.0.0");
+  done(["sync"]);
+  const { home, instance } = done(["spawn", "acme.pkg/keeper", "--purpose", "mid", "--no-launch", "--harness", "claude"]);
+  const names = ["seat", instance];
+  const launched = (at, name) => { recordLaunch(at, name, join(fx.base, "private-socket")); rebase(at); runner(at); };
+  launched(home, instance);
+  if (souls?.abel) {
+    const { home: first } = await fx.spawn("abel", { name: "first", noLaunch: true, harness: "claude" });
+    launched(first, "first");
+    names.push("first");
+  }
+  runner(seat.home);
+  const all = { exec: (bin, args) => (args.includes("list-windows") ? `${names.join("\n")}\n` : args.includes("-s") && args.includes("list-panes") ? names.map((name, n) => `${name}\t@${n}\t%${n}\t0\tfixture-agent\t999999\t\n`).join("") : io.exec(bin, args)) };
+  return { ...seat, pkg, workspace, done, keeper: { home, instance, rules: () => readFileSync(join(home, "AGENTS.md"), "utf8"), record: () => json(join(home, "instance.json")) }, renewAll: () => seat.renew({ name: null, io: all }) };
+}
+
+test("renew: an agent whose soul is from a package gets the new rules of a member too, running and stopped, and its soul stays", async (t) => {
+  const { fx, renew, pkg, workspace, done, keeper } = await withPackageSoul(t);
+  const { soul } = keeper.record().workspace;
+  assert.equal(soul.package.id, "acme.pkg");
+  const commit = fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe long." });
+  const run = await renew({ name: keeper.instance });
+  assert.deepEqual([run.status, run.behind, run.agents], ["done", undefined, [{ agent: keeper.instance, status: "renewed", told: { rules: 1, skills: 0 } }]]);
+  assert.match(waiting(keeper.home).text, /CHANGED: "Mail" \(local\.rules\)\nIt was:\n> Be short\.\nIt is now:\n> Be long\./);
+  assert.match(keeper.rules(), /Be long\./);
+  assert.equal(keeper.record().modules["local.rules"].commit, commit);
+  assert.equal(rulesRow(keeper.home).state, "waiting");
+
+  // A newer package and one more rule for everybody: the rule comes, and the body of the soul stays.
+  pkg.release("1.1.0", { keeper: {} });
+  fx.commit({ "capabilities/local.more/oats.json": { json: { capability: "local.more", version: "1.0.0", description: "more", inject: "inject.md" } }, "capabilities/local.more/inject.md": "## More\nBe kind." });
+  workspace("1.1.0", ["local.rules", "local.more"]);
+  done(["sync"]);
+  assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed");
+  assert.match(keeper.rules(), /# keeper \(package 1\.0\.0\)[^]*Be kind\./);
+  assert.deepEqual([keeper.record().workspace.soul, keeper.record().modules["acme-tool"].from.version], [soul, "1.1.0"]);
+
+  stop(keeper.home);
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe calm." });
+  const options = { remoteOptions: fx.remoteOptions, members: true, io };
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, keeper.instance, options));
+  assert.deepEqual([plan.modules.map((row) => row.capability).sort(), plan.memberDrift, plan.soul], [["local.more", "local.rules", "oats.core"], [], null]);
+  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, keeper.instance, { ...options, planRevision: plan.planRevision, idempotencyKey: "k" }));
+  assert.match(keeper.rules(), /Be calm\./);
+});
+
+test("renew: an agent whose rule cannot move is behind, never renewed; a run over all goes on after it, counts it and does not fail", async (t) => {
+  const { fx, renew, renewAll, rules, workspace, keeper } = await withPackageSoul(t, { souls: { abel: { soul: { work: "directory", capabilities: { "local.rules": { from: "here" } } }, agents: "# Abel\nYou build.\n" } } });
+  await renewAll(); // `seat` is older than the workspace's defaults
+  assert.deepEqual((await renewAll()).agents.map((row) => [row.agent, row.status]), [["first", "current"], [keeper.instance, "current"], ["seat", "current"]]);
+  // The workspace offers the package no more: nothing says now which capabilities an agent of its soul has.
+  workspace(null);
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe long." });
+  const run = await renewAll();
+  assert.deepEqual([run.status, run.behind, run.agents.map((row) => [row.agent, row.status])], ["done", 1, [["first", "renewed"], [keeper.instance, "behind"], ["seat", "renewed"]]]);
+  assert.match(run.agents[1].reason, /^local\.rules.* stayed old: the workspace does not offer its package soul now$/);
+  assert.match(rules(), /Be long\./);
+  assert.match(keeper.rules(), /Be short\./);
+  assert.equal(waiting(keeper.home), null);
+  assert.deepEqual([rulesRow(keeper.home).state, rulesLine(rulesRow(keeper.home))], ["behind", `not renewed: ${run.agents[1].reason}`]);
+  assert.deepEqual([(await renewAll()).status, (await renew({ name: keeper.instance })).status], ["done", "behind"], "asked for by its name, the run does not end well");
+
+  // The command says it with its exit status.
+  const bin = join(fx.base, "running-tmux");
+  mkdirSync(bin);
+  writeFixtureExecutable(fx.base, join(bin, "tmux"), `#!/bin/sh\ncase " $* " in *" list-panes "*) printf '%%1\\t0\\tfixture-agent\\t999999\\t80\\t24\\n';; esac\n`);
+  const command = fx.cli(["instance", "renew", keeper.instance], { env: { PATH: `${bin}:${fx.env.PATH}` } });
+  assert.deepEqual([command.status, command.stdout], [1, `${keeper.instance}: behind (${run.agents[1].reason})\nbehind: 1 of 1\n`], command.stderr);
+
+  // A restart's upgrade of the stopped home does not hide it.
+  stop(keeper.home);
+  const options = { remoteOptions: fx.remoteOptions, members: true, io };
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, keeper.instance, options));
+  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, keeper.instance, { ...options, planRevision: plan.planRevision, idempotencyKey: "k" }));
+  assert.equal(rulesRow(keeper.home).state, "behind");
+  recordLaunch(keeper.home, keeper.instance, join(fx.base, "private-socket"));
+  workspace("1.0.0");
+  assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed", "it is offered again");
+  assert.equal(rulesRow(keeper.home).state, "waiting");
 });
 
 test("renew: a soul that says now that its thread stays, and nothing else: the record of the running home moves, and nobody is told", async (t) => {
