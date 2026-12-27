@@ -1089,7 +1089,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const sendDraft = (draft) => {
       if (!drafter && now() - drafterStarted >= 1000) {
         drafterStarted = now();
-        const child = spawnChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] });
+        let child;
+        try { child = spawnChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] }); } catch (error) { return say(`drafts are off: ${oneLine(error.message)}`); }
         createInterface({ input: child.stderr }).on("line", (line) => {
           // A draft's message ID is its turn's own, and only that turn's reply is sent under it: a
           // draft that the server refuses because that mail is sent came after the reply, and is done.
@@ -1607,7 +1608,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // that does not know the flag ends at once ("unknown option"); this line says why. ----
     const checkEcho = () => {
       let help = "", settled = false;
-      const child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
+      let child;
+      try { child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { return say(`this Claude's help could not be read: ${oneLine(error.message)}`); }
       child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
       const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
       const done = () => {
@@ -2173,7 +2175,14 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const startChannel = () => {
       channelTimer = null;
       if (ended) return;
-      const child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+      const startAgain = (why) => {
+        if (ended || stopping) return;
+        say(`the mail stream ended (${why}); it starts again in ${Math.round(channelBackoff / 1000)} s`);
+        channelTimer = setTimer(startChannel, channelBackoff);
+        channelBackoff = Math.min(channelBackoff * 2, 30_000);
+      };
+      let child;
+      try { child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] }); } catch (error) { return startAgain(oneLine(error.message)); }
       channel = child;
       let diagnostic = "";
       const started = now();
@@ -2196,11 +2205,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       child.once("error", (error) => { diagnostic = error.message; });
       child.once("close", (code, signal) => {
         if (channel === child) channel = null;
-        if (ended || stopping) return;
         if (now() - started > 60_000) channelBackoff = 1000;
-        say(`the mail stream ended (${signal ? `signal ${signal}` : `exit code ${code}`}${diagnostic ? `: ${diagnostic}` : ""}); it starts again in ${Math.round(channelBackoff / 1000)} s`);
-        channelTimer = setTimer(startChannel, channelBackoff);
-        channelBackoff = Math.min(channelBackoff * 2, 30_000);
+        startAgain(`${signal ? `signal ${signal}` : `exit code ${code}`}${diagnostic ? `: ${diagnostic}` : ""}`);
       });
     };
 
