@@ -77,6 +77,9 @@ type idProxy struct {
 	loseAs string
 	// unanswered sends are not passed on, and get no answer.
 	unanswered bool
+	// unchecked is how many of the next sends are not passed on, and are
+	// answered as a service answers that cannot check its caller yet.
+	unchecked int
 	// failReads answers each read of a message by its ID with a 500.
 	failReads bool
 	// failPath, when set, answers each read of a path that begins with it with
@@ -147,6 +150,10 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
 	}
+	unchecked := send && p.unchecked > 0
+	if unchecked {
+		p.unchecked--
+	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -164,6 +171,12 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case unchecked:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"detail":{"code":"standing_unavailable","message":"feed evidence is not fresh. Retry shortly."}}`)
+		return
 	case send && unanswered:
 		hangUp()
 		return
