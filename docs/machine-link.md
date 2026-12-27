@@ -16,9 +16,9 @@ agents it has and what each one does. Nothing here goes to the hosted service.
    machine carries out. Of a refusal the machine reads the status and a code; it
    ignores every other field, and there is none for free text.
 3. **Names and states only.** The fields below are all of them, and the server
-   drops any other. No text of a
-   session or of a task, no path, no secret, no private key and no certificate.
-   A new field needs the word of the machines' lead first.
+   drops any other. No text of a session or of a task, no path, no secret, no
+   private key and no certificate. A new field needs the word of the machines'
+   lead first.
 4. **An old report is old, not a fault.** A machine that sleeps says nothing.
 
 ## The call
@@ -71,8 +71,8 @@ machine sends no `Origin` and follows no redirect.
   public key.
 - **At most** 1,000 agents and 262,144 bytes.
 
-`state` is upstream's word (upstream's `docs/agent-state.md`), the first that
-applies:
+`state` is upstream's word (awebai/aweb, its page on an agent's state), the first
+that applies:
 
 | `state` | When |
 |---|---|
@@ -126,7 +126,9 @@ aweb machine check --id did:aw:… --key did:key:… --domain example.com --json
 The server takes `identity_valid: true`, `kind: "agent"`, its own person as
 `human_id`, and its person's own domain as `domain`: another domain's registry
 says what it likes. The command ends with 0 also for a "no", and with 2 when the
-registry cannot be read. The answer counts for one hour for that ID and that key,
+registry cannot be read. It says whose agent an ID is, and a machine is one kind
+of agent: a permanent agent of the same person passes too, and could then only
+show rows to its own person. The answer counts for one hour for that ID and that key,
 and for 24 hours while the registry cannot be read. That holds for a report,
 which changes only what the app shows. It is never the proof for an act, in
 either direction.
@@ -155,6 +157,9 @@ organisation's directory. It stays in the foreground until it is stopped.
 It reads the agents from the framework's `status --json --watch --rows`, which
 looks every 2 seconds. When that says nothing for 2 minutes because it fails,
 each agent's state is `null`.
+
+`scripts/machine-link-two-homes.mjs` shows all of it with a built release: two
+homes that stand for two machines, and a stand-in for the app's server.
 
 ## Left for later
 

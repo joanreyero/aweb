@@ -206,6 +206,7 @@ try {
   say(`Sirius: with no change, a sign of life ${((last.at - before.at) / 1000).toFixed(1)} s after the one before (the server asked for 5 s)`);
 
   const end = await stopLink(sirius);
+  await sleep(500); // for a report that was on its way
   const [stopped, other] = [of(sirius).length, of(meteor).length];
   turn(sirius, "turn-start");
   say(`Sirius: the service is stopped (it ended with ${end}), and then a turn starts`);

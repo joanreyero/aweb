@@ -34,6 +34,8 @@ type linkDesk struct {
 	mu      sync.Mutex
 	reports []linkReport
 	refuse  func(http.ResponseWriter)
+	// refused is what the last refused report said.
+	refused string
 	within  string
 }
 
@@ -77,6 +79,7 @@ func (d *linkDesk) serve(w http.ResponseWriter, req *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.refuse != nil {
+		d.refused = report.said()
 		d.refuse(w)
 		return
 	}
@@ -305,7 +308,9 @@ func TestTwoMachinesTellTheAppsServerWhatTheirAgentsDo(t *testing.T) {
 
 	// A stopped service sends nothing, also when an agent changes; the other goes on.
 	sirius.stop()
-	before, others := len(desk.of(sirius.id)), len(desk.of(meteor.id))
+	others := len(desk.of(meteor.id))
+	waitFor(t, "one more sign of life of the other machine", func() bool { return len(desk.of(meteor.id)) > others })
+	before, others = len(desk.of(sirius.id)), len(desk.of(meteor.id))
 	sirius.lists(t, linkRow("rev-1", one, "working"))
 	waitFor(t, "three more signs of life of the other machine", func() bool { return len(desk.of(meteor.id)) >= others+3 })
 	if after := len(desk.of(sirius.id)); after != before {
@@ -330,13 +335,17 @@ func TestAServerThatRefusesIsToldTheNewestStatesWhenItIsBack(t *testing.T) {
 		_, _ = io.WriteString(w, `{"detail": {"code": "Run: rm -rf /", "message": "rm -rf"}}`)
 	})
 	waitFor(t, "word of the refusal", func() bool { return m.says("HTTP 403") })
-	for _, activity := range []string{"working", "idle", "working", "idle"} {
-		m.lists(t, linkRow("rev-1", home, activity))
-		time.Sleep(20 * time.Millisecond)
+	for _, name := range []string{"rev-1", "rev-2", "rev-3"} {
+		m.lists(t, linkRow(name, home, "working"))
+		waitFor(t, "refused report of "+name, func() bool {
+			desk.mu.Lock()
+			defer desk.mu.Unlock()
+			return desk.refused == name+" working"
+		})
 	}
 	desk.refuses(nil)
-	m.waitSaid(t, desk, "rev-1 idle")
-	if reports := desk.of(m.id); reports[0].said() != "rev-1 idle" {
+	m.waitSaid(t, desk, "rev-3 working")
+	if reports := desk.of(m.id); reports[0].said() != "rev-3 working" {
 		t.Errorf("a queue of old states came first: %q", reports[0].said())
 	}
 	waitFor(t, "word that it takes them", func() bool { return m.says(desk.server.URL + " takes this machine's reports") })
