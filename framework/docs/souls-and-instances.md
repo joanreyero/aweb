@@ -669,9 +669,8 @@ stop, a dropped connection) leaves a home that `oats status` calls `FAILED` and
 what a retire must undo, which is the work tree and its branch, and the retire
 hooks once a spawn hook runs. In an organisation's directory that holds for a
 home that is still [empty](capabilities.md#empty-home) too. A home whose record
-does not say which retire hooks to run,
-and that has no such marker, is refused with `E_UNIDENTIFIED_INSTANCE_HOME`
-and kept; `--force` removes it without running a hook, once what its
+does not say which retire hooks to run, and that has no such marker, is refused
+with `E_UNIDENTIFIED_INSTANCE_HOME` and kept; `--force` removes it without running a hook, once what its
 capabilities registered is cleaned up by hand
 ([A spawn in progress](capabilities.md#manifest)).
 

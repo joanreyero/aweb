@@ -4253,9 +4253,8 @@ its absence.
   while a spawn that wrote its in-progress marker is verifiably alive (its
   pid runs with the recorded start time) and has not yet written its record.
   The marker is the first file of the home. Such a home holds the quarantine
-  marker
-  with an `inProgress` field ([capabilities.md](capabilities.md#manifest)),
-  and its row carries `spawnInProgress: true` and **no**
+  marker with an `inProgress` field
+  ([capabilities.md](capabilities.md#manifest)), and its row carries `spawnInProgress: true` and **no**
   `rollbackIncomplete`: a live spawn, not a failed one. Once that process is
   gone, or when its start time cannot be read (where `ps` fails), the row
   carries `rollbackIncomplete` as for any quarantine, its `inProgress` naming
