@@ -115,7 +115,7 @@ test("a run that fails is tried again after a time that grows, its fault is said
   const words = (why) => `the coordinators' channel could not be read: ${why}; turns go on without its new lines`;
   assert.deepEqual(said, [words("aweb-org.yaml is not valid (1 problem)")]);
   // Any answer that is not the client's is a fault too.
-  for (const [result, why] of [[{ ok: true, stdout: "", diagnostic: "" }, "the client's answer is not one"], [{ ...has([], ""), stdout: "null" }, null], [{ ok: true, stdout: '{"lines":[]}', diagnostic: "" }, null], [{ ok: false, stdout: "", diagnostic: "no answer in 60 s" }, "no answer in 60 s"]]) {
+  for (const [result, why] of [[{ ok: true, stdout: "", diagnostic: "" }, "the client's answer is not one"], [{ ...has([], ""), stdout: "null" }, null], [has([UPDATE], "m\0"), null], [{ ok: true, stdout: '{"lines":[]}', diagnostic: "" }, null], [{ ok: false, stdout: "", diagnostic: "no answer in 60 s" }, "no answer in 60 s"]]) {
     clock.now += 60_000;
     lines.read();
     await runs.at(-1).answer(result);

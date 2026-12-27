@@ -26,7 +26,9 @@ function answerOf({ ok, stdout }) {
   let value;
   try { value = JSON.parse(stdout); } catch { return null; }
   const { lines, text, older, rest, questions, mark, watch } = value ?? {};
-  const whole = Array.isArray(lines) && [older, questions].every(Number.isInteger) && [text, rest, mark, watch].every((part) => typeof part === "string") && isAbsolute(watch);
+  const whole = Array.isArray(lines) && [older, questions].every(Number.isInteger) && [text, rest, mark, watch].every((part) => typeof part === "string") && isAbsolute(watch)
+    // The mark is an argument of the next run.
+    && /^[\w.:-]{0,200}$/.test(mark);
   return whole ? { lines, text: text.trim(), older, rest, questions, mark, watch } : null;
 }
 
