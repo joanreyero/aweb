@@ -3,7 +3,7 @@
 // built release and nothing of this machine's own:
 //
 //   scripts/build-aweb-dev-pair.sh --version 0.0.0-dev.link --out <new folder>
-//   node scripts/machine-link-two-homes.mjs <new folder>/stage/aweb
+//   node scripts/test-machine-link-two-homes.mjs <new folder>/stage/aweb
 //
 // Two homes stand for two machines. Each has a machine identity of invented
 // keys, an organization's directory, and one agent that the release's own
@@ -23,7 +23,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixtureBase, fixtureEnv, noLoginShell, privateTmuxTmpdir, removeTmuxTmpdir } from "../framework/test/helpers/host-fixture.mjs";
 
-assert.equal(process.argv.length, 3, "give the release's aweb: node scripts/machine-link-two-homes.mjs <folder>/stage/aweb");
+assert.equal(process.argv.length, 3, "give the release's aweb: node scripts/test-machine-link-two-homes.mjs <folder>/stage/aweb");
 const AWEB = realpathSync(resolve(process.argv[2]));
 const OATS_PACKAGE = fileURLToPath(new URL("../framework/oats-package", import.meta.url));
 const PATH_OF_REPORTS = "/machines/v1/agent-states";

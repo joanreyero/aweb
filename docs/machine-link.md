@@ -164,7 +164,7 @@ It reads the agents from the framework's `status --json --watch --rows`, which
 looks every 2 seconds. When that says nothing for 2 minutes because it fails,
 each agent's state is `null`.
 
-`scripts/machine-link-two-homes.mjs` shows all of it with a built release: two
+`scripts/test-machine-link-two-homes.mjs` shows all of it with a built release: two
 homes that stand for two machines, and a stand-in for the app's server.
 
 ## Left for later
