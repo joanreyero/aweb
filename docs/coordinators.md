@@ -152,10 +152,10 @@ client says no more: an agent's instructions come from its soul and its
 capabilities. aweb's own words are in the capability `aweb.threads`, under [The
 warm agent](../framework/oats-package/capabilities/aweb-threads/injects/aweb-threads.md#the-warm-agent):
 read the channel, wait, and run `take` for a new effort alone. What every
-coordinator does with the channel is there too, under "Coordinators and leads".
-**A soul without `aweb.threads` has no such
-words:** an organization that gives its souls other thread rules writes there
-what a warm agent does.
+coordinator does with the channel is there too, under "Before you ask the person"
+and "Coordinators and leads". **A soul without `aweb.threads` has no such words:**
+an organization that gives its souls other thread rules writes there what a warm
+agent does.
 
 #### A read by a program that is no agent
 
