@@ -65,6 +65,10 @@ type upgradePlanResult struct {
 	// hold top-level threads (teamTopLevelThreads), when the upgrade writes
 	// another one.
 	TeamTopLevelThreads *upgradeTeamThreadsPlan `json:"teamTopLevelThreads"`
+	// MemberDrift names the member capabilities that stay old after this plan.
+	MemberDrift []struct {
+		Module string `json:"module"`
+	} `json:"memberDrift"`
 }
 
 // upgradeKeptEntry is a module that the plan leaves as it is. NeedsRespawn marks a
@@ -152,6 +156,26 @@ func (p *upgradePlanResult) keptEntry(capability string) (upgradeKeptEntry, bool
 		}
 	}
 	return upgradeKeptEntry{}, false
+}
+
+// stayedOld names the capabilities whose rules stay old after the plan, and why,
+// as the framework's live renewal says it (instance-upgrade.mjs oldMembers); ""
+// when there is none.
+func (p *upgradePlanResult) stayedOld() string {
+	if len(p.MemberDrift) == 0 {
+		return ""
+	}
+	names := make([]string, len(p.MemberDrift))
+	for i, m := range p.MemberDrift {
+		names[i] = m.Module
+	}
+	line := strings.Join(names, ", ") + " stayed old"
+	for _, k := range p.Kept {
+		if k.Capability == names[0] && k.Reason != "" {
+			line += ": " + k.Reason
+		}
+	}
+	return line
 }
 
 // refusals lists, one per line, the moving modules whose provider refuses the move.
@@ -418,7 +442,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		if opts.jsonOutput {
 			return nil, json.NewEncoder(out).Encode(refreshPlanOutput{
 				Agent:          agent,
-				AlreadyCurrent: !plan.hasChanges(),
+				AlreadyCurrent: !plan.hasChanges() && plan.stayedOld() == "",
 				Plan:           rawPlan,
 			})
 		}
@@ -598,8 +622,19 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		}
 	}
 
+	behind := plan.stayedOld()
+	if behind != "" {
+		recordStep("keep", "behind", behind)
+	}
+
 	if !plan.hasChanges() {
-		recordStep("plan", "already current", "")
+		status := "already_current"
+		if behind != "" {
+			status = "behind"
+			recordStep("plan", "nothing to move", "")
+		} else {
+			recordStep("plan", "already current", "")
+		}
 		if opts.quiet != nil && !stopped {
 			// What is old of it can be its program alone (a bridge from before the notices), which the
 			// restart brings; its record, and then it needs none; or a module that cannot move. The
@@ -620,7 +655,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		}
 		return &refreshApplyOutput{
 			Agent:        agent,
-			Status:       "already_current",
+			Status:       status,
 			Stopped:      stopped,
 			Upgraded:     false,
 			Started:      started,
@@ -913,6 +948,7 @@ func recordedThreads(value *bool) string {
 }
 
 func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
+	behind := p.stayedOld()
 	writeKept := func() {
 		for _, k := range p.Kept {
 			if k.NeedsRespawn {
@@ -921,11 +957,18 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 		}
 	}
 	if !p.hasChanges() {
-		fmt.Fprintf(out, "%s: already current\n", agent)
+		if behind != "" {
+			fmt.Fprintf(out, "%s: behind (%s)\n", agent, behind)
+		} else {
+			fmt.Fprintf(out, "%s: already current\n", agent)
+		}
 		writeKept()
 		return
 	}
 	fmt.Fprintf(out, "refresh plan %s (%s):\n", agent, p.PlanRevision)
+	if behind != "" {
+		fmt.Fprintf(out, "  = behind: %s\n", behind)
+	}
 	defer writeKept()
 	for _, m := range p.Modules {
 		if m.From.Kind == "member" {
