@@ -123,6 +123,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `instance-modules` | `instance.json` `modules`/`providers`/`workspace`; module drift in status; preview `modules[]` | |
 | `instance-upgrade` | `oats instance upgrade` plan/apply/undo for stopped local homes; optional `upgrade` hook; `modules.<cap>.previous`; `modules-upgraded` event; start/restart package `drift` | |
 | `live-rules` | `oats instance renew` and `oats instance rest`; `rules` on `oats status --json` rows; `--no-turn` on `oats start --continue`; `live: true` in the `modules-upgraded` event ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)) | |
+| `agent-restart` | `oats restart <instance> [--now] [--empty]`: the program again with its conversation, or nothing stopped; with an empty one on `--empty`; `restart` in its answer, `details.running` in its refusals, `E_TURN_RUNNING` ([Restart with the conversation](execution-targets.md#restart-with-the-conversation)) | |
 | `spawn-provider-payload` | `oats spawn … --provider <cap> <key>=<value>` | |
 | `served-identity` | `decision.effective.providers`; the served `identity` in inspect and status | |
 | `packages-no-approval` | no package approval anywhere | |
@@ -368,6 +369,7 @@ for `--no-recursive`) is never ignored.
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
 | `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | none | none |
+| `oats restart` | `<instance>` | `--home`, `--dir` | `--now`, `--empty`, `--json` | none | none |
 | `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--json` | none | none |
 | `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | `--native-record` | none |
 | `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
@@ -8875,10 +8877,12 @@ or `lost`). It is the start of `--resume` above, with its `resume` object, its r
 - It is never refused `E_RESUME_NOT_LOST`.
 - It never starts fresh. Without a conversation to continue it is refused
   `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
-  (`no-conversation`, `no-receipts`, `resume-unproven`, or
+  (`no-conversation`, `lookup-failed`, `no-receipts`, `resume-unproven`, or
   `provider-unsupported` for a home on a session provider); nothing was
-  started. When the lookup itself failed, the reason is `no-conversation` and
-  the message says what failed.
+  started. Only `no-conversation` says that there is none. With `lookup-failed`
+  the lookup itself failed, and the message says what failed; with
+  `no-receipts` the home does not say where its conversations are, as one from
+  before OATS recorded it. In both a conversation can be there.
 - It holds the home's lifecycle claim as an ordinary start
   ([Commands that meet on one home](#lifecycle-pairs)): beside a running resume
   it answers `E_SESSION_START_BUSY`, where `--resume` answers

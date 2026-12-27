@@ -24,7 +24,8 @@ import (
 // An agent started on a machine since removed is refused by its team and
 // cannot start again: its ID is a child of the revoked machine (product spec
 // section 13; aweb-aehv (b), Protocol 326e09d1). The framework knows nothing
-// of machines, so aweb says it, before it hands status, start or stop over.
+// of machines, so aweb says it, before it hands status, start, restart or stop
+// over.
 
 // machineGoneRead bounds the registry read of a candidate's machine: status
 // must never fail or wait long because a registry is down.
@@ -41,13 +42,13 @@ const (
 // beforeFrameworkVerb is what aweb does for verb, in an organisation's
 // directory, before the framework runs: status prints a line for each agent
 // started on a machine since removed (to errOut in JSON mode, so stdout stays
-// the framework's), start of such an agent is refused, and its stop runs the
+// the framework's), start and restart of such an agent are refused, and its stop runs the
 // framework's stop with aweb's closing line in place of "start it again". It
 // reports whether it handled the command itself, with the exit code; when it
 // did not, the framework is handed the command unchanged. A check that cannot
 // run changes nothing.
 func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOutput bool, out, errOut io.Writer) (int, bool, error) {
-	if verb != "status" && verb != "start" && verb != "stop" {
+	if verb != "status" && verb != "start" && verb != "restart" && verb != "stop" {
 		return 0, false, nil
 	}
 	dir, err := os.Getwd()
@@ -62,7 +63,7 @@ func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOu
 		if machineOfAgents(ctx, dir, name)[name] != machineRemoved {
 			return 0, false, nil
 		}
-		if verb == "start" {
+		if verb == "start" || verb == "restart" {
 			return 1, false, refuse("agent_machine_removed", "%s cannot start: its machine was removed. Retire it with `aweb retire %s`, then spawn a new one.", name, name)
 		}
 		code := stopRemovedAgent(ctx, dir, name, args, out, errOut)
