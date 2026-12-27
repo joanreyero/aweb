@@ -36,7 +36,10 @@ export function sameWorkDeprecation(argv) {
 const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
 export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`);
 export const SPAWN_USAGE = shownUsage(`usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`);
-export const MODEL_USAGE = `usage: ${clientCommand()} model list [<instance> [--home <abs>]] [--dir <d>] [--json] | model set <instance> (<setting> | --soul) [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`;
+export const MODEL_USAGE = Object.freeze({
+  list: `usage: ${clientCommand()} model list [<instance> [--home <abs>]] [--dir <d>] [--json]`,
+  set: `usage: ${clientCommand()} model set <instance> (<setting> | --soul) [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`,
+});
 export const RENEW_USAGE = "usage: oats instance renew (<instance> [--home <abs>] | --running) [--dir <d>] [--json]";
 export const REST_USAGE = "usage: oats instance rest (<instance> [--hold | --release] [--home <abs>] | --running) [--dir <d>] [--json]";
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
@@ -180,9 +183,9 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
   { command: "restart", operands: ["instance"], values: ["--home", "--dir"], switches: ["--now", "--empty", "--json"],
     usage: `usage: ${clientCommand()} restart <instance> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "model list", operands: ["instance"], required: 0, values: ["--home", "--dir"], switches: ["--json"], usage: MODEL_USAGE },
+  { command: "model list", operands: ["instance"], required: 0, values: ["--home", "--dir"], switches: ["--json"], usage: MODEL_USAGE.list },
   // (The setting is optional here: `--soul` stands in its place, and the command refuses both, and neither.)
-  { command: "model set", operands: ["instance", "setting"], required: 1, values: ["--home", "--dir"], switches: ["--soul", "--now", "--empty", "--json"], usage: MODEL_USAGE },
+  { command: "model set", operands: ["instance", "setting"], required: 1, values: ["--home", "--dir"], switches: ["--soul", "--now", "--empty", "--json"], usage: MODEL_USAGE.set },
   { command: "stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--plan", "--no-recursive", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--plan | --plan-revision <rev> --idempotency-key <key>] [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
   { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],

@@ -4299,7 +4299,7 @@ async function restartCmd() {
 async function modelCmd() {
   const verb = args[1], soul = args.includes("--soul");
   const [name, setting, ...more] = args.slice(2).filter((arg, i, all) => !arg.startsWith("-") && !["--home", "--dir"].includes(all[i - 1]));
-  if (!["list", "set"].includes(verb) || more.length || (name === undefined && (verb === "set" || flag("home") !== undefined)) || (verb === "set" && (setting !== undefined) === soul)) return cmdFail("E_USAGE", isFrameworkPair() ? usageLinesFor("model").join("\n") : MODEL_USAGE);
+  if (!["list", "set"].includes(verb) || more.length || (name === undefined && (verb === "set" || flag("home") !== undefined)) || (verb === "set" && (setting !== undefined) === soul)) return cmdFail("E_USAGE", isFrameworkPair() ? usageLinesFor("model").join("\n") : MODEL_USAGE[verb] ?? `${MODEL_USAGE.list}\n${MODEL_USAGE.set}`);
   const said = (warnings) => { for (const w of isFrameworkPair() ? personsWarnings(warnings) : warnings || []) console.error(`  WARNING: ${terminalText(w)}`); };
   const on = ({ model, launchConfig }) => `${terminalText(model ?? "the model that Claude chooses")}${launchConfig ? ` (${terminalText(launchConfig)})` : ""}`;
   try {
