@@ -1603,15 +1603,18 @@ never starts an empty one in its place. An empty start is a command of its own:
 - **The new program must live for five seconds,** or the restart failed.
 
 **How long it takes:** two minutes at most for the turn, 20 seconds at most for
-the program to end, five seconds for the new one, and the start itself. A
-program that runs the command allows five minutes. When it is killed in the wait,
+the program to end, five seconds for the new one, and the start itself. The start
+of a Claude on its own screen, with no stream bridge, takes up to 20 seconds more
+([Prompts a resume meets](#prompts-a-resume-meets)). A program that runs the
+command allows five minutes. When it is killed in the wait,
 nothing was stopped, and the agent's next turn is held for two minutes at most.
 When it is killed after the stop, the agent is down: run the command again. For
 two minutes at most that is refused `E_LIFECYCLE_BUSY`, and `aweb start <agent>
 --continue` works at once.
 
 **The answer** (`--json`, exit code 0) is that of `session start --continue`,
-with `resume` (`resumed: true`, `sessionId`), and `restart`:
+with `resume` (`resumed: true`, `sessionId`, and `waiting` when Claude's own
+dialog waits for a person), and `restart`:
 
 | Field | What it says |
 |---|---|
@@ -1634,8 +1637,13 @@ whether the agent is down.
 | `E_SESSION_STOP_FAILED` | The program was asked to end and still runs after 20 seconds. Nothing was started | it was asked to |
 | `E_SESSION_START_FAILED` | The new program did not live. The conversation is kept: run the command again | yes |
 
-The client refuses one case before the framework: an agent of a machine that was
-removed (`agent_machine_removed`), as for a start.
+Two refusals have no `details.running`: no agent has that name here
+(`E_SESSION_UNKNOWN`), and wrong use (`E_USAGE`, `E_BAD_ARGS`). The client refuses
+one case before the framework: an agent of a machine that was removed
+(`agent_machine_removed`), as for a start.
+
+`scripts/test-agent-restart.mjs` in aweb's repository shows it with a built
+release.
 
 #### The launch environment a resume runs under
 
