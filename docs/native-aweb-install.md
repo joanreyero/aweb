@@ -180,7 +180,8 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b,
 then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
-`aweb start` stop and start one by the name `status` shows.
+`aweb start` stop and start one by the name `status` shows, and `aweb restart`
+starts one again with its conversation.
 
 You can also mail an agent, by that same name:
 
