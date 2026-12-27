@@ -24,7 +24,7 @@ also for a program that is no agent: `warm --dir <directory> --team <team>`.
 `aweb --help` does not list the group, like the commands that only an agent
 runs; `aweb coordinators --help` does.
 
-### `aweb coordinators post "<line>" [--kind <kind> | --done] [--thread <conversation_id>] [--task <slug>]`
+### `aweb coordinators post "<line>"|--body-file <file> [--kind <kind> | --done] [--thread <conversation_id>] [--task <slug>]`
 
 Adds one line. Its kind says what it is:
 
@@ -36,6 +36,9 @@ Adds one line. Its kind says what it is:
 | `decision` | `--kind decision` | what was decided | 500 | nobody |
 | `question` | `--kind question` | what the agent asks the other coordinators | 500 | the coordinators that get lines by themselves |
 
+- `--body-file <file>` reads the line from a file, by the same rules. Use it for a
+  line that has the words of others: in double quotes, a shell runs what stands in
+  backticks.
 - `--kind` takes `took` and `done` too. `--done` and `--kind` together are refused.
 - The line is one line of text with no control character. Its length is in
   Unicode code points. A line is never changed or removed.
@@ -208,7 +211,7 @@ hands its own to the next one:
   (`warm_start_failed`) and says so: no other launch is taken for it. Start the
   caller again with one that exists.
 
-### `aweb coordinators take "<line>" [--thread <conversation_id>] [--task <slug>]`
+### `aweb coordinators take "<line>"|--body-file <file> [--thread <conversation_id>] [--task <slug>]`
 
 For the agent that takes a matter: `post`, then the caller is the warm
 coordinator no longer, then `warm --ensure`, for the caller's own soul (the first
@@ -278,9 +281,9 @@ The bridge runs `unread`, and gives the lines in one block:
 - **At the top of the next turn, whatever starts it.** An update and a decision,
   like `took` and `done`, start no turn.
 - **A question starts a turn,** when none runs or waits; else it stands at the top
-  of the one that waits. All the questions that wait then are one turn, and one
-  question starts one turn at most. A question older than 24 hours starts none: it arrives like the
-  other lines.
+  of the one that waits. All the questions that wait then are one turn. While the
+  bridge runs, one question starts one turn at most. A question older than 24
+  hours starts none: it arrives like the other lines.
 - **They count as read when that turn ended with a result.** After an error or a
   crash, the next turn has them again.
 - **The block says what they are:** who wrote each line and when, and that a line

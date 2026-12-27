@@ -156,8 +156,8 @@ see it.
   tells you; it needs nobody's word. Progress stays in your thread, and what
   a mail marks "by mail only" stays in the mail. A line never holds a secret
   or anything of the person's private life.
-  `"$AWEB_STANDING_CLIENT" coordinators post "<line>" --kind decision`, or
-  `--kind update` for the rest.
+  `"$AWEB_STANDING_CLIENT" coordinators post --body-file <f> --kind decision`,
+  or `--kind update` for the rest; `<f>` holds the one line.
 - **A lead's question comes before your other work.** Answer from what you
   know, the record of the work and the channel. When they do not say it, ask
   the other coordinators with `--kind question`, which wakes those that get
@@ -196,12 +196,12 @@ with no start time.
 - **When you take the effort, you are no longer warm.** Its thread is your
   thread with the person: the one where the person wrote to you, or, when the
   effort came by another coordinator's mail, the one that you open with the
-  person first. Then run
-  `"$AWEB_STANDING_CLIENT" coordinators take "<what you took, in one line>" --thread <that thread's conversation_id>`.
+  person first. Then say in one line what you took:
+  `"$AWEB_STANDING_CLIENT" coordinators take --body-file <f> --thread <that thread's conversation_id>`.
   Run it in the background: it also starts the next warm agent of your soul,
   and the person must not wait for that.
-- **When you no longer hold it,** say so:
-  `"$AWEB_STANDING_CLIENT" coordinators post "<what is done>" --thread <that thread's conversation_id> --done`.
+- **When you no longer hold it,** say what is done:
+  `"$AWEB_STANDING_CLIENT" coordinators post --body-file <f> --thread <that thread's conversation_id> --done`.
 
 ### Skills
 
