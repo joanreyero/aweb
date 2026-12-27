@@ -18,8 +18,9 @@ import (
 
 // `aweb coordinators` is the channel of an organisation's coordinators, the
 // agents that hold top-level threads with a person (docs/coordinators.md).
-// Each says in one line what it took, and reads what the others took. The
-// person never sees it, and no line wakes an agent.
+// Each says in one line what it took, what is new, what was decided or what it
+// asks, and reads the lines of the others. The person never sees it. The stream
+// bridge gives the new lines to an agent (coordinators_unread.go).
 
 const (
 	codeNotACoordinator    = "not_a_coordinator"
@@ -27,6 +28,7 @@ const (
 	codeNotInAnOrg         = "not_in_an_organization"
 	codeTeamUnknown        = "team_unknown"
 	codeLineThreadInvalid  = "line_thread_invalid"
+	codeLineKindInvalid    = "line_kind_invalid"
 	coordinatorReadDefault = 200
 )
 
@@ -36,11 +38,15 @@ var coordinatorsNow = time.Now
 func newCoordinatorsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "coordinators",
-		Short: "What each coordinator of the organization took, and the ones that are kept warm",
+		Short: "What the coordinators of the organization say to each other, and the ones that are kept warm",
 		Long: "The channel of the organization's coordinators: the agents that hold top-level threads with a person.\n" +
 			"Run each command from an agent's home, as that agent; only warm --dir is also for another program. Each takes --json.\n\n" +
 			"  aweb coordinators post \"<line>\" [--thread <conversation_id>] [--task <slug>] [--done]\n" +
 			"      say in one line what you took, or with --done what you no longer hold\n" +
+			"  aweb coordinators post \"<line>\" --kind update|decision|question [--thread <conversation_id>] [--task <slug>]\n" +
+			"      say what the others need to know (update), what was decided (decision), or ask them (question).\n" +
+			"      An agent behind the stream bridge gets the new lines at the top of its next turn; a question also starts\n" +
+			"      a turn of each other coordinator that runs, so an agent asks at most 3 in 60 minutes\n" +
 			"  aweb coordinators read [--all] [--limit n] [--soul <soul>]\n" +
 			"      the lines that you did not read yet, or every line\n" +
 			"  aweb coordinators holds [--soul <soul>]\n" +
@@ -56,7 +62,7 @@ func newCoordinatorsCommand() *cobra.Command {
 			"A command acts for your own soul, or for the first of them when yours is not named; --soul names another one.",
 	}
 	command.AddCommand(newCoordinatorsPostCommand(), newCoordinatorsReadCommand(), newCoordinatorsHoldsCommand(),
-		newCoordinatorsWarmCommand(), newCoordinatorsTakeCommand())
+		newCoordinatorsWarmCommand(), newCoordinatorsTakeCommand(), newCoordinatorsUnreadCommand())
 	return command
 }
 
@@ -138,25 +144,28 @@ func oneLineArg(use string) cobra.PositionalArgs {
 }
 
 const (
-	postUse = `post "<line>" [--thread <conversation_id>] [--task <slug>] [--done]`
+	postUse = `post "<line>" [--thread <conversation_id>] [--task <slug>] [--done | --kind update|decision|question]`
 	takeUse = `take "<line>" [--thread <conversation_id>] [--task <slug>]`
 )
 
 func newCoordinatorsPostCommand() *cobra.Command {
 	var flags lineFlags
 	var done bool
+	var kind string
 	command := &cobra.Command{
 		Use:   postUse,
-		Short: "Say in one line what you took, or with --done what you no longer hold",
+		Short: "Say in one line what you took, what you no longer hold (--done), or what the others need (--kind)",
 		Args:  oneLineArg(postUse),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if done {
+				if cmd.Flags().Changed("kind") {
+					return usage("--done is a kind of its own: give --done or --kind, not both")
+				}
+				kind = kindDone
+			}
 			c, err := selectedCoordinator(cmd)
 			if err != nil {
 				return err
-			}
-			kind := kindTook
-			if done {
-				kind = kindDone
 			}
 			line, err := c.post(kind, args[0], flags)
 			if err != nil {
@@ -170,6 +179,7 @@ func newCoordinatorsPostCommand() *cobra.Command {
 	}
 	flags.add(command)
 	command.Flags().BoolVar(&done, "done", false, "You no longer hold that thread or Task")
+	command.Flags().StringVar(&kind, "kind", kindTook, "What the line is: took or done (at most 200 characters), or update, decision or question (at most 500)")
 	return command
 }
 
@@ -185,10 +195,14 @@ func writePosted(out io.Writer, line coordinatorLine) error {
 
 // post checks and appends one line of the agent.
 func (c *coordinator) post(kind, raw string, flags lineFlags) (coordinatorLine, error) {
-	if c.record.TopLevelThreads == nil || !*c.record.TopLevelThreads {
-		return coordinatorLine{}, refuse(codeNotACoordinator, "%s may not post: only an agent whose soul holds top-level threads (threads: { topLevel: true } in its soul.yaml) says what it took; nothing was posted", c.record.Instance)
+	if !c.mayPost() {
+		return coordinatorLine{}, refuse(codeNotACoordinator, "%s may not post: only an agent whose soul holds top-level threads (threads: { topLevel: true } in its soul.yaml) writes in the coordinators' channel; nothing was posted", c.record.Instance)
 	}
-	text, err := coordinatorText(raw)
+	most, known := coordinatorLineMax[kind]
+	if !known {
+		return coordinatorLine{}, refuse(codeLineKindInvalid, "--kind is took, done, update, decision or question, not %q; nothing was posted", kind)
+	}
+	text, err := coordinatorText(raw, most)
 	if err != nil {
 		return coordinatorLine{}, err
 	}
@@ -209,11 +223,25 @@ func (c *coordinator) post(kind, raw string, flags lineFlags) (coordinatorLine, 
 	if err := line.check(); err != nil {
 		return coordinatorLine{}, fmt.Errorf("the line of %s cannot be posted: %w", c.record.Instance, err)
 	}
+	if kind == kindQuestion {
+		if err := c.mayAsk(); err != nil {
+			return coordinatorLine{}, err
+		}
+	}
 	if err := c.store.Append(line); err != nil {
 		return coordinatorLine{}, fmt.Errorf("the line was not posted: %w", err)
 	}
 	return line, nil
 }
+
+// mayPost tells whether the agent is a coordinator: its soul may hold top-level
+// threads.
+func (c *coordinator) mayPost() bool {
+	return c.record.TopLevelThreads != nil && *c.record.TopLevelThreads
+}
+
+// row is a line as a list prints it: when, who, and text.
+func (l coordinatorLine) row() string { return l.when() + "  " + l.Agent + "  " + l.text() + "\n" }
 
 // text is a line's kind, text, thread and Task as they are printed. The text
 // is another agent's: it is in quotes, with its own quotes and every
@@ -346,7 +374,7 @@ func (r coordinatorRead) write(out io.Writer, asJSON bool) error {
 		fmt.Fprintf(&text, "%s not shown: aweb coordinators read --all --limit %d%s shows them.\n", howMany(r.Older, "older line"), r.Older+len(r.Lines), soul)
 	}
 	for _, line := range r.Lines {
-		fmt.Fprintf(&text, "%s  %s  %s\n", line.when(), line.Agent, line.text())
+		text.WriteString(line.row())
 	}
 	switch {
 	case len(r.Lines) == 0 && r.all:
@@ -421,23 +449,10 @@ type agentHolds struct {
 }
 
 // holdsOf is, of lines, what each agent of rows took and did not say done
-// after it.
+// after it. A line of another kind says nothing of it.
 func holdsOf(lines []storedLine, rows []statusRow) coordinatorHolds {
-	open := map[string][]coordinatorLine{}
-	for _, line := range lines {
-		took := open[line.Agent]
-		if line.Kind == kindTook {
-			open[line.Agent] = append(took, line.coordinatorLine)
-			continue
-		}
-		var left []coordinatorLine
-		for _, earlier := range took {
-			if !line.ends(earlier) {
-				left = append(left, earlier)
-			}
-		}
-		open[line.Agent] = left
-	}
+	lines = slices.DeleteFunc(slices.Clone(lines), func(line storedLine) bool { return line.Kind != kindTook && line.Kind != kindDone })
+	open := openOf(lines)
 	exists := map[string]statusRow{}
 	for _, row := range rows {
 		if !row.retiring() {
@@ -459,6 +474,21 @@ func holdsOf(lines []storedLine, rows []statusRow) coordinatorHolds {
 		holds.Holds = append(holds.Holds, agentHolds{Agent: line.Agent, Soul: line.Soul, State: liveStateSaid(row), Lines: took})
 	}
 	return holds
+}
+
+// openOf is, for each agent of lines, what it took and did not say done after
+// it.
+func openOf(lines []storedLine) map[string][]coordinatorLine {
+	open := map[string][]coordinatorLine{}
+	for _, line := range lines {
+		switch line.Kind {
+		case kindTook:
+			open[line.Agent] = append(open[line.Agent], line.coordinatorLine)
+		case kindDone:
+			open[line.Agent] = slices.DeleteFunc(open[line.Agent], line.ends)
+		}
+	}
+	return open
 }
 
 // ends tells whether l, a done line, ends what its agent took in took: the
