@@ -55,7 +55,9 @@ var frameworkVerbs = map[string]string{
 	"start":  "Start a stopped agent again",
 	// Its contract is framework/docs/execution-targets.md, "Restart with the conversation".
 	"restart": "Start an agent's program again, with its conversation",
-	"retire":  "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
+	// Only the subcommands in frameworkSubcommands are handed over.
+	"model":  "The models that an agent can run on, and its change to another one: list or set",
+	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
 	// Only the subcommands in frameworkSubcommands are handed over.
 	"session":     "Type a line into an agent's session, or inspect the session",
 	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
@@ -71,7 +73,7 @@ var frameworkVerbs = map[string]string{
 // `aweb start`, `aweb stop` and the app. For `schedule`, `trigger` and
 // `automations`, the reads of what runs unattended on this machine (product
 // spec section 12): what changes it is the organisation's file, applied. For
-// `program`, all it has (docs/program-seats.md).
+// `program`, all it has (docs/program-seats.md); and for `model`, too.
 var frameworkSubcommands = map[string]struct {
 	allowed map[string]bool
 	says    string
@@ -80,6 +82,7 @@ var frameworkSubcommands = map[string]struct {
 	"schedule":    {map[string]bool{"list": true, "show": true, "test": true}, "aweb schedule takes list, show ID or test ID: an automation changes in aweb-org.yaml, applied"},
 	"trigger":     {map[string]bool{"list": true, "show": true, "status": true, "test": true}, "aweb trigger takes list, show ID, status [ID] or test ID: an automation changes in aweb-org.yaml, applied"},
 	"automations": {map[string]bool{"refresh": true}, "aweb automations takes refresh"},
+	"model":       {map[string]bool{"list": true, "set": true}, "aweb model takes list [AGENT] or set AGENT (SETTING | --soul)"},
 	"program":     {map[string]bool{"add": true, "list": true, "remove": true}, "aweb program takes add NAME, list or remove NAME"},
 }
 
@@ -100,7 +103,7 @@ func checkFrameworkArgs(verb string, args []string) error {
 	if len(args) == 0 || !sub.allowed[args[0]] {
 		return usage("%s", sub.says)
 	}
-	if verb != "session" && verb != "program" {
+	if verb != "session" && verb != "program" && verb != "model" {
 		for _, arg := range args[1:] {
 			name, _, _ := strings.Cut(arg, "=")
 			if frameworkReadOnlyRefused[name] {

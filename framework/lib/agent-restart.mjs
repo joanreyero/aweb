@@ -11,10 +11,12 @@
  *  `now` cuts the turn.
  *
  *  A stop wins over a restart that is at work: an agent that ran, and does not run any more when it is
- *  its turn to be stopped, is not started again (errors.mjs endedMeanwhile). */
+ *  its turn to be stopped, is not started again (errors.mjs endedMeanwhile).
+ *
+ *  A change of the agent's model is a restart too, whose start is on trial (`trial`: lib/agent-model.mjs). */
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { continuedConversation, identifiedHomeRecord, inspectInstanceSession, restartInstanceSession, startInstanceSession } from "./core.mjs";
+import { continuedConversation, identifiedHomeRecord, inspectInstanceSession, restartInstanceSession, startInstanceSession, tryInstanceLaunch } from "./core.mjs";
 import { endedMeanwhile, lifecycleBusy, oatsError } from "./errors.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 import { doing } from "./quiet-restart.mjs";
@@ -29,7 +31,7 @@ const LOOK_MS = 500;
 
 /** Whether the program of the home runs → true, false, or null: that cannot be told. `failed`: the look itself
  *  failed. (A session provider can say of a session that is there that it does not know.) */
-const look = (home, io) => { try { return { runs: inspectInstanceSession(home, { io }).running }; } catch { return { runs: null, failed: true }; } };
+export const look = (home, io) => { try { return { runs: inspectInstanceSession(home, { io }).running }; } catch { return { runs: null, failed: true }; } };
 
 /** Waits until no turn of the agent runs → how long, in ms. The hold is written before the turn is read, and
  *  the program that runs the agent does the two the other way round, so no turn starts unseen. An agent that
@@ -56,13 +58,15 @@ async function turnEnded(home, meta, { ran, waitMs, say, again, io }) {
  *    waitedMs    how long the end of its turn was waited for
  *    cut         whether a turn was cut: true, false, or null when that cannot be told (`now` alone)
  *  Every refusal says in `details.running` whether the agent runs after it: true, false or null. Until the
- *  old program was asked to end, a refusal leaves the agent as it was. */
-export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, ...start } = {}) {
+ *  old program was asked to end, a refusal leaves the agent as it was.
+ *  `trial`: the start is another launch, chosen in `start`, on trial (core.mjs tryInstanceLaunch, which watches
+ *  the new program itself): { recipe: the launch that was checked, again: the command that a refusal names }. */
+export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, trial = null, ...start } = {}) {
   let holds = false;
   try {
     const { meta, path } = identifiedHomeRecord(home, "nothing was stopped or started");
     if (!meta) throw oatsError("E_UNIDENTIFIED_INSTANCE_HOME", `${path} is not there, so ${basename(home)} cannot be told; nothing was stopped or started`);
-    const again = `${clientCommand()} restart ${meta.instance}${empty ? " --empty" : ""}`;
+    const again = trial?.again ?? `${clientCommand()} restart ${meta.instance}${empty ? " --empty" : ""}`;
     const how = { ...start, io, holdsHome: true, ...(empty ? {} : { continue: true }) };
     if (!empty) {
       // (A session provider continues no conversation: the restart says so, before anything is waited for.)
@@ -77,14 +81,17 @@ export async function restartAgent(home, { now = false, empty = false, waitMs = 
     const cut = before ? before.turn : false;
     // It gets a turn when it may have something to take up again: what this restart ended, or what ended before
     // it, in an agent that did not run. (An empty conversation begins with its task, always.)
-    if (!empty && ran && cut === false && doing(home, meta, Date.now()).waits === false) how.noTurn = true;
+    const whole = ran && cut === false && doing(home, meta, Date.now()).waits === false;
+    if (!empty && whole) how.noTurn = true;
+    const restart = { wasRunning: running !== false, waitedMs, cut };
     // (The state is read again under the claim: a stop, or a start, that came since then wins.)
+    if (trial) return { ...tryInstanceLaunch(home, { ...how, ...(running === false ? {} : { restart: true, mustRun: ran }) }, { recipe: trial.recipe, settleMs, noTurn: whole }), restart };
     const started = running === false ? startInstanceSession(home, how) : restartInstanceSession(home, { ...how, mustRun: ran });
     await sleep(settleMs);
     const after = look(home, io);
     if (after.failed) throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} was started again, and whether its program runs cannot be told: \`${clientCommand()} status\` shows it`);
     if (after.runs === false) throw oatsError("E_SESSION_START_FAILED", `${meta.instance} was started again, and its program does not run${empty ? "" : "; its conversation is kept"}: \`${again}\` tries again`);
-    return { ...started, restart: { wasRunning: running !== false, waitedMs, cut } };
+    return { ...started, restart };
   } catch (error) {
     if (error && typeof error === "object") error.details = { ...error.details, running: look(home, io).runs };
     throw error;

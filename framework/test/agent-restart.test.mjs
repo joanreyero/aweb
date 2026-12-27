@@ -1,62 +1,20 @@
 import "../scripts/test-file-tmpdir.mjs";
 /** `oats restart <instance>` (feature agent-restart, lib/agent-restart.mjs): the program again with its
- *  conversation, at the end of its turn, or nothing stopped. The program is a stand-in for the stream bridge:
- *  it says what the bridge says of itself (.oats/live/runner.json) and then waits. */
+ *  conversation, at the end of its turn, or nothing stopped. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
-import { briefingCore } from "./helpers/briefing-core.mjs";
+import { CLI } from "./helpers/v2-deployment.mjs";
 import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
+import { SID, streamAgents } from "./helpers/stream-agents.mjs";
 import { restartAgent } from "../lib/agent-restart.mjs";
 import { claimHomeFor, releaseHomeClaim, restartInstanceSession } from "../lib/core.mjs";
-import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
-
-const SID = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
-
-function world(t) {
-  const fx = v2Deployment({ t, souls: { dev: { soul: { work: "directory", capabilities: { "oats.core": { from: "here" } } }, agents: "# Dev\n" } }, capabilities: briefingCore() });
-  const program = join(fx.env.PATH.split(":")[0], "claude-stream"), dies = join(fx.base, "dies"), names = [];
-  const idle = { api: 1, notices: true, pid: 1, turn: { running: false, since: "2026-01-01T10:00:00.000Z" }, waits: { background: 0, timers: 0, wakeAt: null } };
-  // Each start is a line of the home's own log: its pid, its arguments, and its prompt in brackets.
-  writeFileSync(program, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\nmkdir -p .oats/live\necho '${JSON.stringify(idle)}' > .oats/live/runner.json\necho "$$ $* [$last]" >> starts.log\n[ -e "${dies}" ] && sleep 1 && exit 1\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
-  chmodSync(program, 0o755);
-  const run = (args, env = {}) => {
-    const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: { ...fx.env, ...env }, encoding: "utf8" });
-    return { exit: r.status, said: r.stderr, ...JSON.parse(r.stdout) };
-  };
-  const ok = (...args) => { const answer = run(args); assert.equal(answer.ok, true, JSON.stringify(answer)); return answer.result; };
-  const config = join(fx.base, "lc.json");
-  writeFileSync(config, JSON.stringify({ harness: "claude", executable: program, yolo: true }));
-  ok("launch-config", "set", "stream", "--file", config, "--dir", fx.dep);
-  t.after(() => { for (const name of names) spawnSync(process.execPath, [CLI, "stop", name], { cwd: fx.dep, env: fx.env, stdio: "ignore" }); });
-  const agent = async (name, ...more) => {
-    names.push(name);
-    const { home } = ok("spawn", "dev", "--name", name, "--launch-config", "stream", ...more);
-    const starts = () => (existsSync(join(home, "starts.log")) ? readFileSync(join(home, "starts.log"), "utf8").trim().split("\n") : []);
-    const live = (file) => join(home, ".oats", "live", file);
-    for (const end = Date.now() + 60_000; !starts().length;) { assert.ok(Date.now() < end, `${name} does not run`); await sleep(50); }
-    return {
-      home, starts, pid: () => Number(starts().at(-1).split(" ")[0]), held: () => existsSync(live("hold.json")),
-      runs: () => { try { process.kill(Number(starts().at(-1).split(" ")[0]), 0); return true; } catch { return false; } },
-      turn: (running, waits = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits } })),
-      says: (text) => writeFileSync(live("runner.json"), text),
-      talked: () => {
-        const history = nativeHistoryPath(home), receipt = readdirSync(history).find((file) => file !== "history.json" && file.endsWith(".json"));
-        const folder = join(JSON.parse(readFileSync(join(history, receipt), "utf8")).locations[0], home.replace(/[^A-Za-z0-9]/g, "-"));
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(join(folder, `${SID}.jsonl`), `${JSON.stringify({ type: "user", cwd: home, sessionId: SID, timestamp: new Date().toISOString(), message: { role: "user", content: "hi" } })}\n`);
-      },
-    };
-  };
-  return { fx, run, ok, agent, dies };
-}
 
 test("a restart keeps the conversation, and stops only the agent that it names", async (t) => {
-  const { run, ok, agent, dies } = world(t);
+  const { run, ok, agent, dies } = streamAgents(t);
   const seat = await agent("seat");
   seat.talked();
   const child = await agent("child", "--parent", "seat"), childPid = child.pid(), first = seat.pid();
@@ -98,7 +56,7 @@ test("a restart keeps the conversation, and stops only the agent that it names",
 });
 
 test("a restart that cannot keep the conversation stops nothing", async (t) => {
-  const { run, agent } = world(t);
+  const { run, agent } = streamAgents(t);
   const seat = await agent("seat"), pid = seat.pid();
   const refused = (answer, code, details) => {
     assert.deepEqual([answer.exit, answer.ok, answer.error.code], [1, false, code], JSON.stringify(answer));
@@ -142,7 +100,7 @@ test("a restart that cannot keep the conversation stops nothing", async (t) => {
 });
 
 test("a restart waits for the end of the turn, keeps other restarts away meanwhile, and --now cuts the turn", async (t) => {
-  const { fx, run, agent } = world(t);
+  const { fx, run, agent } = streamAgents(t);
   const seat = await agent("seat"), pid = seat.pid();
   seat.talked();
   seat.turn(true);
@@ -171,7 +129,7 @@ test("a restart waits for the end of the turn, keeps other restarts away meanwhi
 });
 
 test("a stop wins over a restart that is at work: the agent is not started again", async (t) => {
-  const { ok, agent } = world(t);
+  const { ok, agent } = streamAgents(t);
   const seat = await agent("seat");
   seat.talked();
   for (const ends of [false, true]) {
@@ -194,7 +152,7 @@ test("a stop wins over a restart that is at work: the agent is not started again
 });
 
 test("a restart with --empty begins an empty conversation, with the same wait and the same lock", async (t) => {
-  const { fx, run, ok, agent } = world(t);
+  const { fx, run, ok, agent } = streamAgents(t);
   const seat = await agent("seat"), pid = seat.pid();
   const refusal = async (options) => { try { await restartAgent(seat.home, options); return null; } catch (error) { return error; } };
   const EMPTY = /^\d+ (?!.*--resume).*\[@TASK\.md\]$/;

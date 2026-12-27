@@ -122,13 +122,13 @@ const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
-const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
+const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, MODEL_USAGE, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
 const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "model", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
@@ -170,6 +170,19 @@ const AWEB_USAGE = {
     "      cannot go on, or the turn does not end, it stops nothing and says why.",
     "      --now               do not wait: a turn that runs is cut",
     "      --empty             start with an empty conversation, on the agent's task, instead"],
+  model: [
+    "  aweb model list [<agent>]",
+    "      The models that an agent can run on here: the launch settings that name one. With an agent,",
+    "      also what it runs on now, and what its soul names.",
+    "  aweb model set <agent> (<setting> | --soul)",
+    "      Start an agent's program again on another model, with its conversation. Claude is asked for one",
+    "      word on that model first. When it does not answer, or the new program does not start, the agent",
+    "      runs on the model that it had.",
+    "      --soul              the model that its soul names, in place of a setting",
+    "      --now               do not wait for the end of its turn: a turn that runs is cut",
+    "      --empty             start with an empty conversation, on the agent's task, instead",
+    "      --json              the same as JSON",
+  ],
   retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
@@ -221,7 +234,7 @@ const AWEB_USAGE = {
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "retire", "session", "program"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "model", "retire", "session", "program"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -4282,6 +4295,38 @@ async function restartCmd() {
   } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
 }
 
+/** `oats model list|set` (feature agent-model, lib/agent-model.mjs): what an agent can run on, and its change. */
+async function modelCmd() {
+  const verb = args[1], soul = args.includes("--soul");
+  const [name, setting, ...more] = args.slice(2).filter((arg, i, all) => !arg.startsWith("-") && !["--home", "--dir"].includes(all[i - 1]));
+  if (!["list", "set"].includes(verb) || more.length || (name === undefined && (verb === "set" || flag("home") !== undefined)) || (verb === "set" && (setting !== undefined) === soul)) return cmdFail("E_USAGE", isFrameworkPair() ? usageLinesFor("model").join("\n") : MODEL_USAGE);
+  const said = (warnings) => { for (const w of isFrameworkPair() ? personsWarnings(warnings) : warnings || []) console.error(`  WARNING: ${terminalText(w)}`); };
+  const on = ({ model, launchConfig }) => `${terminalText(model ?? "the model that Claude chooses")}${launchConfig ? ` (${terminalText(launchConfig)})` : ""}`;
+  try {
+    const { listModels, setModel } = await import("../lib/agent-model.mjs");
+    const home = name === undefined ? null : namedInstance(name).home;
+    if (verb === "list") {
+      const answer = listModels({ dir: dirFlag(), home, launchOffered: home ? await homeLaunchOffered(home) : null });
+      if (JSON_MODE) return jsonOk(answer);
+      if (home) console.log(`${answer.agent} runs on ${on(answer.now)}`);
+      const rows = [...answer.choices.map(({ launchConfig, model }) => [launchConfig, model]), ...(answer.soul ? [["--soul", answer.soul.model]] : [])];
+      const width = Math.max(0, ...rows.map(([choice]) => choice.length));
+      for (const [choice, model] of rows) console.log(`  ${terminalText(choice).padEnd(width)}  ${terminalText(model)}`);
+      console.log(rows.length ? `Change it with: ${clientCommand()} model set ${home ? answer.agent : "<agent>"} <setting>` : "No launch setting here names a model of Claude.");
+      return said(answer.warnings);
+    }
+    // Its own stop would end this command before its start.
+    if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
+    outliveReader();
+    const empty = args.includes("--empty");
+    const result = await setModel(home, { launchConfig: setting, soul, now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), launchOffered: soul ? await homeLaunchOffered(home) : null, say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    if (JSON_MODE) return jsonOk(result);
+    if (!result.changed) return console.log(`${name} is on ${on(result)} already: nothing was stopped or started`);
+    console.log(`${name} runs on ${on(result)} now, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}. Before: ${on(result.before)}`);
+    said(result.warnings);
+  } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+}
+
 /** `oats stop <instance>`: instance stop's plan, applied at once. `--plan` answers that plan and stops
  *  nothing; `--plan-revision` with `--idempotency-key` applies the plan that a person was shown, as
  *  `instance stop --apply` does, so that nothing else than what they saw is stopped. */
@@ -5566,7 +5611,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "model", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5632,6 +5677,7 @@ else if (cmd === "reader") await readerCmd();
 else if (cmd === "session") await sessionCmd(sessionHome);
 else if (cmd === "start") await startCmd();
 else if (cmd === "restart") await restartCmd();
+else if (cmd === "model") await modelCmd();
 else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
