@@ -19,9 +19,9 @@ import (
 // line break, a tab or another control character in it is shown as an escape,
 // so the text has the lines and the words that a plain name gives.
 func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
-	// These three are written to stderr as they are; the others pass the
+	// These are written to the terminal as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
-	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true}
+	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true}
 	printed := map[string]func(t *testing.T, name string) string{
 		"team members": func(_ *testing.T, name string) string {
 			return formatTeamMembers(teamMembersOutput{TeamID: "main:acme.com", Members: []teamMemberItem{
@@ -97,6 +97,9 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 				t.Fatal("the refusal was not read")
 			}
 			return words
+		},
+		"the question of machine add": func(_ *testing.T, name string) string {
+			return machineAddQuestion(name + "@acme.com")
 		},
 		"the holder of an app's role": func(_ *testing.T, name string) string {
 			return formatHumanRoleAct(map[string]any{}, humanRoleActRequest{Principal: "did:aw:one"}, &holderFacts{Alias: name, Address: "acme.com/one", Kind: "human"})
