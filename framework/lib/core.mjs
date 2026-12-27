@@ -8367,6 +8367,11 @@ export function continuedConversation(home, meta, nothing) {
   if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason, harness: resume.harness } });
   return resume;
 }
+/** The refusal of a restart whose agent ran when it began (`mustRun`), and does not run when it would be
+ *  stopped: somebody stopped it meanwhile, or it ended. A stop is not undone by a restart from before it. */
+export function endedMeanwhile(instance) {
+  return oatsError("E_SESSION_NOT_RUNNING", `${instance} does not run any more: it was stopped, or its program ended, while the restart was at work; nothing was started. \`${clientCommand()} restart ${instance}\` starts it`);
+}
 /** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
  *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that
  *  goes on with its conversation (`conversation`) is told at its next turn that it was started again, and
@@ -8763,6 +8768,7 @@ function startSession(home, o) {
   // runs. Then the conversation it continues, or the reason it starts fresh (resumeConversation).
   // --continue: any home that does not run, however its session ended, and never a fresh start in its place.
   let resume = null;
+  if (o.mustRun === true && !recordedState().error && !(recordedState().state.present && recordedState().state.state !== "shell")) throw endedMeanwhile(meta.instance);
   if (o.resume === true || o.continue === true) {
     if (!hasRecipe) throw oatsError("E_LAUNCH_LEGACY", `${meta.instance || realHome} records no launch recipe (an earlier kernel spawned it): re-spawn it from the deployment; nothing was changed`);
     const observed = recordedState();
@@ -9207,6 +9213,7 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
       replaced = true;
     }
   }
+  if (o.mustRun === true && !replaced) throw endedMeanwhile(name);
   // 2. The plan: every preflight, and the launch hooks, before anything is stopped.
   const context = meta.repo && existsSync(meta.repo) ? resolve(meta.repo) : dirname(dirname(dirname(dirname(realHome))));
   const resolvedCfg = resolvedFromHome(realHome, meta, { teams: o.teams, defaultTeam: o.defaultTeam, teamsSource: o.teamsSource });

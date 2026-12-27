@@ -1602,11 +1602,15 @@ now the last one, so a later restart goes on with that.
   every check of the start passes before the stop. So no other command works on
   the agent between the two, and no other restart begins before this one has its
   answer.
+- **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
+  it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
+  the agent again. It does the same when the program ends by itself in the wait.
 - **The launch is the recorded one,** as for `--continue`: the restart takes no
   model, harness or launch configuration.
 - **What a restart ends:** the agent's timers and its background commands. The
   agent is told so, when its conversation goes on. It gets a turn for it only when it can have had one of them.
-- **An agent that does not run** is started, by the same rule. So the
+- **An agent that does not run** is started, by the same rule, and it gets a
+  turn: what ended before can have cut one. So the
   command can be run again after a restart that was killed.
 - **The new program must live for five seconds,** or the restart failed.
 
@@ -1634,21 +1638,26 @@ ordinary `session start`, which has no `resume`, and `restart`:
 **A refusal** has exit code 1, `error.code`, and, from the moment that the agent
 was found, `error.details.running`: whether the agent runs now (`true`, `false`,
 or `null` when that cannot be told). Read that field, not the code, to know
-whether the agent is down.
+whether the agent is down. The table has the codes that a restart is expected to
+meet; each other refusal of `session start` can come too, with the same field.
 
 | Code | When | Was it stopped? |
 |---|---|---|
 | `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Codex, Antigravity) or `provider-unsupported` | no |
 | `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
-| `E_LIFECYCLE_BUSY` | Another restart, a stop, an upgrade or a retire of the agent is at work | no |
+| `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
+| `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |
+| `E_INSTANCE_RETIRING` | A retire of the agent is at work, or is owed | no |
+| `E_SESSION_START_BUSY` | A start of the agent is at work | no |
 | `E_RESTART_SELF` | An agent asked for its own restart, from its own turn | no |
 | `E_LAUNCH_ENV_CHANGED`, `E_LAUNCH_ENV_MISSING` | A value that the launch reads from the environment or a file is another one, or gone ([below](#the-launch-environment-a-resume-runs-under)) | no |
 | `E_LAUNCH_LEGACY` | The home records no launch recipe: an earlier framework made it | no |
 | `E_SESSION_STOP_FAILED` | The program was asked to end and still runs after 20 seconds. Nothing was started | it was asked to |
-| `E_SESSION_START_FAILED` | The new program did not live. The conversation is kept: run the command again | yes |
+| `E_SESSION_START_FAILED` | The new program did not live for five seconds, or was stopped in them. The conversation is kept: run the command again | yes |
+| `E_SESSION_UNKNOWN` | Whether the program runs cannot be told, before the stop or after the new start; the message says which. `details.running` is `null` | see the message |
 
 Two refusals have no `details.running`: no agent has that name here
-(`E_SESSION_UNKNOWN`), and wrong use (`E_USAGE`, `E_BAD_ARGS`). The client refuses
+(`E_SESSION_UNKNOWN` too), and wrong use (`E_USAGE`, `E_BAD_ARGS`). The client refuses
 one case before the framework: an agent of a machine that was removed
 (`agent_machine_removed`), as for a start.
 

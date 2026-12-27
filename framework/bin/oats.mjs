@@ -4278,7 +4278,7 @@ async function restartCmd() {
     if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
     outliveReader();
     const { restartAgent } = await import("../lib/agent-restart.mjs");
-    const result = await restartAgent(home, { now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    const result = await restartAgent(home, { now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), ...(empty ? await homeSandboxSourceOf(home) : {}), say: (line) => console.error(`${clientCommand()}: ${line}`) });
     if (JSON_MODE) { jsonOk(result); return; }
     console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
     for (const w of isFrameworkPair() ? personsWarnings(result.warnings) : result.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);

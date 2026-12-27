@@ -12,6 +12,7 @@ import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { restartAgent } from "../lib/agent-restart.mjs";
+import { claimHomeFor, releaseHomeClaim, restartInstanceSession } from "../lib/core.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
 
 const SID = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
@@ -76,18 +77,23 @@ test("a restart keeps the conversation, and stops only the agent that it names",
   ok("restart", "seat");
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
 
-  // One that was stopped is started, with its conversation.
+  // One that was stopped is started, with its conversation. It gets a turn: the stop can have cut one.
+  seat.turn(true);
   ok("stop", "seat", "--no-recursive");
   assert.equal(ok("restart", "seat").restart.wasRunning, false);
   assert.equal(seat.starts().length, 4);
+  assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
 
-  // A new program that dies is no restart, and the next one brings the agent back.
+  // A new program that dies is no restart, and the next one brings the agent back. It gets the turn that the
+  // first one owed it, although the program that died said that no turn runs.
   writeFileSync(dies, "");
-  const died = run(["restart", "seat"]);
+  seat.turn(true);
+  const died = run(["restart", "seat", "--now"]);
   assert.deepEqual([died.exit, died.error.code, died.error.details.running], [1, "E_SESSION_START_FAILED", false]);
   assert.equal(seat.held(), false);
   rmSync(dies);
   assert.equal(ok("restart", "seat").resume.sessionId, SID);
+  assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
   assert.equal(seat.runs(), true);
 });
 
@@ -108,6 +114,20 @@ test("a restart that cannot keep the conversation stops nothing", async (t) => {
   // An agent's own turn would end the command before its start.
   const own = run(["restart", "seat"], { OATS_INSTANCE_HOME: seat.home });
   assert.deepEqual([own.exit, own.error.code, seat.pid()], [1, "E_RESTART_SELF", pid]);
+
+  // Another command that works on the agent, each with the code that it has beside a start.
+  for (const [verb, code] of [["retire", "E_INSTANCE_RETIRING"], ["start", "E_SESSION_START_BUSY"], ["stop", "E_LIFECYCLE_BUSY"], ["upgrade", "E_LIFECYCLE_BUSY"]]) {
+    const claim = claimHomeFor(verb, "seat", seat.home);
+    let beside; try { beside = run(["restart", "seat"]); } finally { releaseHomeClaim(claim); }
+    assert.deepEqual([beside.exit, beside.error?.code, beside.error?.details.running, seat.pid(), seat.starts().length, seat.held()], [1, code, true, pid, 1, false], verb);
+  }
+
+  // A record that cannot be read has the code that a start gives it.
+  const record = join(seat.home, "instance.json"), kept = readFileSync(record, "utf8");
+  writeFileSync(record, "{");
+  const unread = [run(["start", "seat"]).error.code, run(["restart", "seat"]).error.code, run(["restart", "seat", "--empty"]).error.code];
+  writeFileSync(record, kept);
+  assert.deepEqual(unread, ["E_UNIDENTIFIED_INSTANCE_HOME", "E_UNIDENTIFIED_INSTANCE_HOME", "E_UNIDENTIFIED_INSTANCE_HOME"]);
 
   // A turn that does not end in the time, and a program that does not say whether one runs.
   const inProcess = async (waitMs) => { try { await restartAgent(seat.home, { waitMs }); return { exit: 0 }; } catch (error) { return { exit: 1, ok: false, error }; } };
@@ -146,6 +166,29 @@ test("a restart waits for the end of the turn, keeps other restarts away meanwhi
   const cut = run(["restart", "seat", "--now"]);
   assert.deepEqual([cut.exit, cut.result.restart.cut, cut.result.restart.waitedMs], [0, true, 0], JSON.stringify(cut));
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`), "the cut turn goes on");
+});
+
+test("a stop wins over a restart that is at work: the agent is not started again", async (t) => {
+  const { ok, agent } = world(t);
+  const seat = await agent("seat");
+  seat.talked();
+  for (const ends of [false, true]) {
+    seat.turn(true);
+    const before = seat.starts().length;
+    let heard; const waits = new Promise((resolve) => { heard = resolve; });
+    const restart = restartAgent(seat.home, { waitMs: 60_000, say: () => heard() }).then(() => null, (error) => error);
+    await waits;
+    ok("stop", "seat", "--no-recursive");
+    // (The stream bridge says as it ends that no turn runs; a program that is killed says nothing more.)
+    if (ends) seat.turn(false);
+    const error = await restart;
+    assert.deepEqual([error?.code, error?.details.running], ["E_SESSION_NOT_RUNNING", false], error?.message);
+    assert.deepEqual([seat.runs(), seat.starts().length, seat.held()], [false, before, false], "the stop stays");
+    // The look under the claim, for a stop that comes after the wait.
+    assert.throws(() => restartInstanceSession(seat.home, { continue: true, holdsHome: true, mustRun: true }), { code: "E_SESSION_NOT_RUNNING" });
+    ok("start", "seat", "--continue");
+    for (const end = Date.now() + 60_000; seat.starts().length === before;) { assert.ok(Date.now() < end, "seat does not run"); await sleep(50); }
+  }
 });
 
 test("a restart with --empty begins an empty conversation, with the same wait and the same lock", async (t) => {
@@ -195,4 +238,5 @@ test("a restart of an agent on a session provider is refused, and its session ru
   assert.notEqual(error.details.running, false);
   const { result, error: refused } = fx.cli(["restart", "seat-prov", "--empty", "--now", "--json"]).json();
   assert.deepEqual([result?.instance, result?.resume, result?.restart.wasRunning], ["seat-prov", undefined, true], JSON.stringify(refused));
+  assert.deepEqual(Object.keys(fx.verbs("launch").at(-1).request.input.sandbox).sort(), ["domains", "missing", "write"], "it is handed what a session restart hands over");
 });

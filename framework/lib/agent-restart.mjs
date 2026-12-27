@@ -8,11 +8,13 @@
  *
  *  A turn that runs is waited for, two minutes at most: the home's hold (renewal-record.mjs) keeps the
  *  agent's next turn back meanwhile, and keeps any other restart away until this one has its answer.
- *  `now` cuts the turn. */
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+ *  `now` cuts the turn.
+ *
+ *  A stop wins over a restart that is at work: an agent that ran, and does not run any more when it is
+ *  its turn to be stopped, is not started again (core.mjs endedMeanwhile). */
+import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { continuedConversation, inspectInstanceSession, restartInstanceSession } from "./core.mjs";
+import { continuedConversation, endedMeanwhile, identifiedHomeRecord, inspectInstanceSession, restartInstanceSession, startInstanceSession } from "./core.mjs";
 import { lifecycleBusy, oatsError } from "./errors.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 import { doing } from "./quiet-restart.mjs";
@@ -25,16 +27,20 @@ export const TURN_WAIT_MS = HOLD_MS;
 const SETTLE_MS = 5_000;
 const LOOK_MS = 500;
 
-const runs = (home, io) => { try { return inspectInstanceSession(home, { io }).running; } catch { return null; } };
+/** Whether the program of the home runs → true, false, or null: that cannot be told. `failed`: the look itself
+ *  failed. (A session provider can say of a session that is there that it does not know.) */
+const look = (home, io) => { try { return { runs: inspectInstanceSession(home, { io }).running }; } catch { return { runs: null, failed: true }; } };
 
 /** Waits until no turn of the agent runs → how long, in ms. The hold is written before the turn is read, and
- *  the program that runs the agent does the two the other way round, so no turn starts unseen. */
-async function turnEnded(home, meta, { waitMs, say, again }) {
+ *  the program that runs the agent does the two the other way round, so no turn starts unseen. An agent that
+ *  `ran` and whose program ended meanwhile has no turn to wait for: that is the end of the restart. */
+async function turnEnded(home, meta, { ran, waitMs, say, again, io }) {
   const begun = Date.now();
   for (let said = false; ; said = true) {
     holdOn(home);
     const { turn } = doing(home, meta, Date.now());
     const waitedMs = Date.now() - begun;
+    if (ran && look(home, io).runs === false) throw endedMeanwhile(meta.instance);
     if (turn === false) return waitedMs;
     const now = `\`${again} --now\` cuts it`;
     if (turn === null) throw Object.assign(oatsError("E_TURN_RUNNING", `whether a turn of ${meta.instance} runs cannot be told; nothing was stopped. If one runs, ${now}`), { details: { turn: "unknown", waitedMs } });
@@ -54,29 +60,32 @@ async function turnEnded(home, meta, { waitMs, say, again }) {
 export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, ...start } = {}) {
   let holds = false;
   try {
-    const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+    const { meta } = identifiedHomeRecord(home, "nothing was stopped or started");
     const again = `${clientCommand()} restart ${meta.instance}${empty ? " --empty" : ""}`;
-    const startAgain = () => restartInstanceSession(home, { ...start, io, holdsHome: true, ...(empty ? {} : { continue: true }) });
+    const how = { ...start, io, holdsHome: true, ...(empty ? {} : { continue: true }) };
     if (!empty) {
       // (A session provider continues no conversation: the restart says so, before anything is waited for.)
-      if (providerHomeOf(instanceSessionTarget(home))) return startAgain();
+      if (providerHomeOf(instanceSessionTarget(home))) return restartInstanceSession(home, how);
       continuedConversation(home, meta, "nothing was stopped or started");
     }
-    const running = runs(home, io);
+    const running = look(home, io).runs, ran = running === true;
     if (!hold(home)) throw lifecycleBusy("running", `another restart of ${meta.instance} is at work; nothing was stopped or started`, "wait for it to finish, two minutes at most", { instance: basename(home), home });
     holds = true;
     const before = running === false ? { turn: false } : now ? doing(home, meta, Date.now()) : null;
-    const waitedMs = before ? 0 : await turnEnded(home, meta, { waitMs, say, again });
+    const waitedMs = before ? 0 : await turnEnded(home, meta, { ran, waitMs, say, again, io });
     const cut = before ? before.turn : false;
-    // It gets a turn when the restart ended something of its own that it must take up again. (An empty
-    // conversation begins with its task, always.)
-    if (!empty && cut === false && doing(home, meta, Date.now()).waits === false) start.noTurn = true;
-    const started = startAgain();
-    for (const end = Date.now() + settleMs; Date.now() < end;) await sleep(Math.min(LOOK_MS, settleMs));
-    if (runs(home, io) !== true) throw oatsError("E_SESSION_START_FAILED", `${meta.instance} was started again, and its program does not run${empty ? "" : "; its conversation is kept"}: \`${again}\` tries again`);
+    // It gets a turn when it may have something to take up again: what this restart ended, or what ended before
+    // it, in an agent that did not run. (An empty conversation begins with its task, always.)
+    if (!empty && ran && cut === false && doing(home, meta, Date.now()).waits === false) how.noTurn = true;
+    // (The state is read again under the claim: a stop, or a start, that came since then wins.)
+    const started = running === false ? startInstanceSession(home, how) : restartInstanceSession(home, { ...how, mustRun: ran });
+    await sleep(settleMs);
+    const after = look(home, io);
+    if (after.failed) throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} was started again, and whether its program runs cannot be told: \`${clientCommand()} status\` shows it`);
+    if (after.runs === false) throw oatsError("E_SESSION_START_FAILED", `${meta.instance} was started again, and its program does not run${empty ? "" : "; its conversation is kept"}: \`${again}\` tries again`);
     return { ...started, restart: { wasRunning: running !== false, waitedMs, cut } };
   } catch (error) {
-    if (error && typeof error === "object") error.details = { ...error.details, running: runs(home, io) };
+    if (error && typeof error === "object") error.details = { ...error.details, running: look(home, io).runs };
     throw error;
   } finally { if (holds) release(home); }
 }
