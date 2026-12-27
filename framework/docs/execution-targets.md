@@ -1629,7 +1629,7 @@ whether the agent is down.
 
 | Code | When | Was it stopped? |
 |---|---|---|
-| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation`, `no-receipts`, `resume-unproven` (Codex, Antigravity) or `provider-unsupported` | no |
+| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Codex, Antigravity) or `provider-unsupported` | no |
 | `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
 | `E_LIFECYCLE_BUSY` | Another restart, a stop, an upgrade or a retire of the agent is at work | no |
 | `E_RESTART_SELF` | An agent asked for its own restart, from its own turn | no |

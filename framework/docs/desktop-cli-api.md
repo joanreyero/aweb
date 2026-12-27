@@ -8865,10 +8865,12 @@ or `lost`). It is the start of `--resume` above, with its `resume` object, its r
 - It is never refused `E_RESUME_NOT_LOST`.
 - It never starts fresh. Without a conversation to continue it is refused
   `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
-  (`no-conversation`, `no-receipts`, `resume-unproven`, or
+  (`no-conversation`, `lookup-failed`, `no-receipts`, `resume-unproven`, or
   `provider-unsupported` for a home on a session provider); nothing was
-  started. When the lookup itself failed, the reason is `no-conversation` and
-  the message says what failed.
+  started. Only `no-conversation` says that there is none. With `lookup-failed`
+  the lookup itself failed, and the message says what failed; with
+  `no-receipts` the home does not say where its conversations are, as one from
+  before OATS recorded it. In both a conversation can be there.
 - It holds the home's lifecycle claim as an ordinary start
   ([Commands that meet on one home](#lifecycle-pairs)): beside a running resume
   it answers `E_SESSION_START_BUSY`, where `--resume` answers

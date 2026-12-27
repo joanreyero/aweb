@@ -164,7 +164,7 @@ import { LAUNCH_CHOICE_DEFAULT, assertLaunchChoices, recordedLaunchChoices, reco
 import { INPUT_LOCK_WAIT_MS, inputLock, lastScreenRead, unsubmittedPaste } from "./session-input-lock.mjs";
 import { ensureSandboxWritePaths, homeSandboxAllowances, sandboxAllowances, sandboxEventsDir, sandboxLaunchInput, sandboxWritePathsRefusal } from "./sandbox-allowances.mjs";
 import { thisBoot } from "./session-seen.mjs";
-import { FRESH_REASON, RESUME_WAITING, SESSION_END } from "./session-resume-contract.mjs";
+import { FRESH_REASON, LOOKUP_FAILED, RESUME_WAITING, SESSION_END } from "./session-resume-contract.mjs";
 import { START_ENV_FILE, START_ENV_KEY_FILE, START_ENV_TMP, checkStartEnv, launchEnvChangedMessage, launchEnvMissingMessage, launchEnvUnverifiedWarning, recordStartEnv } from "./start-env.mjs";
 import { watchResumeConfirmation } from "./launch-prompt-resume.mjs";
 import { lastConversation } from "../packages/record/lib/last-conversation.mjs";
@@ -8360,10 +8360,11 @@ export function resumeConversation(home, meta) {
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
 /** The conversation that a start or a restart with `continue` goes on with (resumeConversation), or its one
- *  refusal: E_CONTINUE_UNAVAILABLE, never a fresh start in its place. `nothing`: what was not done. */
+ *  refusal: E_CONTINUE_UNAVAILABLE, never a fresh start in its place. `nothing`: what was not done. A lookup
+ *  that failed has a reason of its own: a conversation can be there, so an empty start would lose it. */
 export function continuedConversation(home, meta, nothing) {
-  const resume = resumeConversation(home, meta);
-  if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason: resume.reason, harness: resume.harness } });
+  const resume = resumeConversation(home, meta), reason = resume.unread ? LOOKUP_FAILED : resume.reason;
+  if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason, harness: resume.harness } });
   return resume;
 }
 /** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no

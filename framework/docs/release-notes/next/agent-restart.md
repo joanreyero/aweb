@@ -7,3 +7,9 @@
   turn does not end, nothing is stopped. `--now` cuts the turn. The agents that
   it started run on
   ([Restart with the conversation](../execution-targets.md#restart-with-the-conversation)).
+
+## Changed
+
+- `E_CONTINUE_UNAVAILABLE` says `lookup-failed` in `details.reason` when the
+  conversation could not be looked up. Until now that was `no-conversation`,
+  which now says only that there is none.
