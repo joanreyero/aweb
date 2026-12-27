@@ -526,9 +526,15 @@ function watched({ dir, messages, timerWhen }) {
   const lines = (chunk) => chunk.toString().split("\n").length - 1;
   let given = 0, read = 0, came = 0, fired = false, over = false;
   const spawnChild = (path, args, options) => {
-    // The client's runs that the file no-start names (a word of each) cannot be started: Node throws then.
-    const none = existsSync(join(dir, "no-start")) ? readFileSync(join(dir, "no-start"), "utf8").split(" ") : [];
-    if (none.some((word) => args.includes(word))) throw new Error("spawn ETXTBSY");
+    // The runs that the file no-start names (a word of each) cannot be started, and Node throws. For those of the
+    // file no-files it has no file descriptor left: it gives a child with no streams, and its error after that.
+    const named = (file) => existsSync(join(dir, file)) && readFileSync(join(dir, file), "utf8").split(" ").some((word) => args.includes(word));
+    if (named("no-start")) throw new Error("spawn ETXTBSY");
+    if (named("no-files")) {
+      const bare = new EventEmitter();
+      process.nextTick(() => { bare.emit("error", new Error(`spawn ${path} EMFILE`)); bare.emit("close", -24, null); });
+      return bare;
+    }
     const child = spawn(path, args, options);
     children.add(child); child.once("close", () => children.delete(child));
     if (args.includes("-p")) {
@@ -3664,28 +3670,29 @@ test("while a restart is near no turn starts: the mail waits in the home, and co
   assert.ok(r.given[0].startsWith(`${other.notice}<channel source="aweb" type="mail"`));
 });
 
-// ---- a program that cannot be started: Node throws some errors of a start (watched, no-start) ----
-test("a mail stream that cannot be started ends no bridge: it starts again, and the mail gets its answer", async (t) => {
+// ---- a program that cannot be started: the two ways of Node to say it (watched) ----
+const NO_START = [["no-start", "spawn ETXTBSY"], ["no-files", "no file descriptor is left"]];
+for (const [file, why] of NO_START) test(`a mail stream that cannot be started ends no bridge: it starts again, and the mail gets its answer (${why})`, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "no-start"), "channel --help");
+  writeFileSync(join(dir, file), "channel --help");
   const during = async ({ shown }) => {
-    await once(() => /the mail stream ended \(spawn ETXTBSY\); it starts again in 1 s/.test(shown()));
-    rmSync(join(dir, "no-start"));
+    await once(() => shown().includes(`the mail stream ended (${why}); it starts again in 1 s`));
+    rmSync(join(dir, file));
   };
   const r = await bridge(t, { dir, awakenings: [mail()], turns: [[START, text(0, "Four.")]], during });
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(replies(r), [[MAIL, "Four.\n"]], r.shown);
-  assert.match(r.shown, /this Claude's help could not be read: spawn ETXTBSY/);
+  assert.ok(r.shown.includes(`this Claude's help could not be read: ${why}`), r.shown);
 });
 
-test("drafts that cannot be started end no bridge and no turn: a later draft goes, and so does the reply", async (t) => {
+for (const [file, why] of NO_START) test(`drafts that cannot be started end no bridge and no turn: a later draft goes, and so does the reply (${why})`, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "no-start"), "draft");
+  writeFileSync(join(dir, file), "draft");
   const during = async ({ shown }) => {
-    await once(() => /drafts are off: spawn ETXTBSY/.test(shown()));
-    rmSync(join(dir, "no-start"));
+    await once(() => shown().includes(`drafts are off: ${why}`));
+    rmSync(join(dir, file));
     writeFileSync(join(dir, "drafts-start"), "");
   };
   // The bridge starts the drafts' client at most one time in a second.
@@ -3839,13 +3846,13 @@ test("a channel that cannot be read is said one time, and stops no turn and no m
   assert.equal(r.shown.match(/the coordinators' channel could not be read: unknown command "unread" for "aweb coordinators"; turns go on without its new lines/g).length, 1, r.shown);
 });
 
-test("a client that cannot be started for the lines or the thread's card ends no bridge: the turn goes without them, and the lines come later", async (t) => {
+for (const [file, why] of NO_START) test(`a client that cannot be started for the lines or the thread's card ends no bridge: the turn goes without them, and the lines come later (${why})`, async (t) => {
   const dir = coordinatorHome(t);
   posts(dir, "update", "One");
-  writeFileSync(join(dir, "no-start"), "unread thread");
+  writeFileSync(join(dir, file), "unread thread");
   const during = async ({ shown, type }) => {
     await once(() => /sent the reply to/.test(shown()));
-    rmSync(join(dir, "no-start"));
+    rmSync(join(dir, file));
     // The second run starts when the first one has its answer.
     await once(() => askedLines(dir).length === 2);
     type("Go on.\n");
@@ -3854,8 +3861,8 @@ test("a client that cannot be started for the lines or the thread's card ends no
   const r = await bridge(t, { dir, linesLookMs: LOOK, ackRetryMs: [LOOK], awakenings: [asked], turns: [[START, text(0, "Fixed.")], [START]], cards: [], record: { topLevelThreads: true }, during });
   assert.deepEqual(r.given, [awakeningTurn(asked), `${linesFrame(asLine("update", "One"))}Go on.`], r.shown);
   assert.deepEqual(replies(r), [[MAIL, "Fixed.\n"]]);
-  assert.equal(r.shown.match(/the coordinators' channel could not be read: spawn ETXTBSY;/g).length, 1, r.shown);
-  assert.match(r.shown, new RegExp(`the card of ${THREAD} was not read: spawn ETXTBSY`));
+  assert.equal(r.shown.split(`the coordinators' channel could not be read: ${why};`).length, 2, r.shown);
+  assert.ok(r.shown.includes(`the card of ${THREAD} was not read: ${why}`), r.shown);
 });
 
 test("a question's turn that waits gives way to a mail that has the question at its top, and a mail that waits gets no question's turn beside it", async (t) => {

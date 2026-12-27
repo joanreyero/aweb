@@ -1010,6 +1010,16 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     let current = null, messages = 0, claudeTurn = false, humanId, team, asked = false, echoTimer = null;
     const given = new Map();
 
+    // Starts a program of the bridge's own, or throws. Node throws some errors of a start (ETXTBSY, ENOMEM) and
+    // gives the others to the child, as its `error`. With no file descriptor left (EMFILE, ENFILE) that child has
+    // no streams at all: that throws here too.
+    const startChild = (path, args, options) => {
+      const child = spawnChild(path, args, options);
+      if (child.stdio) return child;
+      child.once("error", () => {});
+      throw new Error("no file descriptor is left");
+    };
+
     // ---- Claude, warm ----
     const claude = spawnChild(claudePath, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--replay-user-messages", ...launch.args, ...settingsOptions],
       { cwd, env, stdio: ["pipe", "pipe", "inherit"] });
@@ -1037,8 +1047,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (body !== null) try { file = texts.write(body); } catch (error) { return { ok: false, diagnostic: `its text could not be written: ${oneLine(error.message)}`, stdout: "" }; }
         return new Promise((done) => {
           let child;
-          // Node throws some errors of a start (ETXTBSY, ENOMEM), and gives the others to the child.
-          try { child = spawnChild(seat.client, clientArgs(args.map((arg) => (arg === BODY ? file : arg))), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] }); } catch (error) { return done({ ok: false, diagnostic: oneLine(error.message), stdout: "" }); }
+          try { child = startChild(seat.client, clientArgs(args.map((arg) => (arg === BODY ? file : arg))), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] }); } catch (error) { return done({ ok: false, diagnostic: oneLine(error.message), stdout: "" }); }
           if (beside) { besideRuns.add(child); child.once("close", () => besideRuns.delete(child)); }
           let diagnostic = "", bytes = 0, timedOut = false;
           const out = [];
@@ -1064,7 +1073,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const cardReads = new Set();
     const readCard = (conversationId, within, waitMs) => new Promise((resolve) => {
       let child;
-      try { child = spawnChild(seat.client, clientArgs(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { say(`the card of ${conversationId} was not read: ${oneLine(error.message)}`); return resolve(null); }
+      try { child = startChild(seat.client, clientArgs(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { say(`the card of ${conversationId} was not read: ${oneLine(error.message)}`); return resolve(null); }
       let diagnostic = "", bytes = 0, settled = false;
       const out = [];
       const done = (answer, why) => {
@@ -1090,7 +1099,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (!drafter && now() - drafterStarted >= 1000) {
         drafterStarted = now();
         let child;
-        try { child = spawnChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] }); } catch (error) { return say(`drafts are off: ${oneLine(error.message)}`); }
+        try { child = startChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] }); } catch (error) { return say(`drafts are off: ${oneLine(error.message)}`); }
         createInterface({ input: child.stderr }).on("line", (line) => {
           // A draft's message ID is its turn's own, and only that turn's reply is sent under it: a
           // draft that the server refuses because that mail is sent came after the reply, and is done.
@@ -1609,7 +1618,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const checkEcho = () => {
       let help = "", settled = false;
       let child;
-      try { child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { return say(`this Claude's help could not be read: ${oneLine(error.message)}`); }
+      try { child = startChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { return say(`this Claude's help could not be read: ${oneLine(error.message)}`); }
       child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
       const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
       const done = () => {
@@ -2182,7 +2191,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         channelBackoff = Math.min(channelBackoff * 2, 30_000);
       };
       let child;
-      try { child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] }); } catch (error) { return startAgain(oneLine(error.message)); }
+      try { child = startChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] }); } catch (error) { return startAgain(oneLine(error.message)); }
       channel = child;
       let diagnostic = "";
       const started = now();
