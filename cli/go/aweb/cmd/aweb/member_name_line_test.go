@@ -18,7 +18,7 @@ import (
 // so the text has the lines and the words that a plain name gives.
 func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 	const plain = "dev-1-more"
-	// These two are written to stderr as they are; the others pass the
+	// These three are written to stderr as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
 	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true}
 	printed := map[string]func(t *testing.T, name string) string{
