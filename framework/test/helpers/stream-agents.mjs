@@ -46,13 +46,15 @@ export function streamAgents(t, { soul = {}, setting = {}, asked = "exit 1" } = 
       runs: () => { try { process.kill(Number(starts().at(-1).split(" ")[0]), 0); return true; } catch { return false; } },
       turn: (running, waits = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits } })),
       says: (text) => writeFileSync(live("runner.json"), text),
-      /** Its conversation, with `more` rows; `sid`: another one than SID. */
+      /** Its conversation, with `more` rows → its file; `sid`: another one than SID. */
       talked: (more = [], sid = SID) => {
         const history = nativeHistoryPath(home), receipt = readdirSync(history).find((file) => file !== "history.json" && file.endsWith(".json"));
         const folder = join(JSON.parse(readFileSync(join(history, receipt), "utf8")).locations[0], home.replace(/[^A-Za-z0-9]/g, "-"));
         mkdirSync(folder, { recursive: true });
         const rows = [{ type: "user", message: { role: "user", content: "hi" } }, ...more];
-        writeFileSync(join(folder, `${sid}.jsonl`), rows.map((row) => `${JSON.stringify({ cwd: home, sessionId: sid, timestamp: new Date().toISOString(), ...row })}\n`).join(""));
+        const file = join(folder, `${sid}.jsonl`);
+        writeFileSync(file, rows.map((row) => `${JSON.stringify({ cwd: home, sessionId: sid, timestamp: new Date().toISOString(), ...row })}\n`).join(""));
+        return file;
       },
     };
   };

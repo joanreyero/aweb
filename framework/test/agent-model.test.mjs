@@ -29,14 +29,22 @@ async function world(t) {
   w.fx.env.SEAT_KEY = SECRET;
   const seat = await w.agent("seat");
   const asked = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  /** The command beside the test: a change in the test's own process holds the test until it ends. */
+  const begin = (...args) => {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: w.fx.dep, env: w.fx.env });
+    let out = "", said = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { said += chunk; });
+    return { child, ended: new Promise((resolve) => child.once("close", (exit) => { let answer = null; try { answer = JSON.parse(out); } catch { /* it was killed */ } resolve({ exit, answer, out, said }); })) };
+  };
   const inProcess = async (options) => { try { return await setModel(seat.home, { env: w.fx.env, ...options }); } catch (error) { return { error }; } };
   /** What the home records of its launch. */
   const launch = () => { const { model, command, launch: recipe, launchFrom, modelFrom } = seat.record(); return { model, command, recipe, launchFrom, modelFrom }; };
-  return { ...w, seat, answers, silent, asked, inProcess, launch };
+  return { ...w, seat, answers, silent, asked, begin, inProcess, launch };
 }
 
 test("a change of the model keeps the conversation, and the home records it when the new program has lived", async (t) => {
-  const { fx, run, ok, seat, asked, setting, launch, program } = await world(t);
+  const { run, ok, begin, seat, asked, setting, launch, program } = await world(t);
   setting("other", { harness: "codex", model: "gpt-1" });
   setting("plain", { harness: "claude", executable: program });
   seat.talked();
@@ -49,15 +57,11 @@ test("a change of the model keeps the conversation, and the home records it when
 
   // Until the new program has lived for its first seconds, the home records the launch that it had.
   const before = launch(), first = seat.pid();
-  const change = spawn(process.execPath, [CLI, "model", "set", "seat", "new", "--json"], { cwd: fx.dep, env: fx.env });
-  let answer = "", said = "";
-  change.stdout.on("data", (chunk) => { answer += chunk; });
-  change.stderr.on("data", (chunk) => { said += chunk; });
-  const closed = new Promise((resolve) => change.once("close", resolve));
+  const change = begin("model", "set", "seat", "new", "--json");
   await seat.ran(2);
   assert.deepEqual(launch(), before);
-  assert.equal(await closed, 0, answer);
-  const { result } = JSON.parse(answer);
+  const { exit, answer: { result }, out, said } = await change.ended;
+  assert.equal(exit, 0, out);
   assert.deepEqual([result.instance, result.changed, result.model, result.launchConfig, result.before], ["seat", true, NEW, "new", { model: OLD, launchConfig: "stream" }]);
   assert.deepEqual([result.resume.sessionId, result.restart.wasRunning, result.restart.cut, result.warnings], [SID, true, false, []]);
   assert.match(seat.starts().at(-1), new RegExp(`--model ${NEW}.*${noTurn().source}`));
@@ -72,7 +76,7 @@ test("a change of the model keeps the conversation, and the home records it when
   assert.match(args, new RegExp(`^--verbose -p .*--no-session-persistence.*--model ${NEW} `));
   assert.notEqual(folder, seat.home);
   assert.equal(existsSync(folder), false, "its folder is gone");
-  assert.equal(`${answer}${said}`.includes(SECRET), false);
+  assert.equal(`${out}${said}`.includes(SECRET), false);
 
   // It has that launch: nothing is asked, and nothing is stopped.
   const again = ok("model", "set", "seat", "new");
@@ -149,7 +153,7 @@ test("the account of the check is the agent's, and not that of who gives the com
 });
 
 test("an agent whose new program ends comes back on the model that it had, with its conversation", async (t) => {
-  const { fx, ok, seat, dies, inProcess, launch } = await world(t);
+  const { fx, ok, begin, seat, dies, inProcess, launch } = await world(t);
   const settleMs = 2_500, change = (more = {}) => inProcess({ launchConfig: "new", settleMs, ...more });
   seat.talked();
   const before = launch(), old = new RegExp(`--model ${OLD}.*${noTurn().source}`);
@@ -166,10 +170,11 @@ test("an agent whose new program ends comes back on the model that it had, with 
   // The caller chose an empty conversation for the new model, and there is none: the old one goes on, also when
   // the new program left a conversation of its own.
   const other = "bbbbbbbb-bbbb-cccc-dddd-ffffffffffff";
-  const empty = change({ empty: true });
+  const empty = begin("model", "set", "seat", "new", "--empty", "--json");
   await seat.ran(4);
-  seat.talked([], other);
-  assert.equal((await empty).error?.code, "E_MODEL_START_FAILED");
+  const left = seat.talked([], other);
+  assert.equal((await empty.ended).answer.error?.code, "E_MODEL_START_FAILED");
+  rmSync(left);
   assert.deepEqual([seat.starts().length, seat.runs(), launch()], [5, true, before]);
   assert.match(seat.starts()[3], /^\d+ (?!.*--resume).*\[@TASK\.md\]$/);
   assert.match(seat.starts().at(-1), old);
@@ -198,15 +203,14 @@ test("an agent whose new program ends comes back on the model that it had, with 
 });
 
 test("a change that is killed in its last seconds leaves the model that the home had, and can be made again", async (t) => {
-  const { fx, ok, seat, launch, asked } = await world(t);
+  const { ok, begin, seat, launch, asked } = await world(t);
   seat.talked();
   const before = launch(), { startId } = seat.record();
-  const change = spawn(process.execPath, [CLI, "model", "set", "seat", "new", "--json"], { cwd: fx.dep, env: fx.env, stdio: "ignore" });
-  const closed = new Promise((resolve) => change.once("close", resolve));
+  const change = begin("model", "set", "seat", "new");
   await seat.ran(2);
-  for (const end = Date.now() + 20_000; seat.record().startId === startId;) assert.ok(Date.now() < end && change.exitCode === null, "the start is recorded");
-  change.kill("SIGKILL");
-  await closed;
+  for (const end = Date.now() + 20_000; seat.record().startId === startId;) assert.ok(Date.now() < end && change.child.exitCode === null, "the start is recorded");
+  change.child.kill("SIGKILL");
+  await change.ended;
   assert.deepEqual([launch(), seat.runs(), seat.held()], [before, true, true]);
   rmSync(join(seat.home, ".oats", "live", "hold.json")); // (or two minutes later)
 
