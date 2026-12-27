@@ -53,10 +53,7 @@ function ask(executable, args, { cwd, env, waitMs }) {
     try { child = spawn(executable, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] }); } catch { return done({ failed: "not-started" }); }
     child.once("error", () => done({ failed: "not-started" }));
     timer = setTimeout(() => { failed = "no-answer"; kill(); child.stdout.destroy(); }, waitMs);
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      said += chunk;
-      if (said.length > OUTPUT_MAX && !failed) { failed = "no-answer"; kill(); }
-    });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { if (said.length < OUTPUT_MAX) said += chunk; });
     child.once("close", (exit) => done(failed ? { failed } : { said, exit }));
   });
 }

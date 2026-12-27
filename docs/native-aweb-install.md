@@ -181,7 +181,8 @@ then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows, and `aweb restart`
-starts one again with its conversation.
+starts one again with its conversation. `aweb model` shows the models that one can
+run on, and changes it to another.
 
 You can also mail an agent, by that same name:
 
