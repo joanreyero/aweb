@@ -1704,8 +1704,9 @@ in this order:
    does. `--empty` is the choice of an empty one.
 3. **It asks Claude for one word on the new model.** The request has the program,
    the arguments and the environment of the new start, so it is on the agent's own
-   account. It has no tool, no hook, no MCP server and no transcript, and it does not run in
-   the agent's home. A good model and a wrong one both answer in about two seconds.
+   account. It has no tool, no hook, no MCP server and no transcript, and it does
+   not run in the agent's home. A good model and a wrong one both answer in about
+   two seconds.
    Without this, a wrong model shows only in the agent's next turn, while its
    program looks alive. Nothing of the environment, and nothing that Claude
    writes, goes into an answer or a log: only the kind of an error, such as
@@ -1719,8 +1720,8 @@ in this order:
 **When the new program does not start, or ends in those five seconds,** the agent
 comes back on the model that it had, with the conversation that it had, under the
 same lock (`E_MODEL_START_FAILED`). It gets an empty conversation only when the
-caller chose `--empty` and there is none to go back to. An agent that did not run is started on the new
-model, and stays stopped when that fails.
+caller chose `--empty` and there is none to go back to. An agent that did not run
+is started on the new model, and stays stopped when that fails.
 
 **When the command is killed** before the new launch is recorded, the home still
 names the old model, and the next start uses that. The new program can run
@@ -1730,9 +1731,10 @@ at most it is refused `E_LIFECYCLE_BUSY`.
 **A conversation that is larger than the new model's context** goes on, and the
 start does not fail: Claude makes a summary of it by itself, in the next turn, and
 goes on from the summary (measured with Claude Code 2.1.355). **The summary
-stays,** also when the agent goes back to the larger model. So `warnings` says it when the last answer in the
-conversation counted more tokens than the new model takes. By then the agent runs
-on the new model.
+stays,** also when the agent goes back to the larger model. So the command says it
+before it stops anything (to stderr), and in `warnings`, when the last answer in
+the conversation counted more tokens than the new model takes. It does not refuse
+for it.
 
 **The answer** (exit code 0) is that of a restart, with `changed: true`, `before`
 (`model` and `launchConfig`) and the new `model` and `launchConfig`. With
