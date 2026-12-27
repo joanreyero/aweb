@@ -3664,6 +3664,37 @@ test("while a restart is near no turn starts: the mail waits in the home, and co
   assert.ok(r.given[0].startsWith(`${other.notice}<channel source="aweb" type="mail"`));
 });
 
+// ---- a program that cannot be started: Node throws some errors of a start (watched, no-start) ----
+test("a mail stream that cannot be started ends no bridge: it starts again, and the mail gets its answer", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "no-start"), "channel --help");
+  const during = async ({ shown }) => {
+    await once(() => /the mail stream ended \(spawn ETXTBSY\); it starts again in 1 s/.test(shown()));
+    rmSync(join(dir, "no-start"));
+  };
+  const r = await bridge(t, { dir, awakenings: [mail()], turns: [[START, text(0, "Four.")]], during });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "Four.\n"]], r.shown);
+  assert.match(r.shown, /this Claude's help could not be read: spawn ETXTBSY/);
+});
+
+test("drafts that cannot be started end no bridge and no turn: a later draft goes, and so does the reply", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "no-start"), "draft");
+  const during = async ({ shown }) => {
+    await once(() => /drafts are off: spawn ETXTBSY/.test(shown()));
+    rmSync(join(dir, "no-start"));
+    writeFileSync(join(dir, "drafts-start"), "");
+  };
+  // The bridge starts the drafts' client at most one time in a second.
+  const r = await bridge(t, { dir, awakenings: [mail()], turns: [[START, text(0, "One. "), { until: "drafts-start" }, { wait: 1100 }, text(0, "Two."), { drafts: 1 }]], during });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.drafts[0].text, "One. Two.", JSON.stringify(r.drafts));
+  assert.deepEqual(replies(r), [[MAIL, "One. Two.\n"]], r.shown);
+});
+
 // ---- the coordinators' channel (lib/coordinator-lines.mjs) ----
 
 /** A home whose agent holds top-level threads, so that it may post in the channel → its folder for `bridge()`. */
