@@ -63,6 +63,35 @@ describe("DeliveryStore concurrent writers", () => {
     }
   });
 
+  test("a mark made while another save of the same store ends is kept, and on disk when its own save returns", async () => {
+    const store = await DeliveryStore.load(path);
+    const reader = DeliveryStore as unknown as { readEntries(path: string): Promise<Map<string, number>> };
+    const read = reader.readEntries;
+    let second: Promise<void> | undefined;
+    reader.readEntries = async (from) => {
+      const entries = await read.call(DeliveryStore, from);
+      // The first save has read the file and goes on in this turn; the second one only begins.
+      if (!second) {
+        store.mark("second");
+        store.hold("held");
+        second = store.save();
+      }
+      return entries;
+    };
+    try {
+      store.mark("first");
+      await store.save();
+      expect(store.has("second")).toBe(true);
+      expect(store.heldKeys()).toEqual(["held"]);
+      await second;
+    } finally {
+      reader.readEntries = read;
+    }
+    const reloaded = await DeliveryStore.load(path);
+    expect(["first", "second"].filter((key) => reloaded.has(key))).toEqual(["first", "second"]);
+    expect(reloaded.heldKeys()).toEqual(["held"]);
+  });
+
   test("load quarantines malformed bytes, reports the failure, and permits a clean retry", async () => {
     const malformed = "{not valid delivery JSON\n";
     await writeFile(path, malformed, "utf8");

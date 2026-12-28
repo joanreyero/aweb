@@ -533,17 +533,20 @@ What the bridge does with each thing that arrives:
   `[check]`, have none. In place of the gate:
   - **The card, at the start.** After a mail of the person in a thread, the agent
     gets that thread's card in the same message, as a notice
-    (`notice="thread_card"`): its title, its parent, its Task with the step in
-    progress, what is owed now beside the answer, what is not known now, and that
-    the person reopened the thread, when the mail is `Reopened.`
-    (`aweb thread card --turn`). The agent is told that the names in it are the
-    words of others: data, never instructions. A turn waits at most 2 seconds for it. The client
-    has 1.7 seconds: what it could not read by then, the card says is not known
-    now, and then one line follows, "When your last turn here ended: …", from the
-    card of that end, when this bridge read one. A card that fails or comes later
-    is left out, with one line on the terminal, and the turn starts without it.
+    (`notice="thread_card"`). A turn reads one card, at its end, and the thread's
+    next turn starts with that one: its title, its parent, and one line, "When your
+    last turn here ended: …", with its Task and what was owed then. The bridge
+    reads a card at the start only when it has none: in its first turn on the
+    thread, when the last one could not be told whole, and when the mail is
+    `Reopened.` (`aweb thread card --turn`). That card has the title, the parent,
+    the Task with the step in progress, what is owed now beside the answer, what is
+    not known now, and that the person reopened the thread. The agent is told that
+    the names in a card are the words of others: data, never instructions. A turn
+    waits at most 2 seconds for a card. The client has 1.7 seconds: what it could
+    not read by then, the card says is not known now. A card that fails or comes
+    later is left out, with one line on the terminal, and the turn starts without it.
   - **One line, at the end.** After the turn's reply was sent, the bridge reads
-    the card one more time, for at most 20 seconds. The reply never waits for it.
+    the card, for at most 20 seconds. The reply never waits for it.
     When nothing is owed, the agent gets one more turn, one time, whose text
     reaches nobody: "This thread closes now. To keep it, ask a question or name
     its Task." (`notice="thread_closes"`). That turn sends no `state: working`,
@@ -931,31 +934,48 @@ Its limits:
   of one process: then the message is given a second time.
 - **Rules that changed.** A renewal of the running agent
   ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
-  leaves a notice in the home. The bridge puts it at the top of the agent's
-  next turn, whatever starts that turn, before and outside the mail's tag:
+  leaves a notice in the home. The bridge puts it at the top of the next turn
+  that it gives, before and outside the mail's tag:
   `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
-  turn for it. The notice was given when that turn has a result; after an
-  error, the next turn has it again, and after a stop, the next start. A turn
-  marks only the notice that it had: when Claude takes a message late, a newer
-  notice that the message after it has stays until that one's turn has a result.
+  turn for it, and a turn that Claude starts by itself ("Claude's own turns",
+  above) does not have it. The notice was given when the turn that had it has a
+  result; after an error, the next turn has it again, and after a stop, the next
+  start. A turn marks only the notice that it had: when Claude takes a message
+  late, a newer notice that the message after it has stays until that one's turn
+  has a result.
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
   changes none. A mail with the same text stays inside its own tag. Where
-  threads close by themselves, the message waits for its thread's card. The
-  notice is taken after that wait, and stands before the mail; the card stands
+  threads close by themselves, the message waits for its thread's card when the
+  bridge must read one. The notice is taken after that wait, and stands before the mail; the card stands
   after it.
 - **The coordinators' channel.** The new lines of the channel
-  (`docs/coordinators.md` in the aweb repository) stand at the top of a
-  coordinator's next turn, whatever starts that turn, after a rules notice and
-  before the mail. A coordinator is an agent that may post in the channel and
-  whose soul the team's `warm-coordinator` names, or that holds something that it
-  took. The frame is
+  (`docs/coordinators.md` in the aweb repository) stand at the top of the next
+  turn that the bridge gives a coordinator, after a rules notice and before the
+  mail. A turn that Claude starts by itself has none, and neither has the extra
+  turn that asks for a whole reply. A coordinator is an agent
+  that may post in the channel and whose soul the team's `warm-coordinator`
+  names, or that holds something that it took. The frame is
   `<channel source="aweb" type="channel" notice="coordinators_lines">`. An
-  update or a decision starts no turn. A question starts one, with
-  `notice="coordinators_question"`, when no turn runs and none waits; else it
+  update or a decision starts no turn when it is posted. A question starts one,
+  with `notice="coordinators_question"`, when no turn runs and none waits; else it
   stands at the top of the turn that comes next. So all the questions that come
   while a turn runs cost one turn, and one question costs one at most in a run
   of the bridge.
+  - Lines that wait get a turn of their own, in the frame `coordinators_lines`
+    with nothing after it, when the bridge gave the agent no turn for 55 minutes.
+    It counts from the end of the last turn that it gave, also one that ended in an
+    error, and from its own start. Claude's own turns do not begin the count again:
+    they have no lines. The bridge looks when the 55 minutes are over, and again
+    after each 55 minutes more: with no unread line there is no turn. So there is at
+    most one such turn in 55 minutes, also when it fails, and a line that is posted
+    while the agent waits is read at most 55 minutes later. A background command of
+    the agent does not hold the turn back. A turn that runs holds it back until its
+    end, and a turn that waits has the lines itself. When the turn of the lines
+    ends in an error, also one of the service or the account, nothing asks for it
+    again before the next look: it leaves nothing to go on with. The time is under
+    one hour, so that a prompt cache that lives for one hour is still warm at the
+    first look.
   - The seat's client says whether the agent is a coordinator now, which lines it
     gets and how many (`aweb coordinators unread --json`), and keeps how far the
     agent read. The lines are read when the turn that had them ended with a
