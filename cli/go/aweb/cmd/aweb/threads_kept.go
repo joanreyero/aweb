@@ -27,6 +27,9 @@ const (
 	// keptThreadsFile is beside the agent's seat (standinghome.BesidePath): a
 	// released client refuses a home that holds a name it does not know.
 	keptThreadsFile = "counted-threads.json"
+	// keptStopFile is beside it, empty: no count that began to be read before
+	// its time holds. A `state: read` that did not get the lock writes it.
+	keptStopFile = "counted-threads.json.stop"
 	// keptThreadLife is how long a count is kept with no new read: a sender
 	// whose mail was verified, and is not any more, is seen after it.
 	keptThreadLife = 24 * time.Hour
@@ -149,16 +152,21 @@ type keptThreads struct {
 }
 
 // readKeptThreads is the file of the seat in home, with each count that is sound
-// and not too old. One that is not there, or that cannot be read, holds nothing.
+// not too old and not stopped (keptStopFile). One that is not there, or that
+// cannot be read, holds nothing.
 func readKeptThreads(home string, now time.Time) keptThreads {
 	var file keptThreads
 	data, err := os.ReadFile(standinghome.BesidePath(home, keptThreadsFile))
 	if err != nil || json.Unmarshal(data, &file) != nil {
 		file = keptThreads{}
 	}
+	var stopped time.Time
+	if stop, err := os.Stat(standinghome.BesidePath(home, keptStopFile)); err == nil {
+		stopped = stop.ModTime().Add(settledAfter)
+	}
 	maps.DeleteFunc(file.Threads, func(_ string, kept keptThread) bool {
 		age := now.Sub(kept.ReadAt)
-		return age < 0 || age >= keptThreadLife || !kept.sound()
+		return age < 0 || age >= keptThreadLife || kept.ReadAt.Before(stopped) || !kept.sound()
 	})
 	maps.DeleteFunc(file.Received, func(_ string, at time.Time) bool { return now.Sub(at) >= keptThreadLife })
 	return file
@@ -231,8 +239,8 @@ func keepsCounts(home standinghome.Home) bool {
 // passes a message on (`passed: `): the message can be owed again by it, after
 // "nothing is owed" was kept. No card may miss that.
 //
-// Where the lock does not come in time, the file goes: with no file, each thread
-// is read again.
+// Where the lock does not come in time, it stops every count of before
+// (keptStopFile), also one that the command with the lock writes later.
 func (m messaging) SendMessageByIdentity(ctx context.Context, req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 	if line := req.ThreadLine; line != nil && line.Key == awid.LineState && line.Value != nil && *line.Value == awid.LineRead && keepsCounts(m.Home) {
 		if !changeKeptThreads(m.Home.Root, receiptLockWait, func(file *keptThreads) {
@@ -240,7 +248,7 @@ func (m messaging) SendMessageByIdentity(ctx context.Context, req *awid.SendMess
 			delete(file.Threads, req.ConversationID)
 			file.Received[req.ConversationID] = time.Now().Add(settledAfter)
 		}) {
-			_ = os.Remove(standinghome.BesidePath(m.Home.Root, keptThreadsFile))
+			_ = standinghome.WriteBeside(m.Home.Root, keptStopFile, nil)
 		}
 	}
 	return m.Client.SendMessageByIdentity(ctx, req)

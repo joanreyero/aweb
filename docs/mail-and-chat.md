@@ -1690,7 +1690,7 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 - **Two commands at one time:** a lock makes them write the file one after the other, and each
   write replaces it whole. A card waits at most 0.2 seconds for the lock, after its `--within`,
   and a resolve too. Without it they keep nothing. A `state: read` waits at most 5 seconds, and
-  then removes the file.
+  then writes `counted-threads.json.stop` beside the file: no count of before that holds.
 
 So the first card of an agent reads whole each thread with activity since the card's thread
 began. A later one reads whole its own thread, each thread that changed, and each that is not

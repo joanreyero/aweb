@@ -519,7 +519,8 @@ func setLockWaits(t *testing.T, wait time.Duration) {
 }
 
 // A lock that another command does not give back stops no command: a card says
-// what it read and writes nothing, and a receipt leaves no count behind.
+// what it read and writes nothing, and no count of before a receipt holds, also
+// when the other command writes it after the receipt.
 func TestALockThatDoesNotCome(t *testing.T) {
 	setLockWaits(t, 20*time.Millisecond)
 	w := newKeptWorld(t)
@@ -543,13 +544,25 @@ func TestALockThatDoesNotCome(t *testing.T) {
 	if again, reads := w.card(t, home, 1); !maps.Equal(reads, all) || !reflect.DeepEqual(again, first) {
 		t.Errorf("the next card: the whole reads %v; want %v, and the card\n%+v\nwhich was\n%+v", reads, all, again, first)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("a card with the lock kept nothing: %v", err)
+	before, err := os.ReadFile(path)
+	if err != nil || len(newThreadCounts(w.messaging(home), w.person, "root", "").kept.Threads) == 0 {
+		t.Fatalf("a card with the lock kept nothing: %v, %s", err, before)
 	}
-	defer hold()()
+	free = hold()
 	_, _ = w.messaging(home).SendMessageByIdentity(t.Context(), &awid.SendMessageRequest{ConversationID: threadID(3), Body: "state: read", ThreadLine: readReceipt("state: read", threadID(0))})
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("a receipt without the lock left the file: %v", err)
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	if again, reads := w.card(t, home, 1); !maps.Equal(reads, all) || !reflect.DeepEqual(again, first) {
+		t.Errorf("the card after a receipt without the lock: the whole reads %v; want %v, and the card\n%+v\nwhich was\n%+v", reads, all, again, first)
+	}
+	long := time.Now().Add(-settledAfter - time.Minute)
+	if err := os.Chtimes(standinghome.BesidePath(home.Root, keptStopFile), long, long); err != nil {
+		t.Fatal(err)
+	}
+	if _, reads := w.card(t, home, 1); len(reads) >= len(all) {
+		t.Errorf("a card long after the receipt: the whole reads %v; want fewer than %v", reads, all)
 	}
 }
 
