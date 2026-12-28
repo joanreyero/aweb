@@ -66,13 +66,14 @@ export function openFolders(trees) {
   }
 }
 
-/** What a retire reads of a home first: without them it cannot tell what the home is. */
-const READ_FIRST = ["instance.json", ".oats-rollback-incomplete.json"];
-/** Remove the home, what a next retire reads of it last: a removal that stops half-way leaves a home
+/** What a retire reads of a home first: without them it cannot tell what the home is, nor run a hook. */
+const READ_FIRST = [".oats", "instance.json", ".oats-rollback-incomplete.json"];
+/** Remove the home, what a next retire needs of it last: a removal that stops half-way leaves a home
  *  that the next one still knows. */
 export function removeHome(home) {
   if (lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) {
-    for (const name of readdirSync(home)) if (!READ_FIRST.includes(name)) rmSync(join(home, name), { recursive: true, force: true });
+    const names = readdirSync(home).filter((name) => !READ_FIRST.includes(name));
+    for (const name of [...names, ".oats"]) rmSync(join(home, name), { recursive: true, force: true });
   }
   rmSync(home, { recursive: true, force: true });
 }

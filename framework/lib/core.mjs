@@ -7349,11 +7349,11 @@ function nestedGitRoots(root) {
 }
 
 /** Whether the recovery can copy the branch recorded at spawn: only when Git
- *  shows it (exit 0). Asked by a quarantine retry for a worktree that is gone:
- *  a failed spawn's rollback may have deleted the branch. A branch Git cannot
- *  show (absent, or a damaged ref) is not copied; no retire deletes it, so it
- *  stays in the repository, and the quarantine's own check of the branch says
- *  whether it could be shown gone. */
+ *  shows it (exit 0). Asked by a retire for a worktree that is gone: a failed
+ *  spawn's rollback may have deleted the branch, and so may the agent, once its
+ *  work was merged. A branch Git cannot show (absent, or a damaged ref) is not
+ *  copied; no retire deletes it, so it stays in the repository, and the
+ *  quarantine's own check of the branch says whether it could be shown gone. */
 function recordedBranchExists(repo, branch) {
   if (!repo || !branch) return true;
   const r = retireGitProbe(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
@@ -9901,9 +9901,9 @@ function inspectRetirementWork(home, work, isWorktree, { recordedBranch, worktre
     // Never stamp hook-created or authored execution bytes as disposable.
     if (readdirSync(work).length) classes.push("directory work bytes");
   }
-  // For a quarantine retry whose worktree is gone, whether the recorded branch
-  // is still there to copy. Every other retire takes it to be there. Not asked
-  // for a link that leads nowhere: nothing is copied through a link (#973).
+  // For a worktree that is gone, whether the recorded branch is still there to
+  // copy: an agent can have removed both itself, once its work was merged. Not
+  // asked for a link that leads nowhere: nothing is copied through a link (#973).
   const branchExists = !directory && !link && recordedBranch && !existsSync(work) ? recordedBranchExists(recordedBranch.repo, recordedBranch.branch) : true;
   // Before anything of the worktree is read: its status describes it, not another directory.
   if (!directory && isWorktree && existsSync(work)) assertWorktreeTopLevel(work, disclosure);
@@ -11963,7 +11963,7 @@ function retireSteps(root, name, o, found, at) {
   // First inspection is non-destructive. Only after it succeeds may OATS quiesce
   // the managed harness; recovery copying never races a live managed Pi.
   const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
-  const recordedBranch = quarantine ? { repo: meta.repo, branch: meta.branch } : undefined;
+  const recordedBranch = { repo: meta.repo, branch: meta.branch };
   // Whether this retire removes the worktree, when it gets to that step.
   const worktreeRemoval = { removes: !!(o.discardWorktree || owesWorktree), repo: workMeta.repo };
   // An inspection of the home and the work. Whatever fails in it, a walk that meets an entry it
