@@ -518,6 +518,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     clearInterval(look);
     await acts;
     assert.ok(!tooLong, `the run did not end by itself in ${LONGEST_MS} ms:\n${shown}`);
+    assert.deepEqual(run.endLeft(), [], "each program that the bridge started has ended, or the bridge killed it");
   }
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), reads: lines("reads.jsonl"), unread: lines("unread.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -571,7 +572,9 @@ function watched({ dir, messages, timerWhen }) {
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
-  return { spawnChild, setTimer, clearTimer, atRest, killAll };
+  /** The arguments of each program that runs and got no signal of the bridge; it ends them too. */
+  const endLeft = () => [...children].filter((child) => !child.killed && child.exitCode === null && child.signalCode === null).map((child) => { child.kill("SIGKILL"); return child.spawnargs.slice(1); });
+  return { spawnChild, setTimer, clearTimer, atRest, killAll, endLeft };
 }
 
 test("the stand-ins of the channel and of Claude end when the program that started them is gone", async (t) => {
@@ -1539,6 +1542,12 @@ test("a channel that does not end is killed after 5 s, and the bridge says so an
   // The timers of 5 s fire when Claude has ended: from then on the bridge waits for the channel alone.
   const r = await bridge(t, { awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], files: ["never-ends"], stopAtRest: true, timerWhen: { ms: 5000, when: ({ shown }) => shown.includes("Claude ended") } });
   assert.match(r.shown, /Claude ended.*\n\[[0-9:]+\] the mail stream did not end in 5 s: the bridge ends without it\n$/);
+});
+
+test("a Claude whose help never ends does not stay after the bridge", async (t) => {
+  const r = await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], files: ["help-hangs"], during: async ({ dir, stop }) => { await once(() => existsSync(join(dir, "help-pid"))); stop(); } });
+  const pid = Number(readFileSync(join(r.dir, "help-pid"), "utf8"));
+  await once(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
 });
 
 // Fault 3 of the review of 23 December 2026: the record held the message's text, decrypted, and the
