@@ -26,15 +26,15 @@ const (
 	// keptThreadsFile is beside the agent's seat (standinghome.BesidePath): a
 	// released client refuses a home that holds a name it does not know.
 	keptThreadsFile = "counted-threads.json"
-	// keptThreadLife is how long a count is kept with no new read: what the
-	// row does not show, as a sender whose key was withdrawn, is seen after it.
+	// keptThreadLife is how long a count is kept with no new read: a sender
+	// whose mail was verified, and is not any more, is seen after it.
 	keptThreadLife = 24 * time.Hour
 )
 
-// settledAfter is longer than any send takes. The service gives a mail its time
-// before it stores it, so a mail can come after one with a later time, and then
-// it does not change the row. So a count is kept only when the thread's newest
-// activity is this old. A test of threads that were just made sets it.
+// settledAfter is longer than any send takes. A mail has the time at which its
+// send began, so one can come after a mail with a later time, and then it does
+// not change the row. So a count is kept only when the thread's newest activity
+// is this old. A test of threads that were just made sets it.
 var settledAfter = 2 * time.Minute
 
 // threadMark is what a thread's row says of its mail. A new mail changes it,
@@ -62,44 +62,62 @@ func (m threadMark) activity() time.Time {
 	return last
 }
 
-// keptThread is the count of a thread whose mail was read whole (countedThread)
-// when its row was Row.
+// keptThread is what a card of a thread above it counts of a thread
+// (countedUnder), whose mail was read whole when its row was Row. It has no word
+// of that mail: Points is how many points are open, and MovedTo the thread that
+// the matter moved to.
 type keptThread struct {
-	Row        threadMark   `json:"row"`
-	ReadAt     time.Time    `json:"read_at"`
-	WithPerson bool         `json:"with_person,omitempty"`
-	Parent     string       `json:"parent,omitempty"`
-	Began      time.Time    `json:"began"`
-	Resolved   bool         `json:"resolved,omitempty"`
-	Archived   bool         `json:"archived,omitempty"`
-	Question   string       `json:"question,omitempty"`
-	Task       string       `json:"task,omitempty"`
-	Points     []string     `json:"points,omitempty"`
-	Escape     threadEscape `json:"escape,omitzero"`
+	Row        threadMark `json:"row"`
+	ReadAt     time.Time  `json:"read_at"`
+	WithPerson bool       `json:"with_person,omitempty"`
+	Parent     string     `json:"parent,omitempty"`
+	Began      time.Time  `json:"began"`
+	Resolved   bool       `json:"resolved,omitempty"`
+	Archived   bool       `json:"archived,omitempty"`
+	Question   string     `json:"question,omitempty"`
+	Task       string     `json:"task,omitempty"`
+	Points     int        `json:"points,omitempty"`
+	MovedTo    string     `json:"moved_to,omitempty"`
 }
 
 func (k keptThread) counted(id, title string) *countedThread {
-	return &countedThread{id: id, title: title, parent: k.Parent, began: k.Began, resolved: k.Resolved, question: k.Question, task: k.Task, points: k.Points,
-		personSide: personSide{escape: k.Escape, archived: k.Archived}}
+	return &countedThread{id: id, title: title, parent: k.Parent, began: k.Began, resolved: k.Resolved, question: k.Question, task: k.Task, points: make([]string, k.Points),
+		personSide: personSide{escape: movedLine(k.MovedTo), archived: k.Archived}}
+}
+
+// movedLine is a moved line that holds, to the thread id, or none when id is "".
+func movedLine(id string) threadEscape {
+	if id == "" {
+		return threadEscape{}
+	}
+	return threadEscape{Line: awid.LineMoved, Value: id, Holds: true}
+}
+
+// countedUnder is thread as a thread above it counts it: with no name of a
+// point, and of its dropped and moved lines only the one that moves it. The
+// thread of a card itself is read whole each time, and says them.
+func countedUnder(thread countedThread) *countedThread {
+	thread.began, thread.points, thread.escape = thread.began.UTC(), make([]string, len(thread.points)), movedLine(thread.movedTo())
+	return &thread
 }
 
 // keepThread is what is kept of item, a thread that was read whole. ok is false
 // when its count can change with no change of its row, or when what is kept would
 // not give the same count again: a message of the person that waits, a state that
-// cannot be told, a mail or a parent line that cannot be checked or decrypted
-// now, and each thing of the count that keptThread has no field for.
+// cannot be told, a parent line that cannot be checked now, a mail that is not
+// verified or not decrypted, as it can be so later, and each thing of the count
+// that keptThread has no field for.
 func keepThread(item mailThreadItem, readAt time.Time) (kept keptThread, ok bool) {
 	thread := item.counted
 	if item.ConversationID == "" || item.Thread.unread || item.Thread.ParentCheck != nil || thread == nil || slices.ContainsFunc(item.mail, func(mail awid.InboxMessage) bool {
-		return mail.DecryptError != "" || mail.VerificationStatus == awid.VerificationStale
+		return mail.DecryptError != "" || !mail.VerificationStatus.Trusted()
 	}) {
 		return keptThread{}, false
 	}
-	same := *thread
-	same.began = same.began.UTC()
-	kept = keptThread{Row: markOf(item.ConversationItem), ReadAt: readAt, WithPerson: item.withPerson, Parent: same.parent, Began: same.began, Resolved: same.resolved,
-		Archived: same.archived, Question: same.question, Task: same.task, Points: same.points, Escape: same.escape}
-	return kept, reflect.DeepEqual(&same, kept.counted(same.id, same.title))
+	thread = countedUnder(*thread)
+	kept = keptThread{Row: markOf(item.ConversationItem), ReadAt: readAt, WithPerson: item.withPerson, Parent: thread.parent, Began: thread.began, Resolved: thread.resolved,
+		Archived: thread.archived, Question: thread.question, Task: thread.task, Points: len(thread.points), MovedTo: thread.movedTo()}
+	return kept, reflect.DeepEqual(thread, kept.counted(thread.id, thread.title))
 }
 
 // keptThreads is the file. The counts of another agent, person, service or build

@@ -28,9 +28,11 @@ type keptWorld struct {
 	// personKey signs the person's mails, where person is its did:key.
 	personKey ed25519.PrivateKey
 	// made is how many mails were made.
-	made   int
-	began  time.Time
-	client *awid.Client
+	made int
+	// inactive is the sender whose membership the service calls inactive, or "".
+	inactive string
+	began    time.Time
+	client   *awid.Client
 }
 
 func newKeptWorld(t *testing.T) *keptWorld {
@@ -88,6 +90,9 @@ func (w *keptWorld) put(t *testing.T, n int, mail madeMail) string {
 	row := awid.InboxMessage{MessageID: env.MessageID, ConversationID: id, FromDID: from, ToDID: to, ToStableID: to, Subject: env.Subject, Body: mail.body,
 		CreatedAt: env.Timestamp, Signature: signature, SigningKeyID: from, SignedPayload: awid.CanonicalJSON(env),
 		SenderMembership: &awid.SenderMembership{TeamID: "crew:acme.com", State: "active", MemberDIDKey: from, MemberAlias: alias}}
+	if from == w.inactive {
+		row.SenderMembership.State = "inactive"
+	}
 	inOrder := func(a, b awid.InboxMessage) int { return syncTime(a.CreatedAt).Compare(syncTime(b.CreatedAt)) }
 	w.mails[id] = append(w.mails[id], row)
 	slices.SortStableFunc(w.mails[id], inOrder)
@@ -113,6 +118,19 @@ func (w *keptWorld) put(t *testing.T, n int, mail madeMail) string {
 		item.ThreadLines = &lines
 	}
 	return env.MessageID
+}
+
+// activate makes the membership of the inactive sender active again: no row
+// changes, and the same mails are then verified.
+func (w *keptWorld) activate() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, mails := range w.mails {
+		for i := range mails {
+			mails[i].SenderMembership.State = "active"
+		}
+	}
+	w.inactive = ""
 }
 
 // messaging is the agent's client in the seat of home, for one command.
@@ -198,7 +216,7 @@ func TestACardReadsAnUnchangedThreadOneTime(t *testing.T) {
 	if len(first.Threads) != 2 || first.Threads[0].ConversationID != threadID(2) || !*first.Threads[0].Open || *first.Threads[1].Open {
 		t.Fatalf("the threads under it: %+v; want 2, open by the point in 4, and 3, closed", first.Threads)
 	}
-	// 7 has the newest activity: a mail stored a moment before it may still come.
+	// 7 has the newest activity: a mail of a moment before it may still come.
 	same("again", map[int]int{1: 1, 7: 1})
 
 	w.say(t, 4, 71, w.person, "points: Done\n<items boxes>\n  <item done>The list</item>\n</items>")
@@ -255,6 +273,7 @@ func TestACardReadsTasksAndAgentsEachTime(t *testing.T) {
 func TestWhatIsKeptHoldsForOneReader(t *testing.T) {
 	w := newKeptWorld(t)
 	w.seven(t)
+	w.say(t, 3, 4, w.person, "dropped: The bank said no.")
 	home := agentSeat(t, leadRecord())
 	card, all := w.card(t, home, 1)
 	if want := map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1}; !maps.Equal(all, want) {
@@ -267,6 +286,11 @@ func TestWhatIsKeptHoldsForOneReader(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the file: %v, %v; want it private", info, err)
+	}
+	for _, word := range []string{"bank", "The list", "One to go", "Title", "I start"} {
+		if strings.Contains(string(whole), word) {
+			t.Errorf("the file has %q, a word of a mail: %s", word, whole)
+		}
 	}
 	changed := func(change func(*keptThreads)) string {
 		var file keptThreads
@@ -426,12 +450,16 @@ func TestKeepThread(t *testing.T) {
 		kept bool
 	}{
 		"points, a Task and a dropped line":  {item(nil, plainMailOf("m2", agent, person, "task: task-1"), plainMailOf("m3", agent, person, "dropped: Not needed.")), true},
+		"a moved line":                       {item(nil, plainMailOf("m2", agent, person, "moved: "+threadID(1))), true},
 		"a message of the person that waits": {item(nil, plainMailOf("m2", person, agent, "And the list?")), false},
 		"a state that cannot be told":        {item(func(i *mailThreadItem) { i.counted.unknown = "m1 cannot be checked" }), false},
 		"a person who is not known":          {item(func(i *mailThreadItem) { i.counted.messageUnknown = "no person" }), false},
 		"a parent line that waits":           {item(func(i *mailThreadItem) { i.Thread.ParentCheck = unavailableParent("m1") }), false},
 		"a thread that was not read":         {item(func(i *mailThreadItem) { i.Thread.unread, i.counted = true, nil }), false},
 		"a mail that waits for its check":    {item(func(i *mailThreadItem) { i.mail[0].VerificationStatus = awid.VerificationStale }), false},
+		"a mail of a sender not active now":  {item(func(i *mailThreadItem) { i.mail[0].VerificationStatus = awid.IdentityMismatch }), false},
+		"a mail that is not verified":        {item(func(i *mailThreadItem) { i.mail[0].VerificationStatus = awid.Unverified }), false},
+		"a mail whose check failed":          {item(func(i *mailThreadItem) { i.mail[0].VerificationStatus = awid.Failed }), false},
 		"a mail that was not decrypted":      {item(func(i *mailThreadItem) { i.mail[0].DecryptError = "no key" }), false},
 	} {
 		kept, ok := keepThread(c.item, time.Now())
@@ -443,7 +471,7 @@ func TestKeepThread(t *testing.T) {
 		}
 		var read keptThread
 		data, err := json.Marshal(kept)
-		if err != nil || json.Unmarshal(data, &read) != nil || !reflect.DeepEqual(read.counted("thread", "The count"), c.item.counted) {
+		if err != nil || json.Unmarshal(data, &read) != nil || !reflect.DeepEqual(read.counted("thread", "The count"), countedUnder(*c.item.counted)) {
 			t.Errorf("%s: read again %+v; want %+v (%v)", name, read.counted("thread", "The count"), c.item.counted, err)
 		}
 	}

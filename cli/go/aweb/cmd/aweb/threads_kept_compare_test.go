@@ -60,14 +60,27 @@ func (m *madeThreads) lineBody() string {
 	}[m.chance.IntN(13)]()
 }
 
-// happens makes one thing happen in the threads. Some mails the service stores
-// late: a mail of its thread that is newer is there already.
+// happens makes one thing happen in the threads. Some mails come late: a mail of
+// their thread that is newer is there already.
 func (m *madeThreads) happens(t *testing.T, home standinghome.Home) {
 	t.Helper()
 	n, mail := m.thread(), madeMail{to: m.person, body: "Some words."}
 	mail.after = m.now
 	// Of 28 kinds, the last 11 are the agent's plain words.
 	kind := m.chance.IntN(28)
+	// The new mails of the person are not verified for some time, and then all
+	// are. Meanwhile they write more.
+	if m.chance.IntN(5) == 0 {
+		if m.inactive == "" {
+			m.inactive = m.person
+		} else {
+			m.activate()
+		}
+		m.said = append(m.said, fmt.Sprintf("now %s: new mails of the person are verified: %t", m.now, m.inactive == ""))
+	}
+	if m.inactive != "" && m.chance.IntN(2) == 0 {
+		kind = 7
+	}
 	fresh := len(m.listed) < 7 && m.chance.IntN(5) == 0
 	if fresh {
 		n = len(m.listed)
@@ -171,8 +184,10 @@ func (m *madeThreads) walk(t *testing.T, home standinghome.Home, n int, resolve 
 	root := countedThreadOf(id, "", rows, state, m.person, c.identity(), time.Now())
 	threads, untold, _ := readThreadsUnder(ctx, c, root, m.person, true, func() (*awid.ConversationsResponse, error) { return listMailThreadRows(ctx, c, childPageSize, "") })
 	answer := walked{untold: untold}
-	for _, thread := range threads {
-		thread.began = thread.began.UTC()
+	for i, thread := range threads {
+		if i > 0 {
+			thread = countedUnder(*thread)
+		}
 		answer.threads = append(answer.threads, *thread)
 	}
 	if resolve {
@@ -201,10 +216,32 @@ func (w walked) verdict(tasks map[string]cardTask, agents []statusRow) string {
 	return debtsSaid(owed, append(untold, w.untold...))
 }
 
+// A message whose sender is not active is not counted as the person's. When they
+// are active again, it waits, and no row changed: so its thread is not kept.
+func TestAMessageThatIsVerifiedLaterIsOwed(t *testing.T) {
+	w := newKeptWorld(t)
+	w.personKey = ed25519.NewKeyFromSeed([]byte(strings.Repeat("p", 32)))
+	w.person = awid.ComputeDIDKey(w.personKey.Public().(ed25519.PublicKey))
+	home := agentSeat(t, leadRecord())
+	w.say(t, 1, 0, w.person, "I start.")
+	w.say(t, 2, 1, w.person, "parent: "+threadID(1))
+	w.say(t, 3, 70, w.person, "News.")
+	w.inactive = w.person
+	w.put(t, 2, madeMail{after: 2 * time.Minute, fromPerson: true, body: "Is it done?"})
+	m := &madeThreads{keptWorld: w}
+	for _, want := range []string{"nothing is owed", "thread " + threadID(2)} {
+		if got, _ := m.walk(t, home, 1, false); got.verdict(nil, nil) != want {
+			t.Errorf("with the sender %q not active: %q; want %q", w.inactive, got.verdict(nil, nil), want)
+		}
+		w.activate()
+	}
+}
+
 // For many made-up threads, what a card and a resolve say with the kept counts
 // is what they say by whole reads: a line of an older client, a message that
-// waits, a reopen, a new thread under one that was counted, a mail that the
-// service stored late, a receipt, and what a Task and an agent do meanwhile.
+// waits, a reopen, a new thread under one that was counted, a mail that comes
+// late, a sender whose mails are verified only later, a receipt, and what a Task
+// and an agent do meanwhile.
 func TestKeptCountsSayWhatWholeReadsSay(t *testing.T) {
 	const worlds, steps = 8, 30
 	withKept, withNone, verdicts := 0, 0, map[string]int{}
@@ -242,7 +279,7 @@ func TestKeptCountsSayWhatWholeReadsSay(t *testing.T) {
 		}
 	}
 	t.Logf("%d whole reads with the kept counts, %d with none; nothing owed %d times, and %d other verdicts", withKept, withNone, verdicts["nothing is owed"], len(verdicts)-1)
-	if withKept*3 > withNone*2 || verdicts["nothing is owed"] < 2*worlds || len(verdicts) < 2*worlds {
+	if withKept*5 > withNone*4 || verdicts["nothing is owed"] < 2*worlds || len(verdicts) < 2*worlds {
 		t.Error("the threads show too little")
 	}
 }

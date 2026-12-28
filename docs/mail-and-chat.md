@@ -1665,20 +1665,23 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
   with `-local`), private to the user. Only an agent with a record (`instance.json` beside its
   seat) keeps counts.
 - **What:** for each thread, its row's times, its first message ID and its parties, when it
-  was read, and what its mail says: its parent, when it began, whether it is resolved or
-  archived, its open question, its Task's name, its open points, and its newest `dropped: ` or
-  `moved: ` line. It holds no key and no secret, and nothing that the agent's mail does not say.
+  was read, and what a thread above it counts: its parent, when it began, whether it is
+  resolved or archived, the ID of its open question, the name that its `task: ` line gives, how
+  many of its points are open, and the thread that it moved to. It holds no text of a mail, no
+  key and no secret. The thread that a card is of is read whole each time.
 - **What is never kept:** whether a Task is in progress and whether an agent runs. Each card
   reads both.
 - **Which thread is not kept,** so that each card reads it: one in which a message of the
-  person waits, one with a state, a parent line or a mail that cannot be checked or decrypted
-  now, and one whose newest activity is less than 2 minutes older than the newest in the list.
-  The service gives a mail its time before it stores it, so a mail can come after one with a
-  later time, and then it does not change the row. 2 minutes is longer than any send takes.
+  person waits, one whose state or parent line cannot be checked now, one with a mail that is
+  not verified or not decrypted, as it can be so later, and one whose newest activity is less
+  than 2 minutes older than the newest in the list. 2 minutes is longer than any send takes.
 - **When a count is dropped:** when the row has another last mail, another newest line, another
   first mail or other parties; after a day; and when the agent sends `state: read` into the
   thread, the one line that can change a count and that no row shows. That is written before
   the line is sent, and a count that a command began to read before it is not kept either.
+- **What it can miss for a day:** a mail that was verified, and is not any more, as when the
+  certificate of its sender was revoked. Until the thread is read again, its count is the one
+  of before.
 - **In doubt it is read:** a file that is not there, that cannot be read whole, or that is of
   another build of the client, another service, another agent or another person holds nothing.
   A lock makes two commands write it one after the other, and each write replaces it whole.
