@@ -1485,6 +1485,8 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
       kept,
       memberDrift,
       homeChangedSinceSpawn,
+      // The home's last move can be undone now (outside the revision: it moves nothing).
+      ...(!opts.undo && previousReceipts.length === 1 && (!trust || previousComposition(trust)) ? { undoable: true } : {}),
       planRevision: hash(facts),
     };
     return {

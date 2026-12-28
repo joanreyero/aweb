@@ -368,9 +368,9 @@ for `--no-recursive`) is never ignored.
 | `oats instance suggest-name` | none | `--soul`, `--task`, `--task-file`, `--harness`, `--model`, `--launch-config`, `--dir` | `--json` | `--server` | none |
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
-| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | none | none |
+| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn`, `--for-restart` | none | none |
 | `oats restart` | `<instance>` | `--home`, `--dir` | `--now`, `--empty`, `--json` | none | none |
-| `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--json` | none | none |
+| `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--for-restart`, `--json` | none | none |
 | `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | `--native-record` | none |
 | `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
 | `oats session resume` | none | `--deployment` | `--plan`, `--without-provider-inspect`, `--json` | `--native-record`, `--server` | none |
@@ -5833,7 +5833,8 @@ hashes the facts. Each moving module reports `{capability,
 from:{version,commit,digest}, to:{version,commit,integrity},
 skills:{added,removed,changed}, inject, hooks, provider:{decision,reason}}`.
 `inject` and `hooks` indicate changes. The plan also lists kept modules and
-member drift and `homeChangedSinceSpawn` (both excluded from `planRevision`).
+member drift and `homeChangedSinceSpawn`, and has `undoable: true` when the
+home's last move can be undone now (all three excluded from `planRevision`).
 A package no longer in the lock is kept. Member modules and
 the soul body never move. A provider refusal refuses the whole act.
 
@@ -6382,14 +6383,21 @@ nothing, and the command already on the home is not disturbed.
 
 A [quiet restart](upgrading.md#the-quiet-restart) (feature `live-rules`) is
 several commands, and between two of them nothing holds the claim. Its hold on
-the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or a
-restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
-`details.action: "quiet-restart"`. `oats start`, `oats session start` and
-`oats session restart` do not give that answer at once: they say on stderr that
-they wait, and try again until the restart ends. Most often the agent runs then,
-and the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried
-again at its next due minute. A start with `--continue` or `--resume` is not
-refused.
+the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or
+a restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
+`details.action: "quiet-restart"`. `oats start`, `oats session start` and `oats
+session restart` do not give that answer at once: they say on stderr that they
+wait, and try again until the restart ends. Most often the agent runs then, and
+the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried again
+at its next due minute. A start with `--continue` or `--resume` is not refused.
+The hold refuses no stop, and a stop ends the restart: it removes the hold. It
+does so also when the stop itself is refused, because a command of the restart
+holds the claim (`E_LIFECYCLE_BUSY` in the table above). The restart's own two
+commands say what they are, `oats stop <instance> --for-restart` and `oats start
+<instance> --continue --for-restart`. That stop is of the one agent and leaves
+the hold. Each of the two is refused `E_RESTART_ENDED`, with nothing stopped or
+started, when the hold is gone. The flag is for the quiet restart alone: a
+client never passes it.
 
 <a id="upgrade-lifecycle-pairs"></a>
 The `instance-upgrade` pairs use the same home's lifecycle claim:

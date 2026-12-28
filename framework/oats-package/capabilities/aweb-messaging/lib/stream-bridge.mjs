@@ -195,6 +195,8 @@ export const shortNotice = ({ mail, conversation, text }) => {
 /** What changed in the agent's rules (RuleNotices): it stands before the text that starts the turn. */
 export const RULES_NOTICE = "rules_changed";
 export const rulesNotice = (text) => `<channel source="aweb" type="channel" notice="${RULES_NOTICE}">\n${wrapped(text)}\n</channel>\n\n`;
+/** What comes after it in a turn that nothing else started (tellRules). */
+export const RULES_ALONE = `<channel source="aweb" type="channel" notice="nothing_else">\nNothing else started this turn, and what you write as text in it reaches nobody. When nothing above needs an act of yours now, do nothing, and write exactly ${NO_REPLY}.\n</channel>`;
 /** The new lines of the coordinators' channel (CoordinatorLines), before the text that starts the turn, or,
  *  in a turn of their own (`alone`), all of it: one that a question started (`asks`), or one of an agent that had
  *  no turn for long. The client wrote each line with its time, its agent and its text in quotes, and `rest`, the
@@ -1003,7 +1005,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   return new Promise((resolve) => {
     let ended = false, stopping = false;
     const turns = [];
-    // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
+    // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`); `turnBegan`: when.
     // `humanId`: the seat's person, once `aweb who` said it, and "" when it said that there is none;
     // `team`: the seat's own team; `asked`: the first answers came, or the start stopped waiting for
     // them (learnSeat).
@@ -1012,7 +1014,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `fault`: the kind of the error that Claude's stream said last in its running turn, "" for none.
     // `refused`: the account refuses every request (accountSays), or null.
     let fault = "", refused = null;
-    let current = null, messages = 0, claudeTurn = false, humanId, team, asked = false, echoTimer = null;
+    let current = null, messages = 0, claudeTurn = false, turnBegan = 0, humanId, team, asked = false, echoTimer = null;
     const given = new Map();
 
     // Starts a program of the bridge's own, or throws. Node throws some errors of a start (ETXTBSY, ENOMEM) and
@@ -1139,6 +1141,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (alone) enqueue({ label: `${alone === "question" ? "a question" : "lines that wait"} in the coordinators' channel: its text reaches nobody`, target: null, read: null, alone, input: "" });
       });
     };
+    // ---- what changed in the rules goes at the top of the next turn that the bridge gives (give). A turn that Claude
+    // starts by itself has no such top, and an agent can have only such turns for hours. So when one ends, and nothing
+    // runs or waits that would have the notice, the notice has a turn of its own (`told`). No clock starts one: a
+    // change of the rules wakes no agent that rests. After an error the next turn has the notice again, and a notice
+    // has at most UNSEEN_MAX turns of its own. ----
+    let told = { id: null, turns: 0 };
+    const tellRules = () => {
+      if (current || turns.length || [...given.values()].some((turn) => turn.told)) return;
+      const id = notices.waits();
+      if (id !== told.id) told = { id, turns: 0 };
+      if (!id || told.turns >= UNSEEN_MAX) return;
+      told.turns++;
+      enqueue({ label: "what changed in its rules, after a turn of Claude's own: its text reaches nobody", target: null, read: null, told: true, input: RULES_ALONE });
+    };
     // The wait of a turn for the lines ends after cardWaitMs: a later turn has them then.
     const newLines = () => {
       const run = channelLines.read();
@@ -1218,8 +1234,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const give = () => {
       if (!current || current.given || !current.ready || claudeTurn || ended || stopping) return;
       const { alone } = current, asks = Boolean(alone) && channelLines.asks();
-      if (alone && !(alone === "question" ? asks : channelLines.take())) {
-        say(alone === "question" ? "the question was read already: it starts no turn" : "the lines were read already: they start no turn");
+      const past = alone === "question" ? !asks && "the question was read already: it starts no turn"
+        : alone ? !channelLines.take() && "the lines were read already: they start no turn"
+          : current.told && !notices.waits() && "a turn before this one told what changed in the rules: it starts no turn";
+      if (past) {
+        say(past);
         current = null;
         noTurn();
         return startNext();
@@ -1920,8 +1939,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (holdShort(turn, result)) return;
       const halted = turn.target && !turn.mixed && result.is_error ? haltedText(turn) : null, asked = turn.mixed && finishMixed(turn);
       // (An extra turn on a held reply that added nothing leaves nothing: the held reply goes.)
-      // (A turn of the channel's lines leaves nothing to go on with: they stay unread, and come again at their time.)
-      goOnAfter(turn, result, noticed || asked || halted !== null || Boolean(turn.short || turn.alone));
+      // (A turn of the channel's lines, or of the changed rules, leaves nothing to go on with: they come again.)
+      goOnAfter(turn, result, noticed || asked || halted !== null || Boolean(turn.short || turn.alone || turn.told));
       if (halted !== null) {
         // The drafts end with no text, as those of a turn with no reply: the mail comes later, under their ID.
         showDraft(turn, true, "");
@@ -2105,17 +2124,23 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let message;
       try { message = JSON.parse(line); } catch { return; }
       if (!message || typeof message !== "object") return;
-      runner.line(message);
+      // (A stop ends the background commands first, and Claude then lists none. The record keeps what ran until the
+      // stop: the next start tells the agent of it.)
+      if (!stopping) runner.line(message);
       // Every turn of Claude's starts with `init` and ends with `result`: the bridge's, and a turn
       // that Claude starts by itself when a background task ends.
       if (message.type === "assistant" && !message.parent_tool_use_id) fault = typeof message.error === "string" ? message.error : "";
       if (message.type === "system" && message.subtype === "init") {
         claudeTurn = true;
+        turnBegan = now();
         fault = "";
         runner.turn(true);
         waitForEcho();
         if (current?.given) current.passed = true;
-        else say("Claude started a turn of its own: its text reaches nobody");
+        else {
+          if (!stopping) runner.ownTurn(turnBegan);
+          say("Claude started a turn of its own: its text reaches nobody");
+        }
         return;
       }
       if (message.type === "result") {
@@ -2123,7 +2148,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         channelLines.ended(!current?.taken);
         if (current?.taken) { finishTurn(message); return; }
         // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
-        // is Claude's next turn.
+        // is Claude's next turn. (Only now is it known whose turn this was, when a message was given at its `init`.)
+        if (!stopping) runner.ownTurn(turnBegan);
         io.stdout.write("\n");
         say(`Claude's own turn ended${message.is_error ? ` in an error: ${oneLine(message.result ?? message.subtype ?? "unknown")}` : ""}`);
         accountSays(message);
@@ -2134,6 +2160,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         goOnAfter(null, message);
         give();
         startNext();
+        if (!message.is_error && !stopping) tellRules();
         return;
       }
       if (message.type === "user" && message.isReplay === true) { echoed(message.uuid); return; }

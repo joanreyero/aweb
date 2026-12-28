@@ -655,6 +655,36 @@ test("renew: an undo of a stopped agent leaves it old on purpose, and is no reas
   assert.notEqual(rulesRow(home).state, "behind", rulesRow(home).reason);
 });
 
+test("renew: a plan says that the last upgrade can be undone, and the renewal that ends that says so, one time", async (t) => {
+  const { fx, home, renew } = await running(t);
+  runner(home);
+  const options = { remoteOptions: fx.remoteOptions, members: true, io }, plan = (more) => fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", { ...options, ...more }));
+  const rule = (text) => fx.commit({ "capabilities/local.rules/inject.md": `## Mail\n${text}` });
+  const renewed = async () => { const { agents: [row] } = await renew(); return [row.status, row.undo]; };
+  rule("Be loud.");
+  const first = await plan();
+  assert.equal(first.undoable, undefined, "nothing to undo yet");
+  assert.deepEqual(await renewed(), ["renewed", undefined]);
+
+  stop(home);
+  rule("Be calm.");
+  const { planRevision } = await plan();
+  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { ...options, planRevision, idempotencyKey: "k" }));
+  assert.equal((await plan()).undoable, true);
+  assert.equal((await plan({ undo: true })).modules.length, 1, "and so it can");
+  recordLaunch(home, "seat", join(fx.base, "private-socket"));
+  runner(home);
+  assert.deepEqual(await renewed(), ["current", undefined], "nothing moves: the undo stays");
+  rule("Be brief.");
+  assert.equal((await plan()).undoable, true);
+  assert.deepEqual(await renewed(), ["renewed", "gone"]);
+  rule("Be kind.");
+  assert.equal((await plan()).undoable, undefined);
+  assert.deepEqual(await renewed(), ["renewed", undefined]);
+  stop(home);
+  await assert.rejects(plan({ undo: true }), (e) => e.code === "E_UPGRADE_UNDO");
+});
+
 test("renew: a soul that says now that its thread stays, and nothing else: the record of the running home moves, and nobody is told", async (t) => {
   const { fx, home, renew } = await running(t);
   runner(home);
