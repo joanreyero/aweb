@@ -45,8 +45,9 @@ func newCoordinatorsCommand() *cobra.Command {
 			"      say in one line what you took, or with --done what you no longer hold\n" +
 			"  aweb coordinators post \"<line>\" --kind update|decision|question [--thread <conversation_id>] [--task <slug>]\n" +
 			"      say what the others need to know (update), what was decided (decision), or ask them (question).\n" +
-			"      An agent behind the stream bridge gets the new lines at the top of its next turn; a question also starts\n" +
-			"      a turn of each other coordinator that runs, so an agent asks at most 3 in 60 minutes\n" +
+			"      The stream bridge gives a coordinator the new lines at the top of the next turn that it starts, or in a turn\n" +
+			"      of their own after 55 minutes with none. A question starts a turn of each other coordinator at once, so an\n" +
+			"      agent asks at most 3 in 60 minutes\n" +
 			"  aweb coordinators read [--all] [--limit n] [--soul <soul>]\n" +
 			"      the lines that you did not read yet, or every line\n" +
 			"  aweb coordinators holds [--soul <soul>]\n" +

@@ -1,9 +1,9 @@
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { consumeAgentEvents, DeliveryStore, PinStore, type AgentEvent } from "../src/index.js";
-import { HELD_MAX, HELD_OF_ONE_SENDER_MAX, SetAside, type HeldMessage } from "../src/set_aside.js";
+import { HELD_MAX, HELD_OF_ONE_SENDER_MAX, ROUND_MS, SetAside, type HeldMessage } from "../src/set_aside.js";
 
 // Messages that are not shown wait beside the queue, and are tried again.
 
@@ -29,7 +29,7 @@ function side(given: { well?: Set<string>; cost?: number; unread?: HeldMessage[]
       return { messages: rest.slice(0, 50), next: rest.length > 50 ? rest[49].messageID : undefined };
     },
     tell: async (line) => { given.tell?.(); lines.push(line); },
-    command: "aweb", log: () => {}, now: () => now,
+    command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => now,
   });
   return { aside, record, tried, shown, lines, well, pages: () => pages, saves: () => saves, later: (ms: number) => { now += ms; } };
 }
@@ -123,7 +123,7 @@ test("the agent is told once, the two apart, and again only when it starts anew,
 });
 
 /** The loop with a side, at a service that keeps what is unread. */
-async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; failSave?: boolean; failAck?: number; unreadMore?: number; replay?: boolean; events?: string[]; lines?: string[] }) {
+async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; failSave?: boolean; failAck?: number; unreadMore?: number; replay?: boolean; beside?: boolean; events?: string[]; lines?: string[] }) {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path), save = store.save.bind(store);
   let saves = 0;
   store.save = async () => { if (saves === 0 && given.failSave) { saves++; throw new Error("disk full"); } if (saves++ === 0 && given.slowSave) await new Promise((resolve) => setTimeout(resolve, given.slowSave)); await save(); };
@@ -146,12 +146,12 @@ async function loop(messages: Array<Record<string, any>>, given: { status: (id: 
   async function* events(): AsyncGenerator<AgentEvent> {
     for (const { message_id, session_id } of messages) if (given.events?.includes(message_id) ?? true) yield (session_id ? { type: "chat_message", message_id, session_id } : { type: "mail_message", message_id }) as AgentEvent;
     if (given.replay) yield { type: "mail_message", message_id: messages[0].message_id } as AgentEvent;
-    for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
+    for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.beside && asked.get("m0") === 2) { given.beside = false; yield (messages[0].session_id ? { type: "chat_message", message_id: "m0", session_id: messages[0].session_id } : { type: "mail_message", message_id: "m0" }) as AgentEvent; } if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
   }
   const applied: boolean[] = [];
   await consumeAgentEvents({ client, trust, pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store,
-    self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
-    onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") shown.push(meta.message_id); else given.lines?.push(content); } } as never, new Set(), events(), () => {},
+    self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
+    onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") { if (given.beside !== undefined) await new Promise((resolve) => setTimeout(resolve, 300)); shown.push(meta.message_id); } else given.lines?.push(content); } } as never, new Set(), events(), () => {},
     { track: (delivery: Promise<boolean>) => { void delivery.then((ok) => applied.push(ok)); } });
   return { shown, marked, asked, applied, record: await readFile(path, "utf8").catch(() => "") };
 }
@@ -170,6 +170,21 @@ test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] 
   expect(shown).toEqual(["m0"]);
   expect(marked).toEqual(["m0"]);
   expect(record).not.toContain("held:");
+});
+
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s whose event comes again while the worker's own try shows it is shown once", async (_, more) => {
+  const { shown, applied, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), beside: true, steps: 3_000, until: ({ shown, held }) => shown.length > 0 && held === 0 });
+  expect(applied).toEqual([true, true]);
+  expect(shown).toEqual(["m0"]);
+  expect(record).not.toContain("held:");
+});
+
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s whose sender still cannot be checked stays held at each try", async (_, more) => {
+  const { shown, asked, marked, record } = await loop([row("m0", more)], { status: () => "verification_stale", steps: 3_000, until: ({ asked }) => (asked.get("m0") ?? 0) > 3 });
+  expect(asked.get("m0")).toBeGreaterThan(3);
+  expect(shown).toEqual([]);
+  expect(marked).toEqual([]);
+  expect(record).toMatch(/held:\[[^\n]*m0/);
 });
 
 test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that the agent reads itself is not shown again, nor kept", async (_, more) => {
@@ -254,7 +269,7 @@ async function until(one: ReturnType<typeof mixed>, limit = 24 * 360) {
 function mixed() {
   const one = side(), shown: string[] = [];
   let dns = false;
-  const aside: SetAside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => {} }, command: "aweb", log: () => {}, now: () => clock, tell: async () => {}, unread: async () => ({ messages: [] }),
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => {} }, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => clock, tell: async () => {}, unread: async () => ({ messages: [] }),
     attempt: async (message) => { if (!message.refused && dns) shown.push(message.messageID); else await aside.add(message); return true; } });
   let clock = 0;
   return { ...one, aside, shown, later: (ms: number) => { clock += ms; }, back: () => { dns = true; } };
@@ -276,7 +291,7 @@ test("one that waits comes out at the first try after its sender can be checked,
 test("one that turns out to be refused leaves those that wait, is told as such, and is kept once", async () => {
   const record = new Set<string>(), lines: string[] = [];
   let now = 0;
-  const aside: SetAside = new SetAside({ record: { heldKeys: () => [...record], hold: (key) => { record.add(key); }, release: (key) => { record.delete(key); }, save: async () => {} }, command: "aweb", log: () => {}, now: () => now,
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [...record], hold: (key) => { record.add(key); }, release: (key) => { record.delete(key); }, save: async () => {} }, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => now,
     tell: async (line) => { lines.push(line); }, unread: async () => ({ messages: [] }), attempt: async (message) => { await aside.add({ ...message, refused: true }); return true; } });
   await aside.add(held("ann", 0));
   now = 10_000; await aside.round(); await aside.round();
@@ -292,7 +307,7 @@ test("a message is not held before that is on disk: its event has failed, and th
   // Also when nothing saves it, no later event of it counts.
   let fail = true;
   const aside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => { if (fail) throw new Error("disk full"); } },
-    attempt: async () => true, unread: async () => ({ messages: [] }), tell: async () => {}, command: "aweb", log: () => {} });
+    attempt: async () => true, unread: async () => ({ messages: [] }), tell: async () => {}, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {} });
   for (let i = 0; i < 2; i++) await expect(aside.add(held("ann", 0))).rejects.toThrow("disk full");
   fail = false;
   await aside.add(held("ann", 0));
@@ -320,6 +335,73 @@ test("deliveries do not push out what is held", async () => {
   expect(again.has("mail:c:0")).toBe(false);
   expect(again.has("mail:c:5000")).toBe(true);
 }, 60_000);
+
+test("one that its event showed is not told as waiting, and is kept until it is tried", async () => {
+  const one = side();
+  await one.aside.add(held("ann", 0));
+  await one.aside.add({ ...held("bea", 0), kind: "chat" });
+  one.aside.shown(held("ann", 0));
+  await one.aside.round();
+  expect(one.lines).toEqual(["[aweb] Messages wait that were not shown: 1 whose sender cannot be checked now (tried again by itself). To list them: aweb chat pending"]);
+  one.aside.shown({ ...held("bea", 0), kind: "chat" });
+  expect(one.record.size).toBe(2);
+  one.well.add("ann").add("bea");
+  one.later(10_000); await one.aside.round();
+  expect(one.tried).toEqual(["ann-0", "bea-0"]);
+  expect(one.record.size).toBe(0);
+  // Nothing waited any more, so what waits an hour later is a new start.
+  one.later(60 * 60_000);
+  await one.aside.add(held("ann", 1)); await one.aside.round();
+  expect(one.lines).toHaveLength(2);
+});
+
+test("the line says that there are more, also when the first that gave its place was shown", async () => {
+  const one = side(), chat = (sender: string, n: number): HeldMessage => ({ ...held(sender, n), kind: "chat", conversationID: sender });
+  for (let n = 0; n < HELD_OF_ONE_SENDER_MAX; n++) await one.aside.add(chat("ann", n));
+  for (let s = 0; s < HELD_MAX - HELD_OF_ONE_SENDER_MAX; s++) await one.aside.add(chat(`s${s}`, 0));
+  one.aside.shown(chat("ann", HELD_OF_ONE_SENDER_MAX - 1));
+  await one.aside.add(chat("late", 0)); // Ann's newest gives its place: it was shown.
+  await one.aside.add(chat("later", 0)); // And the one before it, which was not.
+  await one.aside.round();
+  expect(one.lines[0]).toContain(", and more than are counted here");
+});
+
+const shownBeforeTheRound = [["mail", "", {}], ["chat", "", { session_id: "s1", conversation_id: "s1" }], ["mail", ", also after a restart", {}], ["chat", ", also after a restart", { session_id: "s1", conversation_id: "s1" }]] as const;
+test.each(shownBeforeTheRound)("a %s that its event shows before the first round is not told as waiting%s", async (kind, restart, more) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // The rounds come when the test says so.
+  try {
+    const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json");
+    const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise((resolve) => setImmediate(resolve)); };
+    const event = (kind === "mail" ? { type: "mail_message", message_id: "m0" } : { type: "chat_message", message_id: "m0", session_id: "s1" }) as AgentEvent;
+    const given: Array<{ kind: string; content: string }> = [];
+    let status = "verification_stale", marked = 0;
+    async function* events(store: DeliveryStore) {
+      yield event;
+      await until(() => store.heldKeys().length === 1);
+      expect(store.heldKeys()).toHaveLength(1);
+      status = "verified";
+      yield event;
+      await until(() => marked === 1);
+      if (!restart) await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    async function* again(store: DeliveryStore) {
+      expect(store.heldKeys()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    const run = async (store: DeliveryStore, events: AsyncGenerator<AgentEvent>) => consumeAgentEvents({ client: { get: async () => ({ messages: [row("m0", more)] }), post: async () => { marked += 1; return {}; } }, trust: { resolveTrustMetadata: async () => undefined, normalizeResolvedTrust: async () => ({ status, stored: false }) },
+      pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store, self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: (words) => `aweb ${words}` },
+      onAwakening: async (awakening: { kind: string; content: string }) => { given.push(awakening); } } as never, new Set(), events, () => {});
+    const store = await DeliveryStore.load(path);
+    await run(store, events(store));
+    if (restart) {
+      const next = await DeliveryStore.load(path);
+      await run(next, again(next));
+    }
+    expect(given.map(({ kind }) => kind)).toEqual([kind]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("what is marked while the record is being saved is not dropped by that save", async () => {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path);

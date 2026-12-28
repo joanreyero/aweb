@@ -57,7 +57,6 @@ enableCliCompileCache();
 // each hot read must not load. Each line names its module and imports it by one string literal.
 const HOT_READ = hotRead(process.argv.slice(2));
 const kernelImport = (name, load) => (HOT_READ ? hotImport(HOT_READ, name) : load());
-const { doctorCaptureWarnings } = await kernelImport("doctor-capture", () => import("../lib/doctor-capture.mjs"));
 const { assertNoPartialUpgrade } = await kernelImport("upgrade-state", () => import("../lib/upgrade-state.mjs"));
 const { runtimeNameWarning, noteRuntimeName } = await kernelImport("deprecation", () => import("../lib/deprecation.mjs"));
 const { errorCause, herdrSettingRemoved, isAnswerCode, kernelCode, OWN_NAME_FAILURES, reportDefect, spawnRefusalDetails } = await kernelImport("errors", () => import("../lib/errors.mjs"));
@@ -82,6 +81,7 @@ const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_M
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
 const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { permanentAgentOf } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
@@ -98,7 +98,7 @@ const { tickTriggers } = await kernelImport("triggers", () => import("../lib/tri
 const A = await kernelImport("automations", () => import("../lib/automations.mjs"));
 const { parseEnvelopeText, SCHEDULE_SLOT_UNREADABLE, SCHEDULE_SLOT_ORPHANED, unresolvedScheduleAttempts, scheduleScopeOf, madeByAutomation, listSchedules, describe: describeSchedule, testSchedule, addSchedule, updateSchedule, updateScheduleDescription, setEnabled: setScheduleEnabled, removeSchedule, runNow: runScheduleNow, reconcile: reconcileSchedule, tickHost, tickWorkspace, scopeAutomations, scheduleKind, registerWorkspace, unregisterWorkspace, readRegistry, schedulerStatus, saveWakeForHome, removeWakeForHome, wakeFromFlags, withHostLock, scheduleError, SCHEDULE_API } = await kernelImport("schedule", () => import("../lib/schedule.mjs"));
 const { hostUnitFiles, hostUnitStatus, installHostUnit, uninstallHostUnit } = await kernelImport("schedule-host", () => import("../lib/schedule-host.mjs"));
-const { kernelNode, stableNode } = await kernelImport("stable-node", () => import("../lib/stable-node.mjs"));
+const { kernelNode } = await kernelImport("stable-node", () => import("../lib/stable-node.mjs"));
 const { receiveAttachment, uploadAttachment, readStreamBounded, MAX_ATTACHMENT_BYTES } = await kernelImport("attachments", () => import("../lib/attachments.mjs"));
 const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelImport("instance-git", () => import("../lib/instance-git.mjs"));
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
@@ -122,7 +122,7 @@ const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call",
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
 const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
-const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
+const { expandInlineValues, flagValue, harnessOfFlags } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
 const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
@@ -130,9 +130,9 @@ const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
-/** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
-const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+/** Commands whose argv another parser reads (packages/record and packages/tui parse process.argv). */
+const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
 const AWEB_USAGE = {
   spawn: [
@@ -156,7 +156,9 @@ const AWEB_USAGE = {
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change",
     "      --json --watch --rows  only what each agent is and does, at a tenth of the work"],
-  stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
+  stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone",
+    "      --plan              show what would be stopped, and stop nothing",
+    "      --plan-revision <rev> --idempotency-key <key>  stop only what that plan showed"],
   start: [
     "  aweb start <agent>",
     "      Start a stopped agent again with its recorded launch settings.",
@@ -165,6 +167,11 @@ const AWEB_USAGE = {
     "      --resume            carry on from where it was, after a crash or a restart",
     "      --continue          carry on from where it was, after it was stopped",
   ],
+  restart: ["  aweb restart <agent>", "      Start an agent's program again, with its conversation. The agents it started run on.",
+    "      It waits for the end of the agent's turn, two minutes at most. When the conversation",
+    "      cannot go on, or the turn does not end, it stops nothing and says why.",
+    "      --now               do not wait: a turn that runs is cut",
+    "      --empty             start with an empty conversation, on the agent's task, instead"],
   retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
@@ -216,7 +223,7 @@ const AWEB_USAGE = {
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session", "program"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "retire", "session", "program"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -256,11 +263,10 @@ const die = (msg, exit = 1) => { console.error(`${clientCommand()}: ${msg}`); pr
  *  a 0.26-era Desktop pass it) — read either, with the deprecation warning. Both, disagreeing,
  *  are refused. `get` reads one flag (the command's own reader where it has one). */
 function harnessFlag(get = flag) {
-  const harness = get("harness"), runtime = get("runtime");
-  if (runtime === undefined) return harness;
-  if (harness !== undefined && harness !== runtime) cmdFail("E_BAD_ARGS", `--harness ${harness} and --runtime ${runtime} disagree; --runtime is the pre-0.27 name of --harness — give one`);
-  noteRuntimeName("the --runtime flag (use --harness)");
-  return runtime;
+  const { harness, old, problem } = harnessOfFlags(get);
+  if (problem) cmdFail("E_BAD_ARGS", problem);
+  if (old) noteRuntimeName("the --runtime flag (use --harness)");
+  return harness;
 }
 const cmdFail = (code, msg, details) => (JSON_MODE ? jsonFail(code, msg, details) : die(msg));
 /** Resolve the --dir flag with central validation: a value-taking flag given
@@ -1061,7 +1067,7 @@ async function doctorWorkspaceJson(ctx, soulName, ws) {
     machineLaunchConfigs: doctorMachineLaunchConfigs(),
     composedInstructions: composition?.text, instructionBlocks: composition?.blocks,
     ...(problems.length ? { problems } : {}),
-    warnings: [...hookEvents.warnings, ...(soulName ? [] : doctorCaptureWarnings())],
+    warnings: hookEvents.warnings,
   };
 }
 /** Kernel/bridge version skew (published in lockstep from one tag), in every pi folder a launch
@@ -1116,7 +1122,6 @@ async function doctor(dir) {
   for (const p of await doctorResumeLock()) console.log(`\n! ${p.code}: ${terminalText(p.message)}\n  ${terminalText(p.remedy)}`);
   const hookEvents = composition ? { warnings: composition.warnings, information: [] } : await doctorHookWarnings(ws);
   for (const w of hookEvents.warnings) console.log(`\nwarning  ${w.code}  ${w.message}`);
-  if (!soulName) for (const w of doctorCaptureWarnings()) console.log(`\nwarning  ${w.code}  ${terminalText(w.message)}`);
   for (const line of [await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...processScanInformation()]) console.log(`\nINFO: ${line}`);
   for (const block of doctorRetained(ws)) console.log(`\n${block.map((line) => `INFO: ${line}`).join("\n")}`);
   if (soulName) {
@@ -1865,12 +1870,7 @@ async function instanceCmd() {
     if (wantPlan === wantApply) return bail("E_BAD_ARGS", "stop needs exactly one of --plan or --apply");
     try {
       if (wantPlan) {
-        const plan = planStop(dirFlag(), root, name, { home: homeOpt, recursive });
-        if (JSON_MODE) { jsonOk(plan); return; }
-        console.log(`stop ${name}${recursive ? " (and recorded children)" : ""} — plan ${plan.planRevision}`);
-        for (const t of plan.targets) console.log(`  ${"  ".repeat(t.depth)}${t.instance}: session ${t.session.state}${t.work.observed ? `, ${t.work.changed} changed / ${t.work.untracked} untracked on ${t.work.branch ?? "detached"}` : ", work not observed"}${t.midTask === true ? " — mid-task" : t.midTask === "unknown" ? " — activity unknown" : ""}`);
-        for (const n of plan.notes) console.log(`  note: ${terminalText(n)}`);
-        console.log(`apply with: oats instance stop ${name} --apply --plan-revision ${plan.planRevision} --idempotency-key <key>`);
+        stopPlanAnswer(planStop(dirFlag(), root, name, { home: homeOpt, recursive }), `oats instance stop ${name} --apply`);
         return;
       }
       const rev = flag("plan-revision"), key = flag("idempotency-key"), grace = flag("grace-ms");
@@ -2323,9 +2323,10 @@ async function takeAutomationSnapshot(ctx, discovery, lock, { write = true } = {
   const found = await A.discoverAutomations(discovery, { remote: kinds.remote, memberName: memberLabel, kinds: [kinds.trigger, kinds.schedule], previous: A.readSnapshot(ctx.deploymentDir) });
   // An organisation's directory adds the automations its applied aweb-org.yaml declares (lib/org-automations.mjs).
   if (ctx.local?.organisation) {
-    const { discoverOrgAutomations } = await import("../lib/org-automations.mjs");
+    const { automationSoul, discoverOrgAutomations } = await import("../lib/org-automations.mjs");
     const taken = Object.fromEntries(Object.entries(found.byKind).map(([kind, list]) => [kind, new Set(list.map((a) => a.id))]));
     const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], taken });
+    for (const a of Object.values(org.byKind).flat()) a.soulDescription = A.soulDescriptionOf(discovery, memberLabel, automationSoul(a.definition));
     for (const [kind, list] of Object.entries(org.byKind)) found.byKind[kind] = [...found.byKind[kind], ...list].sort((x, y) => x.id.localeCompare(y.id));
     found.problems.push(...org.problems);
   }
@@ -3069,6 +3070,8 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
+      // One that an earlier version started is listed under its run's name, not its own.
+      { const its = isFrameworkPair() && i.home ? permanentAgentOf(readHomeRecord(i.home).meta?.capabilityMeta) : null; if (its && its.name !== i.instance) console.log(`          permanent agent ${terminalText(its.address)}`); }
       { const lost = wayBackLine(i); if (lost) console.log(`          ${lost}`); }
       // Feature provider-outside-oats: a harness runs in a provider home OATS recorded stopped.
       if (i.outsideOats) console.log(`          ! ${i.outsideOats.message}`);
@@ -3582,9 +3585,9 @@ async function spawnCmd() {
     let team;
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
     const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
-    // This fork: an agent that runs it is not told so (AWEB_STANDING_CLIENT is set in its shell). It mails
+    // An agent that runs it is not told so (AWEB_STANDING_CLIENT is set in its shell). It mails
     // with that client alone, and the agent it starts has a task already.
-    const message = process.env.AWEB_STANDING_CLIENT ? "" : `\nTo message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.`;
+    const message = process.env.AWEB_STANDING_CLIENT ? "" : `\nTo message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"\n${unaskedLine(r)}\nIf it does not answer, aweb status says why.`;
     if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)${message}`);
     else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
@@ -3602,6 +3605,12 @@ async function spawnCmd() {
   if (r.attach) console.log(`  attach: ${r.attach}`);
   else if (r.session) console.log(`  open:   ${clientCommand()} session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
 }
+
+/** What a person is told once of what an agent does unasked (docs/agent-commands.md), when its program asks at all. */
+const unaskedLine = (r) => {
+  const program = { claude: "Claude Code", codex: "Codex" }[r.harness];
+  return program && r.yolo !== true ? `\nIt reads and sends its aweb messages without asking you. Before any other command, ${program} asks as you have set it.\n` : "";
+};
 
 /** The warnings of a start that its person is told under aweb. A default left out, or in doubt, is one plain sentence, without its code. */
 const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT)
@@ -3650,6 +3659,7 @@ function retireCmd() {
   outliveReader();
   const root = ensureRoot(dirFlag());
   refuseOthersAgents(root, name);
+  refuseAnotherAgent(root, name, homeFlag);
   // K3: a GUI-driven Remove carries the plan revision it showed and an
   // idempotency key. The revision is revalidated against a fresh plan
   // (E_PLAN_STALE with that plan attached — re-confirm, never act on the old
@@ -4192,6 +4202,23 @@ function refuseOthersAgents(root, name) {
   for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) refuseOthersHome(home);
 }
 
+/** `aweb --identity-home HOME retire RUN` (cli/go/aweb/cmd/aweb/spawn.go) ends the agent of HOME and no other: a
+ *  RUN whose record names another, or none, is refused before anything is done, with the right one's name. */
+function refuseAnotherAgent(root, name, homeFlag) {
+  const did = process.env.AWEB_RETIRE_AGENT;
+  if (!isFrameworkPair() || !did) return;
+  const agentOf = (home) => permanentAgentOf(readHomeRecord(home).meta?.capabilityMeta);
+  const named = homeFlag === undefined ? findInstanceHomes(root, name).map(({ home }) => home) : [homeFlag];
+  const other = named.find((home) => agentOf(home)?.did_aw !== did);
+  if (!other) return;
+  const its = agentOf(other), right = [];
+  for (const a of listAgents(root)) {
+    const homes = join(a._dir, "instances");
+    for (const run of existsSync(homes) ? readdirSync(homes) : []) if (agentOf(join(homes, run))?.did_aw === did) right.push(run);
+  }
+  throw Object.assign(new Error(`Nothing was ended: ${name} is ${its ? `the permanent agent ${its.address}` : "no permanent agent"}. The one whose identity directory you gave ${right.length ? `is ${right.join(" and ")} here` : "has no working home here"}.`), { code: "E_ANOTHER_AGENT" });
+}
+
 /** Refuses `home`, a home in an organisation's directory, when it is not the organisation's (refuseOthersAgents). */
 function refuseOthersHome(home) {
   const record = readHomeRecord(home);
@@ -4278,22 +4305,57 @@ async function startCmd() {
   await sessionCmd();
 }
 
-/** `oats stop <instance>`: instance stop's plan, applied at once. */
-function stopCmd() {
+/** `oats restart <instance>` (feature agent-restart, lib/agent-restart.mjs): the program again, with its
+ *  conversation, or nothing stopped; with an empty one only on `--empty`. */
+async function restartCmd() {
   const name = args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
+  const empty = args.includes("--empty");
+  try {
+    const { home } = namedInstance(name);
+    // Its own stop would end this command before its start.
+    if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
+    outliveReader();
+    const { restartAgent } = await import("../lib/agent-restart.mjs");
+    const result = await restartAgent(home, { now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), ...(empty ? await homeSandboxSourceOf(home) : {}), say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    if (JSON_MODE) { jsonOk(result); return; }
+    console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
+    for (const w of isFrameworkPair() ? personsWarnings(result.warnings) : result.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
+  } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+}
+
+/** `oats stop <instance>`: instance stop's plan, applied at once. `--plan` answers that plan and stops
+ *  nothing; `--plan-revision` with `--idempotency-key` applies the plan that a person was shown, as
+ *  `instance stop --apply` does, so that nothing else than what they saw is stopped. */
+function stopCmd() {
+  const name = args[1], usage = commandFlags(args).usage;
+  if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(usage));
+  const shown = flag("plan-revision"), key = flag("idempotency-key"), planOnly = args.includes("--plan");
+  if (shown === true || key === true) return cmdFail("E_BAD_ARGS", "--plan-revision and --idempotency-key need values");
+  if ((shown === undefined) !== (key === undefined)) return cmdFail("E_BAD_ARGS", "--plan-revision and --idempotency-key go together");
+  if (planOnly && shown !== undefined) return cmdFail("E_BAD_ARGS", usageOf(usage));
   let receipt;
   try {
     // (A quiet restart starts one agent again, so its stop is of that one alone.)
     const { root, home } = namedInstance(name), forRestart = args.includes("--for-restart"), recursive = !forRestart && !args.includes("--no-recursive");
-    const { planRevision } = planStop(dirFlag(), root, name, { home, recursive });
+    const plan = shown === undefined ? planStop(dirFlag(), root, name, { home, recursive }) : null;
+    if (planOnly) return stopPlanAnswer(plan, `${clientCommand()} stop ${name}`);
     outliveReader();
-    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision, idempotencyKey: randomUUID(), forRestart });
+    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision: shown ?? plan.planRevision, idempotencyKey: key ?? randomUUID(), forRestart });
   } catch (e) {
     const details = { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) };
     return lifecycleFail(e, "E_LIFECYCLE_FAILED", Object.keys(details).length ? details : undefined);
   }
   stopAnswer(receipt);
+}
+
+/** Prints a stop's plan. `apply`: the command that carries it out, up to its revision. */
+function stopPlanAnswer(plan, apply) {
+  if (JSON_MODE) { jsonOk(plan); return; }
+  console.log(`stop ${plan.instance}${plan.recursive ? " (and recorded children)" : ""} — plan ${plan.planRevision}`);
+  for (const t of plan.targets) console.log(`  ${"  ".repeat(t.depth)}${t.instance}: session ${t.session.state}${t.work.observed ? `, ${t.work.changed} changed / ${t.work.untracked} untracked on ${t.work.branch ?? "detached"}` : ", work not observed"}${t.midTask === true ? " — mid-task" : t.midTask === "unknown" ? " — activity unknown" : ""}`);
+  for (const n of plan.notes) console.log(`  note: ${terminalText(n)}`);
+  console.log(`apply with: ${apply}${plan.recursive ? "" : " --no-recursive"} --plan-revision ${plan.planRevision} --idempotency-key <key>`);
 }
 
 /** What else starts the stopped agent `name`: the automations of the organisation that run a permanent agent of that
@@ -4987,47 +5049,12 @@ function versionCmd() {
   console.log(`${OATS_PACKAGE_NAME} ${OATS_VERSION} (desktop API v1)`);
 }
 
-// ---------- the record (core) and experimental tools over it ----------
-// The turn record is the core: capture, recall, setup are kernel-level
-// subcommands, dispatched to packages/record (shipped inside this package —
-// see "files" in package.json). The record bins parse process.argv.slice(2)
-// themselves, so the consumed subcommand words are spliced out first.
-// Everything that selects or synthesizes over the record (dress, spawn,
-// segments, mind) is EXPERIMENTAL and ships only in the oats repo checkout,
-// under packages/experimental — absent from the published tarball on
-// purpose, so its presence is exactly its status.
-const EXPERIMENTAL_CMDS = new Set(["dress", "spawn", "segments", "mind"]);
+// ---------- the record ----------
+// capture and recall are packages/record's own programs (shipped inside this package: "files" in
+// package.json). They parse process.argv.slice(2) themselves, so the command's word is spliced out first.
 async function recordCmd(sub) {
   process.argv.splice(2, 1);
-  if (sub === "setup") {
-    // setup writes a node into the user's Claude settings and into the capture service's unit,
-    // and nothing rewrites them but setup run again: it is handed the rule's answer for the node
-    // running this kernel (docs/capabilities.md, "The node a hook writes down"). The script is
-    // imported into this process, so the variable is set here, over whatever the caller's
-    // environment held; packages/record imports nothing of the kernel.
-    const { node, warning } = stableNode({ consequence: "the capture hooks and the capture service stop when it goes away", remedy: "run `oats setup` again" });
-    if (warning) console.error(`${clientCommand()}: warning: ${warning}`);
-    process.env.OATS_NODE_BIN = node;
-  }
   await import(new URL(`../packages/record/bin/${sub}.mjs`, import.meta.url));
-}
-async function experimentalCmd() {
-  const sub = args[1];
-  if (!sub || !EXPERIMENTAL_CMDS.has(sub)) {
-    console.error(
-      "usage: oats experimental <dress|spawn|segments|mind> [options]\n" +
-        "EXPERIMENTAL tools over the turn record — unproven by design; see packages/experimental/README.md",
-    );
-    process.exit(sub === undefined ? 0 : 2);
-  }
-  const url = new URL(`../packages/experimental/bin/${sub}.mjs`, import.meta.url);
-  if (!existsSync(url)) {
-    die(
-      `experimental tools ship only in the oats repo checkout, not in the published package — clone github.com/awebai/oats and run \`oats experimental ${sub}\` from it`,
-    );
-  }
-  process.argv.splice(2, 2);
-  await import(url);
 }
 
 // ---------- servers: registry and remote routing (docs/execution-targets.md) ----------
@@ -5565,7 +5592,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5630,6 +5657,7 @@ else if (cmd === "version" || cmd === "--version" || cmd === "-v") versionCmd();
 else if (cmd === "reader") await readerCmd();
 else if (cmd === "session") await sessionCmd(sessionHome);
 else if (cmd === "start") await startCmd();
+else if (cmd === "restart") await restartCmd();
 else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
@@ -5643,8 +5671,7 @@ else if (cmd === "spawn") { try { await spawnCmd(); } catch (e) { spawnFail(e); 
 // of typed failures below: a crash is read as "not confirmed", which is the truth, where an error
 // answer without `reached` would read as "nothing was done".
 else if (cmd === "retire") { try { retireCmd(); } catch (e) { if (retireReturned || TYPED_CLI_FAILURES.has(e?.code)) throw e; lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details); } }
-else if (cmd === "capture" || cmd === "recall" || cmd === "setup") await recordCmd(cmd);
-else if (cmd === "experimental") await experimentalCmd();
+else if (cmd === "capture" || cmd === "recall") await recordCmd(cmd);
 // `!HELP_WORDS.has(cmd)`: usage NEVER depends on deployment state. `help` is a
 // word, so without this it reaches the capability dispatch, which resolves the
 // config chain and reads every lock in it — and a scope whose lock the kernel
@@ -5824,7 +5851,12 @@ Usage:
       <file> [--json]                       upload's remote half)
   ${clientCommand()} start <instance> [--resume | --continue]  start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
-  ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
+  ${clientCommand()} restart <instance> [--now] [--empty]  start an agent's program again with its conversation,
+      [--home <abs>] [--dir <d>] [--json]    at the end of its turn, or stop nothing; --now cuts
+                                            the turn; --empty starts an empty conversation instead
+  ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started; --plan
+      [--plan | --plan-revision <rev>        shows what would be stopped, and the revision and a
+      --idempotency-key <key>]               key of your own stop only what it showed
       [--home <abs>] [--dir <d>] [--json]
   oats session start --home <absolute-home>  start a STOPPED instance again in its existing home
       [--model m] [--launch-config n|none]  (recorded recipe as is; a selection re-resolves it
@@ -6155,29 +6187,18 @@ Usage:
   oats root                                  print this package's install root
                                             (adapters resolve the kernel from it)
 
-The turn record (core — every conversation captured, searchable, replicated):
-  oats capture [--watch|--status]            land Claude Code/pi/codex sessions and aw
+The turn record (conversations captured when you or a capability asks, and searchable):
+  oats capture [--status]                    land Claude Code/pi/codex sessions and aw
       [--owner <name>] [--root <dir>]       client logs in the record: one bounded
                                             supervised reconciliation pass; partial
                                             passes exit 0 with work pending
-  oats capture --hook                        launch a detached pass; exit 0 means
-                                            capture launched, not completed
-  oats capture --health [--json]             offline installation, run and issue
-                                            diagnosis; captures nothing
+  oats capture --home <instance home>        the sessions that ran in one home, as JSON
+  oats capture --health [--json]             what is set aside or failed; captures nothing
   oats capture --file <path> --format cc|pi|codex --home <instance home> [--json]
                                             one session file (an archived session),
                                             captured as --home capture would
   oats recall [--kind k] [--thread t]        search the whole record — mail, chat,
       [--from f] [--show id] <query>        sessions — with exact turn provenance
-  oats setup [--owner <name>] [--root <dir>] [--replace-service]
-      [--no-service] [--no-hooks] [--dry-run]
-                                            install hooks + periodic capture
-                                            (launchd/systemd), then run the first pass
-
-  oats experimental <dress|spawn|segments|mind>   EXPERIMENTAL tools over the record —
-                                            selection and agent synthesis; unproven by
-                                            design, repo checkout only; see
-                                            packages/experimental/README.md
 
   oats <namespace> <command> [args…]         run an operational command only when its
                                             capability is active (e.g. oats okf harvest)

@@ -66,14 +66,8 @@ func signedParentParties(message awid.InboxMessage) (sender, recipient string) {
 		(message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial) {
 		return "", ""
 	}
-	if envelope := message.Encrypted; envelope != nil {
-		if envelope.Kind != "mail" || envelope.MessageID != message.MessageID ||
-			envelope.ConversationID != message.ConversationID || envelope.From.DID != message.FromDID ||
-			envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
-			return "", ""
-		}
-		to := envelope.Recipients[0]
-		return firstNonEmpty(envelope.From.StableID, envelope.From.DID), firstNonEmpty(to.StableID, to.DID)
+	if message.Encrypted != nil {
+		return verifiedEnvelopeParties(message)
 	}
 	var payload struct {
 		Body string `json:"body"`
@@ -421,6 +415,8 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
 	checked := map[threadIdentity]parentProof{}
+	// The peers for whom the conversation was asked, each one time.
+	asked := map[string]bool{}
 	for _, row := range rows {
 		value, isLine := rowParentLine(row)
 		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
@@ -435,9 +431,10 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 			if sender == self {
 				peer = recipient
 			}
-			if peer == "" || peer == self {
+			if peer == "" || peer == self || asked[peer] {
 				continue
 			}
+			asked[peer] = true
 			pair = nativeThreadPair(findConversationWithPeer(ctx, c, id, peer), id, self)
 		}
 		other := ""
@@ -493,9 +490,29 @@ func (state *threadState) dropLoopParent() {
 	state.ParentConversationID = ""
 }
 
-// walkThreadParents only uses the existing participant-authorized read. A
+// threadParentOf is the parent of a thread, "" for none.
+type threadParentOf func(ctx context.Context, c messaging, conversationID string) (string, error)
+
+// parentByRow reads a thread's parent from its row, which carries the newest
+// parent line (threadStateOfRow), and from its whole mail only when the row
+// does not settle it.
+func parentByRow(ctx context.Context, c messaging, conversationID string) (string, error) {
+	if state, ok := threadStateOfRow(ctx, c, conversationID); ok {
+		return state.ParentConversationID, nil
+	}
+	return parentByWholeRead(ctx, c, conversationID)
+}
+
+// parentByWholeRead reads a thread's parent from its whole mail: a parent line
+// without the typed field counts too.
+func parentByWholeRead(ctx context.Context, c messaging, conversationID string) (string, error) {
+	_, state, err := readThread(ctx, c, conversationID, nil)
+	return state.ParentConversationID, err
+}
+
+// walkThreadParents only uses participant-authorized reads (parentOf). A
 // parent unavailable to this participant ends the walk without exposing it.
-func walkThreadParents(ctx context.Context, c messaging, child, parent string, known map[string]string) (bool, error) {
+func walkThreadParents(ctx context.Context, c messaging, child, parent string, known map[string]string, parentOf threadParentOf) (bool, error) {
 	seen := make(map[string]bool)
 	for hop := 0; parent != "" && hop < maxParentWalk; hop++ {
 		if parent == child {
@@ -507,14 +524,17 @@ func walkThreadParents(ctx context.Context, c messaging, child, parent string, k
 		seen[parent] = true
 		next, ok := known[parent]
 		if !ok {
-			_, state, err := readThread(ctx, c, parent, nil)
+			above, err := parentOf(ctx, c, parent)
 			if err != nil {
 				if code, ok := awid.HTTPStatusCode(err); ok && (code == http.StatusForbidden || code == http.StatusNotFound) {
+					if known != nil {
+						known[parent] = "" // It ends each walk: it is asked for one time.
+					}
 					return false, nil
 				}
 				return false, err
 			}
-			next = state.ParentConversationID
+			next = above
 			if known != nil {
 				known[parent] = next
 			}
@@ -565,7 +585,7 @@ func checkThreadParent(ctx context.Context, c messaging, child, parent string) e
 	if parent == child {
 		return refuse("parent_is_thread", "a thread cannot be its own parent; nothing was sent")
 	}
-	loop, err := walkThreadParents(ctx, c, child, parent, nil)
+	loop, err := walkThreadParents(ctx, c, child, parent, nil, parentByWholeRead)
 	if err != nil {
 		return fmt.Errorf("read parent chain: %w; nothing was sent", err)
 	}
@@ -656,6 +676,37 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 		return nil, linesNotSent(err, req, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s", resp.MessageID, resp.ConversationID), []threadLine{{name: "parent", body: parentReq.Body, messageID: parentReq.MessageID}}, false)
 	}
 	return resp, nil
+}
+
+// verifiedEnvelopeParties are the sender and the recipient that the envelope
+// of an encrypted mail names, or none. The envelope counts only when this
+// client verified its signature and opened the mail, and when it is bound to
+// this exact message, its conversation and its presented sender. What the mail
+// says inside, and what its row says beside the envelope, names nobody. An ID is
+// read trimmed, as the envelope's signed form has it.
+func verifiedEnvelopeParties(message awid.InboxMessage) (sender, recipient string) {
+	envelope := message.Encrypted
+	if envelope == nil || message.DecryptError != "" ||
+		(message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial) ||
+		envelope.Kind != "mail" || envelope.MessageID != message.MessageID ||
+		envelope.ConversationID != message.ConversationID || envelope.From.DID != message.FromDID ||
+		envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
+		return "", ""
+	}
+	from, to := envelope.From, envelope.Recipients[0]
+	return firstNonEmpty(strings.TrimSpace(from.StableID), strings.TrimSpace(from.DID)),
+		firstNonEmpty(strings.TrimSpace(to.StableID), strings.TrimSpace(to.DID))
+}
+
+// threadWitness are the parties that a mail of a thread shows for the thread's
+// pair: the ones that a verified plain mail signed (SignedMailParties), or the
+// ones of an encrypted mail's verified envelope. A witness chooses no pair: it
+// only agrees with the conversation index's, or contradicts it.
+func threadWitness(message awid.InboxMessage) (sender, recipient string) {
+	if message.Encrypted != nil {
+		return verifiedEnvelopeParties(message)
+	}
+	return message.SignedMailParties()
 }
 
 type verifiedParentLine struct {

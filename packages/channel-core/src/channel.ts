@@ -16,7 +16,7 @@ import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
 import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
-import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
+import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening, type TaughtCommand } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
@@ -104,7 +104,7 @@ export interface ChannelLoopOptions {
    * the client that the agent lists it with. For a receiver that shows nothing
    * of such a message, as the wake.
    */
-  setAside?: { command: string; everyMs?: number; now?: () => number };
+  setAside?: { command: TaughtCommand; everyMs?: number; now?: () => number };
   client: APIClient;
   pinStore: PinStore;
   pinStorePath?: string;
@@ -715,7 +715,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
   const aside: SetAside = new SetAside({
     record: deliveryStore,
     command: options.setAside!.command,
-    roomCommand: options.roomReader === "" ? undefined : `${options.setAside!.command} room read`,
+    readsRoom: options.roomReader !== "",
     now: options.setAside!.now,
     log,
     async attempt({ kind, conversationID, messageID, sender }) {
@@ -724,7 +724,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
         ? { type: "mail_message", message_id: messageID, ...(conversationID ? { conversation_id: conversationID } : {}) }
         : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID }
         : { type: "chat_message", ...(messageID ? { message_id: messageID } : {}), session_id: conversationID, conversation_id: conversationID };
-      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
     async unread(cursor) {
@@ -733,9 +733,10 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
         .filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id)))
         .map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
     },
+    wasShown: ({ kind, conversationID, messageID }) => deliveryStore.has(kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID)),
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" }),
   });
-  return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), busy } } };
+  return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), shown: (message: Parameters<SetAside["shown"]>[0]) => aside.shown(message), busy } } };
 }
 
 // The mail's event is told before its lane runs, so a mail that waits behind
@@ -947,6 +948,8 @@ type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
   signal?: AbortSignal;
   aside?: {
     hold(message: HeldMessage): Promise<void>;
+    /** The message was shown, and marked so: also when it was set aside before. */
+    shown: SetAside["shown"];
     /** Messages that are being dealt with, by the queue or beside it. */
     busy: Set<string>;
     /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy, or was not found, is not. */
@@ -1214,6 +1217,7 @@ async function dispatchMailEvent(
     }));
     emitTrace(options, "notification_accepted", messageEvent, "mail");
     await persistDeliveryMark(options, dispatched, key, messageEvent, "mail");
+    aside?.shown({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id });
     if (options.mailAcknowledgment !== "manual") {
       emitTrace(options, "ack_started", messageEvent, "mail");
       await ackMessage(options.client, msg.message_id);
@@ -1282,6 +1286,7 @@ async function dispatchRoomPostEvent(
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) },
   });
   await persistDeliveryMark(options, dispatched, key, event, "room");
+  options.aside?.shown({ kind: "room", conversationID: roomID, messageID });
   await ackRoomNotice(options.client, post.message_id);
 }
 
@@ -1393,6 +1398,7 @@ async function dispatchChatEvent(
     }));
     emitTrace(options, "notification_accepted", messageEvent, lane);
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
+    aside?.shown({ kind: "chat", conversationID: sessionID, messageID: msg.message_id });
     presentedMessageIds.push(msg.message_id);
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {

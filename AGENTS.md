@@ -14,7 +14,9 @@ not replace the full run.
 
 - **It runs** the format, the vet and the builds of the client, for Windows and
   macOS too, and the tests of each changed Go package and of the packages that
-  import it; the framework's validate and check, and the tests with the changed
+  import it; the framework's validate and check, the check of what its lock
+  installed (`npm run check:installed`; red for older packages: run
+  `npm ci --ignore-scripts` in `framework`), and the tests with the changed
   file's or capability's name, or else the one or two that name the file; the
   changed package in `packages/`, with all that build `channel-core` in; the
   imports of a changed Python part and of the parts that import it; the
@@ -60,6 +62,21 @@ merges and pushes nothing. A merge by hand uses a branch `agents/juan-daily-<dat
 too: while a pull request of such a branch is open, no other lead starts. The head
 of the script has the exit codes, what it writes and what its unit needs; `--help`
 has the options.
+
+Upstream took our line in and then removed the files that only our line has, so a
+merge of theirs removes them from ours too, with no clash. In each such merge,
+also one by hand, and before its commit:
+
+```bash
+git merge --no-ff --no-commit <their commit>
+git show HEAD:scripts/fork-daily-merge | python3 -I - --keep-ours
+```
+
+It puts back each file of `OWN_FILES` (in the script) that theirs removed. It stops
+with 1, and says what to do, where theirs has its own in the place of ours, where a
+part of ours in a file of both is lost (`OWN_PARTS`), and where the work tree and
+the index differ in one of these. Run it again until it ends with 0. A new file that
+only our line has goes on the list in the same pull request.
 
 ## Which agents the service still accepts
 
