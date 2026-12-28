@@ -1546,8 +1546,12 @@ test("a channel that does not end is killed after 5 s, and the bridge says so an
 });
 
 test("a Claude whose help never ends does not stay after the bridge", async (t) => {
-  const r = await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], files: ["help-hangs"], during: async ({ dir, stop }) => { await once(() => existsSync(join(dir, "help-pid"))); stop(); } });
-  const pid = Number(readFileSync(join(r.dir, "help-pid"), "utf8"));
+  // The file is there before its number is.
+  let pid = 0;
+  await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], files: ["help-hangs"], during: async ({ dir, stop }) => {
+    await once(() => existsSync(join(dir, "help-pid")) && (pid = Number(readFileSync(join(dir, "help-pid"), "utf8"))) > 0);
+    stop();
+  } });
   await once(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
 });
 
