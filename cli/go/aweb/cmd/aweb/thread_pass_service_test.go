@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // passWorld is the real service with a person and four agents of one
@@ -17,18 +20,20 @@ import (
 type passWorld struct {
 	helperWorld
 	t      *testing.T
+	org    coordinatorsOrg
 	agents map[string]passAgent
 }
 
 type passAgent struct {
-	mail, thread, threadText func(...string) commandRun
+	seat         standinghome.Home
+	mail, thread func(...string) commandRun
 }
 
 func newPassWorld(t *testing.T) passWorld {
 	t.Helper()
 	h := newHelperWorld(t, t.Context())
 	o := newCoordinatorsOrg(t, "planner")
-	w := passWorld{helperWorld: h, t: t, agents: map[string]passAgent{}}
+	w := passWorld{helperWorld: h, t: t, org: o, agents: map[string]passAgent{}}
 	resolver := h.w.op.stack.TXTResolver()
 	var rows []any
 	for _, agent := range []struct {
@@ -46,7 +51,7 @@ func newPassWorld(t *testing.T) passWorld {
 			record["topLevelThreads"] = agent.top
 		}
 		writeAgentRecord(t, seat.Root, record)
-		w.agents[agent.name] = passAgent{mail: mail, thread: func(args ...string) commandRun {
+		w.agents[agent.name] = passAgent{seat: seat, mail: mail, thread: func(args ...string) commandRun {
 			return runCommandLine(t, resolver, seat.Root, append([]string{"thread"}, args...)...)
 		}}
 	}
@@ -304,5 +309,24 @@ func TestThePassRefusalsOnTheService(t *testing.T) {
 	}
 	if got := w.agents["expert"].mail("inbox", "--count-only"); countOnly(t, got) != 0 {
 		t.Fatalf("a refusal sent a mail to the lead: %s", got.stdout)
+	}
+}
+
+// The stream bridge with this client, against the real server and registry: a
+// message of the person that comes back to its agent. The suite is
+// framework/test/aweb-messaging-stream-bridge-passed.stack.mjs.
+func TestStreamBridgeOnAMessageThatCameBackOnTheRealStack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	w := newPassWorld(t)
+	first := w.opens("dev", "The count")
+	message := w.says(first, "Is the sum right?")
+	hop := w.passes("dev", message)
+	back := w.passes("chief", hop.MessageID, "--back", "--note", "It is your count.")
+	w.agents["dev"].mail("ack", message).ok(t)
+	runBridgeSuite(t, ctx, w.helperWorld, w.org, w.agents["dev"].seat, "aweb-messaging-stream-bridge-passed.stack.mjs",
+		map[string]any{"thread": first, "message": message, "back": back.MessageID})
+	if got := w.owed("dev", first); got != "message "+message {
+		t.Fatalf("owed after the turn on the mail that gave it back: %q", got)
 	}
 }

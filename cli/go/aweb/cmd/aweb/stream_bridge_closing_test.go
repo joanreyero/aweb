@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // TestStreamBridgeWhereThreadsCloseOnTheRealStack runs the stream bridge with
@@ -43,6 +45,14 @@ func TestStreamBridgeWhereThreadsCloseOnTheRealStack(t *testing.T) {
 	working := thread("Fix the count", "Is it done?", "--task", "task-1")
 	done := thread("The title", "Is the title right?")
 
+	runBridgeSuite(t, ctx, h, o, seat, "aweb-messaging-stream-bridge-closing.stack.mjs", map[string]any{"working": working, "done": done})
+}
+
+// runBridgeSuite runs suite, a file of framework/test that runs the stream
+// bridge of the agent seat with this client, in the world of h and o. facts is
+// what the suite needs to know more.
+func runBridgeSuite(t *testing.T, ctx context.Context, h helperWorld, o coordinatorsOrg, seat standinghome.Home, suite string, facts map[string]any) {
+	t.Helper()
 	client, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -56,20 +66,19 @@ func TestStreamBridgeWhereThreadsCloseOnTheRealStack(t *testing.T) {
 	if err := os.WriteFile(preload, fmt.Appendf(nil, "require('node:dns').setServers([%q]);\n", zone), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	world, err := json.Marshal(map[string]any{
-		"client": client, "seat": seat.Root, "working": working, "done": done,
-		"env": map[string]string{
-			clientZoneEnv:         zone,
-			clientFrameworkEnv:    string(framework),
-			"SSL_CERT_FILE":       h.w.op.stack.RegistryCAFile,
-			"NODE_EXTRA_CA_CERTS": h.w.op.stack.RegistryCAFile,
-			"NODE_OPTIONS":        "--require=" + preload,
-		},
-	})
+	facts["client"], facts["seat"] = client, seat.Root
+	facts["env"] = map[string]string{
+		clientZoneEnv:         zone,
+		clientFrameworkEnv:    string(framework),
+		"SSL_CERT_FILE":       h.w.op.stack.RegistryCAFile,
+		"NODE_EXTRA_CA_CERTS": h.w.op.stack.RegistryCAFile,
+		"NODE_OPTIONS":        "--require=" + preload,
+	}
+	world, err := json.Marshal(facts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	suite, err := filepath.Abs(filepath.Join(processDirectory, "../../../../../framework/test/aweb-messaging-stream-bridge-closing.stack.mjs"))
+	suite, err = filepath.Abs(filepath.Join(processDirectory, "../../../../../framework/test", suite))
 	if err != nil {
 		t.Fatal(err)
 	}
