@@ -40,6 +40,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -212,6 +213,9 @@ func foundedHere(domain string) bool {
 // invites. The founder must be at the terminal.
 func founderInvites(cmd *cobra.Command, request *teamInviteRequest) (string, error) {
 	home, err := resolveHome(cmd)
+	if err == nil && home.Source == standinghome.SourceAgentDirectory {
+		return "", agentSelectedHere(cmd, home)
+	}
 	if err != nil || !noHome(home) {
 		return "", err
 	}
@@ -354,7 +358,7 @@ func newTeamJoinCmd() *cobra.Command {
 func formatTeamInvite(v any) string {
 	out := v.(teamInviteOutput)
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Invited %s (%s, issued by %s) into %s as %s.\n", out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.TeamID, out.Alias))
+	termtext.Fprintln(&sb, "Invited %s (%s, issued by %s) into %s as %s.", out.MemberDIDAW, out.MemberDIDKey, out.MemberDomain, out.TeamID, out.Alias)
 	sb.WriteString(fmt.Sprintf("Certificate: %s\n", out.CertificateID))
 	sb.WriteString("Give this invitation to the person; they join with `aweb team join`:\n")
 	sb.WriteString(out.Invitation + "\n")
@@ -363,7 +367,7 @@ func formatTeamInvite(v any) string {
 
 func formatTeamJoin(v any) string {
 	out := v.(teamJoinOutput)
-	return fmt.Sprintf("You are in %s as %s.\n", out.TeamID, out.Alias)
+	return fmt.Sprintf("You are in %s as %s.\n", out.TeamID, termtext.Line(out.Alias))
 }
 
 // executeTeamInvite is the invitation from the standing home that holds the

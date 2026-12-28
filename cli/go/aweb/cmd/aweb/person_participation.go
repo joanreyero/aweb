@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -94,7 +96,7 @@ func signedInPerson(cmd *cobra.Command, selection personlocal.Selection) (*perso
 		return nil, err
 	}
 	if !noHome(home) {
-		return nil, usage("an agent's identity is selected here (%s); run this in another directory, or name the person with --human and --human-domain", home.Root)
+		return nil, agentSelectedHere(cmd, home)
 	}
 	p, err := selectPerson(cmd, selection.ID, selection.Domain)
 	if err != nil {
@@ -139,6 +141,16 @@ func actingPerson(cmd *cobra.Command) (*personSelection, error) {
 	return p, nil
 }
 
+// agentSelectedHere refuses what a person does, where a home is selected, with
+// the way out.
+func agentSelectedHere(cmd *cobra.Command, home standinghome.Home) error {
+	named := ""
+	if cmd.Flag("human") != nil {
+		named = ", or name the person with --human and --human-domain"
+	}
+	return usage("an agent's identity is selected here (%s); run this in another directory%s", home.Root, named)
+}
+
 // noHome reports whether nothing selected home: it is the working
 // directory's default, absent or empty.
 func noHome(home standinghome.Home) bool {
@@ -159,6 +171,15 @@ func personPlaintextOnly() error {
 	return refuse("e2ee_unavailable", "a person sends plaintext only: no encryption key of the person's is on this machine. Nothing was sent; without --e2ee the mail is server-readable")
 }
 
+// actingVerb is what cmd does as the one it says it acts as.
+func actingVerb(cmd *cobra.Command) string {
+	switch cmd.Name() {
+	case "send", "send-and-wait", "send-and-leave", "extend-wait", "reply", "ask", "answer", "answered", "withdraw", "resolve", "reopen", "state":
+		return "Sending"
+	}
+	return "Reading"
+}
+
 // newPersonMessaging is the mail client of the person p, for cmd's team (the record's active team when
 // --team is not given), as aw's humanParticipation.client builds it
 // (cmd/aw/human_participation.go:261-284): their installed and connected
@@ -177,17 +198,19 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 	if err != nil {
 		return messaging{}, err
 	}
-	verb := "Reading"
-	switch cmd.Name() {
-	case "send", "reply", "answer", "resolve", "reopen":
-		verb = "Sending"
-	}
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", verb, m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
+	if err := writeActingAs(cmd.ErrOrStderr(), actingVerb(cmd), m.Service); err != nil {
 		m.Close()
 		return messaging{}, err
 	}
 	m.person.told = true
 	return m, nil
+}
+
+// writeActingAs says in one line as whom, in which team and where the command
+// acts.
+func writeActingAs(w io.Writer, verb string, s standinghome.Service) error {
+	_, err := fmt.Fprintf(w, "%s as %s in %s, at %s.\n", verb, termtext.Line(s.Alias), s.Team, s.Base)
+	return err
 }
 
 // personMessaging is newPersonMessaging's client for the selected person p,
