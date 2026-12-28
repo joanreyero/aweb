@@ -396,6 +396,9 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			t.Errorf("a holder of another team's key decided %+v", answer)
 		}
 
+		// The first leave's request still waits. A holder that takes it now would
+		// end the certificate while the next leave reads it.
+		stackSQL(t, ctx, w.op.stack, `DELETE FROM aweb.team_admission_requests WHERE agent_did_key = :'agent';`, "agent="+agent)
 		keyHolderLeaves = time.Minute
 		on, off := context.WithCancel(ctx)
 		done := make(chan struct{})
