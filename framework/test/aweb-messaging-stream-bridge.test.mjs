@@ -3720,6 +3720,36 @@ for (const [file, why] of NO_START) test(`a mail stream that cannot be started e
   assert.ok(r.shown.includes(`this Claude's help could not be read: ${why}`), r.shown);
 });
 
+for (const [file, why] of NO_START) test(`after a mail stream that could not be started, a stop reads the next one to its end: its last mail is in the home (${why})`, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, file), "channel");
+  const last = `${JSON.stringify(mail({ ...FROM_AGENT }, "Last?"))}\n`;
+  const during = async ({ shown, stop }) => {
+    await once(() => shown().includes(`the mail stream ended (${why}); it starts again in 1 s`));
+    writeFileSync(join(dir, "last.jsonl"), last);
+    rmSync(join(dir, file));
+    await once(() => shown().includes("mail stream: connected"));
+    stop();
+  };
+  const r = await bridge(t, { dir, awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], during });
+  assert.deepEqual(readdirSync(waitingDir(r)).map((name) => { const { state, awakening } = JSON.parse(readFileSync(join(waitingDir(r), name), "utf8")); return [state, awakening.meta.message_id]; }), [["waiting", MAIL]], r.shown);
+  assert.doesNotMatch(r.shown, /did not end/);
+});
+
+for (const [file, why] of NO_START) test(`a stop while no mail stream could be started ends the bridge, with nothing to read (${why})`, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, file), "channel");
+  const during = async ({ shown, stop }) => {
+    await once(() => shown().includes(`the mail stream ended (${why}); it starts again in 1 s`));
+    stop();
+  };
+  const r = await bridge(t, { dir, prompt: "Start.", turns: [[START, { hold: true }]], during });
+  assert.match(r.shown, /Claude ended/);
+  assert.doesNotMatch(r.shown, /did not end/);
+});
+
 for (const [file, why] of NO_START) test(`drafts that cannot be started end no bridge and no turn: a later draft goes, and so does the reply (${why})`, async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
