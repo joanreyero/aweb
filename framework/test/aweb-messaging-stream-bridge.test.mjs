@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, cardNotice, draftOf, gateOf, isPersonAct, isAppSystemMessage, isLateDraft, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
-  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, linesNotice, startOf, threadsClose,
+  CLOSING_BRIDGE_RULES, LINES_RULE, RULES_ALONE, UNSEEN_MAX, endOf, linesNotice, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LINES_REST_MS } from "../oats-package/capabilities/aweb-messaging/lib/coordinator-lines.mjs";
@@ -3561,6 +3561,41 @@ test("an agent that sleeps is not woken for its changed rules: the notice waits"
   assert.equal(noticeOf(home).given, false);
 });
 
+test("after a turn that Claude started by itself the notice has one turn of its own, also when more such turns follow", async (t) => {
+  const more = [{ line: INIT }, START, text(0, "Another timer."), { line: RESULT }];
+  for (const [name, after] of Object.entries({ one: [], "a burst": [...more, ...more, ...more] })) {
+    const { dir, home, notice } = changedHome(t);
+    const r = await bridge(t, { dir, own: { steps: [START, text(0, "A timer of mine ended.")], after }, turns: [[START, text(0, "[no reply]")], [START], [START]], stopAtRest: true });
+    assert.deepEqual(r.given, [`${notice}${RULES_ALONE}`], `${name}: ${r.shown}`);
+    assert.deepEqual([r.client, r.drafts, noticeOf(home)], [[], [], null], `${name}: nothing is sent, and it was told`);
+  }
+});
+
+test("a mail that waits when Claude's own turn ends has the notice, and there is no second turn for it", async (t) => {
+  const { dir, home, notice } = changedHome(t);
+  const r = await bridge(t, { dir, own: { steps: [START, { waitsFor: MAIL }] }, awakenings: [mail()], turns: [[START, text(0, "Four.")], [START]], stopAtRest: true });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.ok(r.given[0].startsWith(`${notice}<channel source="aweb" type="mail"`), r.given[0]);
+  assert.deepEqual([replies(r), noticeOf(home)], [[[MAIL, "Four.\n"]], null]);
+});
+
+test("the notice's own turn that ends in an error starts no other: the next one comes after a later turn of Claude's own, three times at most", async (t) => {
+  for (const fails of ["", true]) {
+    const { dir, home, notice } = changedHome(t);
+    const r = await bridge(t, { dir, own: { steps: [START] }, turns: [[START, { fails }], [START]], askRetryMs: [0], stopAtRest: true });
+    assert.deepEqual(r.given, [`${notice}${RULES_ALONE}`], r.shown);
+    assert.ok(noticeOf(home), "it waits for the next turn");
+  }
+  // Each of its turns ends in an error, and a turn of Claude's own follows.
+  const { dir, home, notice } = changedHome(t), fails = [START, { line: { type: "result", subtype: "error_during_execution", is_error: true } }, { line: INIT }, START];
+  const r = await bridge(t, { dir, own: { steps: [START] }, turns: Array(UNSEEN_MAX + 2).fill(fails), stopAtRest: true });
+  assert.deepEqual(r.given, Array(UNSEEN_MAX).fill(`${notice}${RULES_ALONE}`), r.shown);
+  assert.ok(noticeOf(home));
+  // A turn of Claude's own that ends in an error gives it none: what fails for that turn fails for the next.
+  const own = await bridge(t, { dir, own: { steps: [START, { fails: "" }] }, turns: [[START]], stopAtRest: true });
+  assert.deepEqual(own.given, [], own.shown);
+});
+
 test("a stop during the turn that has the notice, or an error at its end, gives the notice again", async (t) => {
   const { dir, home, notice } = changedHome(t);
   const stopped = await bridge(t, { dir, prompt: "Go on.", turns: [[START, { hold: true }]], stopAtRest: true });
@@ -3772,23 +3807,28 @@ test("the lines are not read when the turn ended in an error or was cut: the nex
   assert.equal(readMark(dir), "2");
 });
 
-test("a turn that Claude starts by itself has neither the lines nor the notice of the changed rules: both wait for the next turn that the bridge gives", async (t) => {
-  const { dir, home, notice } = changedHome(t);
-  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "helper", topLevelThreads: true }));
+test("a turn that Claude starts by itself has neither the lines nor the notice of the changed rules: the lines wait for the next turn that the bridge gives, and the notice has one of its own, with the lines", async (t) => {
+  const dir = coordinatorHome(t);
   posts(dir, "update", "One");
   const during = async ({ shown, type, stop }) => {
     // Claude's own turn runs when the bridge has the lines and the notice, and ends.
     await once(() => /Claude's own turn ended/.test(shown()));
     await someLooks();
-    assert.deepEqual([existsSync(join(dir, "claude-turns.jsonl")), readMark(dir), noticeOf(home).given], [false, "", false], shown());
+    assert.deepEqual([existsSync(join(dir, "claude-turns.jsonl")), readMark(dir)], [false, ""], shown());
     type("Go on.\n");
     await once(() => readMark(dir));
     stop();
   };
   const own = { steps: [START, { until: "unread.jsonl" }, text(0, "A background task ended.")] };
   const r = await bridge(t, { dir, linesLookMs: LOOK, own, turns: [[START], [START]], during });
-  assert.deepEqual(r.given, [`${notice}${linesFrame(asLine("update", "One"))}Go on.`], r.shown);
-  assert.equal(noticeOf(home), null, "told");
+  assert.deepEqual(r.given, [`${linesFrame(asLine("update", "One"))}Go on.`], r.shown);
+
+  const changed = changedHome(t);
+  writeFileSync(join(changed.home, "instance.json"), JSON.stringify({ instance: "helper", topLevelThreads: true }));
+  posts(changed.dir, "update", "One");
+  const told = await bridge(t, { dir: changed.dir, own: { steps: [START, { until: "unread.jsonl" }] }, turns: [[START], [START]], stopAtRest: true });
+  assert.deepEqual(told.given, [`${changed.notice}${linesFrame(asLine("update", "One"))}${RULES_ALONE}`], told.shown);
+  assert.deepEqual([noticeOf(changed.home), readMark(changed.dir)], [null, "1"]);
 });
 
 const LATER = LINES_REST_MS + 1000;

@@ -298,8 +298,11 @@ nothing new does nothing.
   that no longer holds, each that changed (it was, it is now), each new one, and
   each skill that is new, changed or gone, with its path. The bridge puts it at
   the top of that turn ([The stream form](aweb-messaging.md#the-stream-form)).
-  It wakes no agent. A change of more than about 8,000 tokens names its parts
-  only, and tells the agent to read them in its home.
+  It wakes no agent that rests. An agent that only its own timers and commands
+  wake gets no turn from the bridge, so the notice has one turn of its own when
+  such a turn of the agent ends and nothing else waits. A change of more than
+  about 8,000 tokens names its parts only, and tells the agent to read them in
+  its home.
 - **Only the kernel's own text is told.** The kernel keeps what it last rendered
   (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
   and the skills as they are now: the agent can write there, and a text that it

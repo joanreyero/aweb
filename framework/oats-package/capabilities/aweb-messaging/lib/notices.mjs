@@ -3,10 +3,11 @@
  * (feature live-rules; the kernel's half is lib/home-notices.mjs and lib/renewal-record.mjs):
  *
  *   notices/waiting.json  the kernel's notice of what changed in the agent's rules. The bridge puts it
- *                         at the top of the next turn that it gives the agent, and starts none for
- *                         it. A turn that Claude starts by itself (a background command ended, a
- *                         timer) has none. The bridge renames the file as it goes: `given.json`
- *                         while the turn runs, `known.json` once the turn has a result
+ *                         at the top of the next turn that it gives the agent. A turn that Claude
+ *                         starts by itself (a background command ended, a timer) has none: when it
+ *                         ends, and nothing else waits, the notice has a turn of its own. An agent at
+ *                         rest is not woken for it. The bridge renames the file as it goes:
+ *                         `given.json` while the turn runs, `known.json` once the turn has a result
  *   runner.json           the bridge's: that it gives notices, whether a turn runs and since when, and
  *                         what a restart would end (background commands and timers of the agent's own),
  *                         and since when the bridge's rules that Claude started with are old.
@@ -43,6 +44,8 @@ export class RuleNotices {
     this.file = (name) => join(dir, `${name}.json`);
     this.say = say;
   }
+  /** The ID of the notice that the next turn would have, or null: it is not taken. */
+  waits() { return read(this.file("waiting"))?.id ?? read(this.file("given"))?.id ?? null; }
   /** The notice for the turn that starts now, or null: its `text` is for the agent (the bridge's rulesNotice). One that an
    *  earlier turn had, and that did not end well, comes again, before the newer one. */
   take() {

@@ -931,9 +931,16 @@ Its limits:
   ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
   leaves a notice in the home. The bridge puts it at the top of the next turn
   that it gives, before and outside the mail's tag:
-  `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
-  turn for it, and a turn that Claude starts by itself ("Claude's own turns",
-  above) does not have it. The notice was given when the turn that had it has a
+  `<channel source="aweb" type="channel" notice="rules_changed">`. A turn that
+  Claude starts by itself ("Claude's own turns", above) does not have it, and an
+  agent that waits for its own timers or commands can have only such turns for
+  hours. So when such a turn ends with no error, and nothing else waits, the
+  bridge gives the notice one turn of its own; after it stands `notice="nothing_else"`,
+  which says so, and the turn's text reaches nobody. A message that waits has the
+  notice itself. An agent at rest gets no turn for it: a change of the rules wakes
+  nobody. When the notice's own turn ends in an error, no other follows it: the next
+  turn that the bridge gives has the notice, or a new one after Claude's next own
+  turn, 3 in all for one notice. The notice was given when the turn that had it has a
   result; after an error, the next turn has it again, and after a stop, the next
   start. A turn marks only the notice that it had: when Claude takes a message
   late, a newer notice that the message after it has stays until that one's turn
