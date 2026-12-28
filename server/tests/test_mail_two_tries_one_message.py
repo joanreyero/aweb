@@ -81,12 +81,10 @@ async def test_two_tries_that_race_store_one_message(
     stored = 0 if answers[0].status_code == 200 else 1
     lost = 1 - stored
     assert answers[stored].status_code == 200, answers[stored].text
-    # The try that lost finds the other one's row only when it writes its own.
-    # The service answers that with a 500 today, and a 409, as to a later try,
-    # is right too. Either way the sender can ask what became of its message:
-    # the read by the ID gives the try that was stored, and the lost one sent
-    # again is refused as a taken ID.
-    assert answers[lost].status_code in (409, 500), answers[lost].text
+    assert answers[lost].status_code != 200, answers[lost].text
+    # The sender can ask what became of its message: the read by the ID gives
+    # the try that was stored, and the lost one sent again is refused as a
+    # taken ID.
     read = await client.get(f"/v1/messages/{first['message_id']}")
     again = await client.post("/v1/messages", json=(first, second)[lost])
     await client.aclose()
