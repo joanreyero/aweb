@@ -28,7 +28,7 @@ runs; `aweb coordinators --help` does.
 
 Adds one line. Its kind says what it is:
 
-| Kind | Posted with | What it says | Length | Wakes |
+| Kind | Posted with | What it says | Length | Wakes at once |
 |---|---|---|---|---|
 | `took` | no flag | what the agent took | 200 | nobody |
 | `done` | `--done` | what it no longer holds | 200 | nobody |
@@ -36,6 +36,9 @@ Adds one line. Its kind says what it is:
 | `decision` | `--kind decision` | what was decided | 500 | nobody |
 | `question` | `--kind question` | what the agent asks the other coordinators | 500 | the coordinators that get lines by themselves |
 
+- A line that wakes nobody at once starts a turn later, of a coordinator that gets
+  lines by itself and is given no other turn for 55 minutes ([How a line reaches an
+  agent](#how-a-line-reaches-an-agent)).
 - `--body-file <file>` reads the line from a file, by the same rules. Use it for a
   line that has the words of others: in double quotes, a shell runs what stands in
   backticks.
@@ -294,7 +297,7 @@ The bridge runs `unread`, and gives the lines in one block:
   unread and no turn runs or waits, it gives one turn that has the lines and
   nothing else. So a coordinator that waits needs no timer to read the channel.
   The time is under one hour, so that a prompt cache that lives for one hour is
-  still warm.
+  still warm at the first look. A line that comes after that look finds it cold.
 - **How old a line can be when it is read:** one that is posted while the agent
   waits, 55 minutes. One that is posted while a turn runs is read at most 55
   minutes after the end of that turn. A new start of the bridge begins the count

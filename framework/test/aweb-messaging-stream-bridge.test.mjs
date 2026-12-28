@@ -3856,7 +3856,7 @@ test("a turn that Claude starts by itself does not put the lines off: the 55 min
   assert.deepEqual(r.given, [restFrame(asLine("update", "One"))], r.shown);
 });
 
-test("a turn of lines that fails is no storm: the next one comes after 55 minutes more, and a restart starts none before its own 55", async (t) => {
+for (const kind of ["", "server_error", "rate_limit"]) test(`a turn of lines that fails is no storm: the next one comes after 55 minutes more, and a restart starts none before its own 55 (${kind || "an error of the turn's own"})`, async (t) => {
   const dir = coordinatorHome(t), skip = { ms: 0 };
   posts(dir, "update", "One");
   const during = async ({ shown, stop }) => {
@@ -3870,12 +3870,13 @@ test("a turn of lines that fails is no storm: the next one comes after 55 minute
     await someLooks();
     stop();
   };
-  const fails = [START, { fails: "" }];
-  const r = await bridge(t, { dir, skip, linesLookMs: LOOK, turns: [fails, fails, fails, fails], during });
+  // The waits before a turn that an error ended is asked again are much shorter than the test's looks.
+  const fails = [START, { fails: kind }], askRetryMs = [20, 40];
+  const r = await bridge(t, { dir, skip, linesLookMs: LOOK, askRetryMs, turns: [fails, fails, fails, fails], during });
   const frame = restFrame(asLine("update", "One"));
   assert.deepEqual(r.given, [frame, frame], r.shown);
   assert.equal(readMark(dir), "");
-  const again = await bridge(t, { dir, skip, linesLookMs: LOOK, turns: [[START]], during: async ({ stop }) => { await once(() => askedLines(dir).length >= 2); await someLooks(); stop(); } });
+  const again = await bridge(t, { dir, skip, linesLookMs: LOOK, askRetryMs, turns: [[START]], during: async ({ stop }) => { await once(() => askedLines(dir).length >= 2); await someLooks(); stop(); } });
   assert.deepEqual(again.given, [], again.shown);
 });
 
@@ -3949,7 +3950,7 @@ test("many questions that come while a turn runs start one turn after it, and no
 });
 
 test("a question starts one turn at most, also when that turn ends in an error, or when the client never takes the mark", async (t) => {
-  for (const [files, steps] of [[["keep-mark"], []], [[], [{ fails: "" }]]]) {
+  for (const [files, steps] of [[["keep-mark"], []], [[], [{ fails: "" }]], [[], [{ fails: "server_error" }]]]) {
     const dir = coordinatorHome(t);
     posts(dir, "question", "Who has the sign-in page?");
     const during = async ({ shown, stop, type }) => {
@@ -3959,7 +3960,7 @@ test("a question starts one turn at most, also when that turn ends in an error, 
       await once(() => readFileSync(join(dir, "claude-order.jsonl"), "utf8").split('"result"').length === 3);
       stop();
     };
-    const r = await bridge(t, { dir, linesLookMs: LOOK, files, turns: [[START, ...steps], [START], [START]], during });
+    const r = await bridge(t, { dir, linesLookMs: LOOK, askRetryMs: [20], files, turns: [[START, ...steps], [START], [START]], during });
     const line = asLine("question", "Who has the sign-in page?");
     assert.deepEqual(r.given, [questionFrame(line), `${linesFrame(line)}Go on.`], r.shown);
   }

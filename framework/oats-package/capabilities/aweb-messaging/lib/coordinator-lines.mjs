@@ -18,7 +18,7 @@ import { isAbsolute, join } from "node:path";
 
 /** An agent that runs no turn gets the lines that wait in a turn of their own when this time passed since the last
  *  turn that the bridge gave it ended, and each time that it passes again. It is under one hour, so that a prompt cache that lives for one
- *  hour is still warm: the turn then costs a small part of what it costs later. */
+ *  hour is still warm at the first look after a turn: that turn costs a small part of what it costs later. */
 export const LINES_REST_MS = 55 * 60_000;
 
 /** Whether the agent whose home is `cwd` may post in the channel, as its record says it at the start. */

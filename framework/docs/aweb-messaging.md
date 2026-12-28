@@ -961,8 +961,11 @@ Its limits:
     most one such turn in 55 minutes, also when it fails, and a line that is posted
     while the agent waits is read at most 55 minutes later. A background command of
     the agent does not hold the turn back. A turn that runs holds it back until its
-    end, and a turn that waits has the lines itself. The time is under one hour, so
-    that a prompt cache that lives for one hour is still warm.
+    end, and a turn that waits has the lines itself. When the turn of the lines
+    ends in an error, also one of the service or the account, nothing asks for it
+    again before the next look: it leaves nothing to go on with. The time is under
+    one hour, so that a prompt cache that lives for one hour is still warm at the
+    first look.
   - The seat's client says whether the agent is a coordinator now, which lines it
     gets and how many (`aweb coordinators unread --json`), and keeps how far the
     agent read. The lines are read when the turn that had them ended with a

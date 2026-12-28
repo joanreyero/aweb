@@ -293,11 +293,11 @@ nothing new does nothing.
   it can move under a running program ([The upgrade
   event](capabilities.md#the-upgrade-event)). The answer and the status name
   each one: that agent needs a restart.
-- **The agent is told at its next turn.** The kernel writes one notice in the
-  home, `.oats/live/notices/`: each part of the rules that no longer holds,
-  each that changed (it was, it is now), each new one, and each skill that is
-  new, changed or gone, with its path. The bridge puts it at the top of the
-  next turn that it gives ([The stream form](aweb-messaging.md#the-stream-form)).
+- **The agent is told at the next turn that the bridge gives it.** The kernel
+  writes one notice in the home, `.oats/live/notices/`: each part of the rules
+  that no longer holds, each that changed (it was, it is now), each new one, and
+  each skill that is new, changed or gone, with its path. The bridge puts it at
+  the top of that turn ([The stream form](aweb-messaging.md#the-stream-form)).
   It wakes no agent. A change of more than about 8,000 tokens names its parts
   only, and tells the agent to read them in its home.
 - **Only the kernel's own text is told.** The kernel keeps what it last rendered
@@ -397,7 +397,10 @@ a change of that module's content, the agent is due as above.
 
 The program that runs the agent says what it waits for (`.oats/live/runner.json`,
 which the stream bridge writes). For one that says nothing, nobody knows it: that
-agent does not count as quiet, and only the 24 hours make it due.
+agent does not count as quiet, and only the 24 hours make it due. So it is, too,
+with a coordinator whose channel has a new line in each hour: the bridge gives it
+the lines that wait after 55 minutes ([The stream
+form](aweb-messaging.md#the-stream-form)), so it never does nothing for an hour.
 
 What an agent needs is what the last renewal recorded, so run `--live` first. One
 need the bridge says itself, with no renewal: `old bridge rules`. The

@@ -1914,7 +1914,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (holdShort(turn, result)) return;
       const halted = turn.target && !turn.mixed && result.is_error ? haltedText(turn) : null, asked = turn.mixed && finishMixed(turn);
       // (An extra turn on a held reply that added nothing leaves nothing: the held reply goes.)
-      goOnAfter(turn, result, noticed || asked || halted !== null || Boolean(turn.short));
+      // (A turn of the channel's lines leaves nothing to go on with: they stay unread, and come again at their time.)
+      goOnAfter(turn, result, noticed || asked || halted !== null || Boolean(turn.short || turn.alone));
       if (halted !== null) {
         // The drafts end with no text, as those of a turn with no reply: the mail comes later, under their ID.
         showDraft(turn, true, "");
