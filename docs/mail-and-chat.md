@@ -890,7 +890,7 @@ field, `thread_act`:
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 | `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
-| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn") |
+| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn"). To a question an `update` counts as a plain mail of its sender; only an agent sends one |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -2025,8 +2025,8 @@ later question or resolve shows an older state until the thread is opened,
 and opening the thread is the authoritative read. A client never takes the
 list's state for proof.
 
-The service does not know an ask of several questions (v3) yet: it does not point at one, so
-the state from the list shows none until the thread is read.
+An act that the service does not know is ordinary mail to it: `state_evidence`
+does not show it, and `read_whole` ("What waits in a thread") tells of it.
 
 Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
@@ -2045,6 +2045,43 @@ thread. Existing threads are filled in batches before the service is ready.
 The vector `docs/vectors/thread-state-evidence-v1.json` gives, for each
 thread of `thread-act-v2.json`, what the service carries and whether the
 reader can tell the state from it.
+
+### What waits in a thread
+
+A list can also tell whether a message of the person waits. Each mail item of
+`GET /v1/conversations`, and of the read of one conversation, has:
+
+| Field | The thread's newest | Holds |
+|---|---|---|
+| `newest_from_person` | mail of the person but a rename, whatever its act | `message_id`, `created_at`, `act` (`null` for words) |
+| `newest_turn_end` | mail of the agent that is no line, and whose act is none of `answered_by`, `withdraw`, `reopen` and `update` | `message_id`, `created_at` |
+| `newest_read_receipt` | line `state: read` of the agent | `message_id`, `created_at`, `answers` |
+
+and `first_message_at`, the time of its first mail. "Newest" is by the thread's
+order: `created_at`, then `message_id`.
+
+- **They are the service's word, and nobody signed them.** A reader that acts on
+  one, a turn's end as well as the person's message or resolve, reads that mail
+  by its ID and verifies it. A wrong pointer can hide that a message waits, as a service can
+  that leaves a mail out of the list; the thread is the authoritative read.
+- **`read_whole` is `true`** when the service cannot tell the three, which are
+  then `null`: the reader reads the thread. It is so in a thread
+  - that is not between two participants of whom the service knows exactly one
+    as a person: a person of another server is not known;
+  - that holds encrypted mail, or a signed `thread_act` that the service does not
+    know, of a later version or malformed;
+  - that holds mail of an identity that is no participant any more, as after a
+    succession;
+  - that holds mail stored by a server that knew none of this, as while a new
+    version is deployed. Its `state_evidence` is then `null` too. The thread's
+    next mail makes the service read the thread again.
+- **`null` with `read_whole` `false`** says that the thread holds no such mail.
+- **A mail that the service cannot judge** counts as a message, so that none of
+  the person is missed, and never as the end of a turn: one whose signature it
+  cannot verify, a `thread_line` that it does not know, or a line that an older
+  client wrote into the body alone.
+- **A service before these fields** sends none of them, and the reader reads the
+  thread.
 
 ### Inbox and read state
 
