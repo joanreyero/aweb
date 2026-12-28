@@ -254,6 +254,8 @@ registration, which names no client.
   read by the new client, the client is not the bytes its digest pins, or the
   running build has no client: the plan names `aweb.messaging` in `kept`, with
   the reason, and the rest applies. The agent starts with the client it had.
+  When nothing else moves, `aweb refresh` ends with an error that has the
+  reason and says that nothing moved (`refresh_client_stays`).
   A package downgrade is refused whole, as before (`E_UPGRADE_DOWNGRADE`).
 - **A check that fails in the apply rolls the move back whole.** The kernel
   answers `E_UPGRADE_REFUSED` with `details.capability`, `details.phase:

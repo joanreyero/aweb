@@ -839,6 +839,11 @@ const keptClientPlan = `{"action":"upgrade","instance":"dev-1","members":true,"p
 	`{"capability":"local.rules","from":{"kind":"member","commit":"111111111111"},"to":{"kind":"member","commit":"222222222222"},"provider":{"decision":"adopt","reason":null}}],` +
 	`"added":[],"removed":[],"kept":[{"capability":"aweb.messaging","reason":"kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: not a standing home","needsRespawn":true}],"soul":null}`
 
+// clientStaysPlan moves nothing: its only module that is old is the one that
+// the client moves with, and the new client got no answer about the seat.
+const clientStaysPlan = `{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-none","modules":[],"added":[],"removed":[],` +
+	`"kept":[{"capability":"aweb.messaging","reason":"kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: the registry gave no answer","needsRespawn":true}],"soul":null}`
+
 const checkFailedInApply = `{"ok":false,"error":{"code":"E_UPGRADE_REFUSED","message":"aweb.messaging upgrade hook reported failure in apply: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: not a standing home","details":{"capability":"aweb.messaging","phase":"apply","rolledBack":true}}}`
 
 func TestRefreshPlanShowsTheClientMove(t *testing.T) {
@@ -973,5 +978,47 @@ func TestRefreshTriesTheApplyOnceMoreOnlyWhenTheNewPlanKeepsTheModule(t *testing
 	}
 	if applies != 1 || calls[len(calls)-2] != "start dev-1 --continue --json" {
 		t.Fatalf("one apply, then the agent starts again; calls = %q", calls)
+	}
+}
+
+// The client stays old because it could not be checked: the refresh says so,
+// and that nothing moved, and never "already current".
+func TestRefreshThatMovedNothingSaysWhyTheClientStays(t *testing.T) {
+	logPath := restingOats(t, map[string]string{"instance upgrade": `{"ok":true,"result":` + clientStaysPlan + `}`})
+	const why = "nothing of dev-1 moved, and it keeps its old client: aweb.messaging kept at 1.32.0+971ae0bacad5 @ 971ae0bacad5: aweb.messaging: the client 1.33.0 cannot read the seat /h/.aweb-standing-seat: the registry gave no answer"
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut)
+	if code == 0 || !strings.Contains(errOut.String(), why) || !strings.Contains(out.String(), "plan dev-1: nothing to move") || strings.Contains(out.String(), "already current") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	code = runCLI([]string{"--json", "refresh", "dev-1"}, &out, &errOut)
+	var env cliErrorEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil || code == 0 || env.Error.Code != codeRefreshClientStays || env.Error.Message != why {
+		t.Fatalf("exit %d, %q (%v)", code, out.String(), err)
+	}
+	if got := calls(t, logPath); len(got) != 2 {
+		t.Fatalf("the agent is not stopped for it: calls %q", got)
+	}
+
+	// A plan was only asked for, and given.
+	out.Reset()
+	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 || strings.Contains(out.String(), "already current") || !strings.Contains(out.String(), "nothing can move, and it keeps its old client\n  = aweb.messaging: kept at") {
+		t.Fatalf("exit %d, %q", code, out.String())
+	}
+	out.Reset()
+	var plan refreshPlanOutput
+	if code := runCLI([]string{"--json", "refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 || json.Unmarshal(out.Bytes(), &plan) != nil || plan.AlreadyCurrent {
+		t.Fatalf("exit %d, %q", code, out.String())
+	}
+}
+
+func TestRefreshWhoseClientCheckFailedInTheApplySaysThatNothingMoved(t *testing.T) {
+	code, out, calls := refreshWithCheckFailingInApply(t, clientStaysPlan)
+	if code == 0 || !strings.Contains(out, "nothing of dev-1 moved, and it keeps its old client") || !strings.Contains(out, "the registry gave no answer") {
+		t.Fatalf("exit %d, %q", code, out)
+	}
+	if calls[len(calls)-2] != "start dev-1 --continue --json" {
+		t.Fatalf("the agent starts again first; calls %q", calls)
 	}
 }

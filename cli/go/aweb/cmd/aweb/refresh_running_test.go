@@ -268,6 +268,22 @@ func TestRefreshWhenQuietDoesNotRestartWhenARestartBringsNothing(t *testing.T) {
 	}
 }
 
+func TestRefreshWhenQuietSaysWhyTheClientStays(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance upgrade":              `{"ok":true,"result":` + clientStaysPlan + `}`,
+		"instance rest dev-1":           restRows(dueRow("dev-1", "")),
+		"instance rest dev-1 --hold":    holdAnswer(dueRow("dev-1", "")),
+		"instance rest dev-1 --release": `{"ok":true,"result":{}}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 1 || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "nothing of dev-1 moved") || !strings.Contains(doc.Agents[0].Reason, "the registry gave no answer") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	if got := calls(t, logPath); got[len(got)-1] != "instance rest dev-1 --release" {
+		t.Fatalf("calls %q", got)
+	}
+}
+
 func TestRefreshWhenQuietLeavesTheAgentWhoseMomentPassed(t *testing.T) {
 	logPath := restingOats(t, map[string]string{
 		"instance rest dev-1":        restRows(dueRow("dev-1", "")),

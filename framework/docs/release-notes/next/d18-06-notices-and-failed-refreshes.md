@@ -17,3 +17,9 @@
   Now it names the program that runs on, and moves and starts nothing. The form
   of `oats stop --json` is as it was
   ([The quiet restart](../upgrading.md#the-quiet-restart)).
+- **A refresh that moved nothing says so when the client stays old.** When the
+  new client could not read the agent's seat, the framework keeps
+  `aweb.messaging` and the old client. `aweb refresh` named the reason in one
+  line and then ended with exit 0 and `already_current`. Now it ends with the
+  error `refresh_client_stays`, the reason, and the word that nothing moved
+  ([The agent's client moves with `aweb.messaging`](../upgrading.md#the-agents-client-moves-with-awebmessaging)).
