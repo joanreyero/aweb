@@ -1672,16 +1672,18 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 - **What is never kept:** whether a Task is in progress and whether an agent runs. Each card
   reads both.
 - **Which thread is not kept,** so that each card reads it: one in which a message of the
-  person waits, one whose state or parent line cannot be checked now, one with a mail that is
-  not verified or not decrypted, as it can be so later, and one whose newest activity is less
-  than 2 minutes older than the newest in the list. 2 minutes is longer than any send takes.
+  person waits, one whose state or parent line cannot be checked now, and one with a mail that
+  is not verified or not decrypted, as it can be so later.
+- **When a thread is kept:** the client takes the row's time as the time of the newest mail.
+  So a count is kept only when the thread's newest activity is 2 minutes older than the newest
+  in the list, which is longer than any send takes.
 - **When a count is dropped:** when the row has another last mail, another newest line, another
   first mail or other parties; after a day; and when the agent sends `state: read` into the
   thread, the one line that can change a count and that no row shows. That is written before
   the line is sent, and a count that a command began to read before it is not kept either.
-- **What it can miss for a day:** a mail that was verified, and is not any more, as when the
-  certificate of its sender was revoked. Until the thread is read again, its count is the one
-  of before.
+- **What it can miss, for up to a day:** a mail that was verified when it was read stays
+  counted as it was, also when it is not verified any more, as when the certificate of its
+  sender was revoked.
 - **In doubt it is read:** a file that is not there, that cannot be read whole, or that is of
   another build of the client, another service, another agent or another person holds nothing.
   A lock makes two commands write it one after the other, and each write replaces it whole.
