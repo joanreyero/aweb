@@ -11,7 +11,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { claimHomeFor, releaseHomeClaim } from "../lib/core.mjs";
-import { foldersThatStay, openFolders, readRemovalRecord, removalRecordPath, writeRemovalRecord } from "../lib/retire-removal.mjs";
+import { foldersThatStay, openFolders, readRemovalRecord, removalRecordPath, removeHome, writeRemovalRecord } from "../lib/retire-removal.mjs";
+import { sessionEndOf } from "../lib/session-end.mjs";
 import { runFaulted } from "./helpers/fs-gate-preload.mjs";
 import { CLI, cli, fixture, fixtureGit, hookCapability, readJson, recoveryRootOf, spawn, write } from "./helpers/retire-work-safety-fixture.mjs";
 
@@ -152,9 +153,10 @@ test("a removal that fails after the hooks: the next retire knows the home, does
   withFixture({ capabilities: hookCapability(HOOK) }, (f) => {
     const s = spawn(f, "half");
     write(join(s.home, "notes", "n.md"), "a note\n");
+    write(join(s.home, ".oats-stop.json"), "{}\n");
     const error = refusal(faulted(f, s, { fn: "rmSync", path: join(s.home, "notes"), throws: "EBUSY" }));
     assert.deepEqual([error.code, error.details.reached.phase, error.details.reached.home], ["E_LIFECYCLE_FAILED", "removal", "partial"]);
-    assert.equal(existsSync(join(s.home, "instance.json")), true, "what says which home it is goes last");
+    assert.deepEqual([".oats", "instance.json", ".oats-stop.json"].filter((name) => !existsSync(join(s.home, name))), [], "what says which home it is, and that it was stopped, goes last");
     const created = readJson(join(s.home, "instance.json")).createdAt;
     assert.deepEqual(readRemovalRecord(s.home), { action: "retire", retireHooks: [{ capability: "acme.hook", meta: { retired: true } }], retireHooksFor: created });
     // What the hook reads is gone: run again, it could only fail.
@@ -162,6 +164,28 @@ test("a removal that fails after the hooks: the next retire knows the home, does
     const again = retired(f, s);
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.deepEqual([hookRuns(s.home), existsSync(s.home), existsSync(removalRecordPath(s.home))], [1, false, false]);
+  });
+});
+
+test("a removal that stops half-way leaves what says how the session ended: a stopped home does not read as lost", { skip: ROOT && SKIP_FOR_ROOT }, () => {
+  withFixture({}, (f) => {
+    const startId = "start-1", marks = { stopped: [".oats-stop.json", { startId }], exited: [".oats-start-exited", { startId, status: 0 }] };
+    for (const [end, [mark, said]] of Object.entries(marks)) {
+      const home = join(f.base, `half-${end}`);
+      write(join(home, "instance.json"), JSON.stringify({ startId }));
+      write(join(home, mark), JSON.stringify(said));
+      write(join(home, "AGENTS.md"), "briefing\n");
+      write(join(home, ".oats-attachments", "a.txt"), "attached\n");
+      write(join(home, "work", "file"), "work\n");
+      closedFolder(home, ".oats", "modules");
+      const endOf = () => sessionEndOf(home, readJson(join(home, "instance.json")));
+      assert.equal(endOf(), end, "fixture premise");
+      assert.throws(() => removeHome(home), { code: "EACCES" });
+      assert.deepEqual([readdirSync(home).sort(), readdirSync(join(home, "work")), endOf()], [[".oats", mark, "instance.json", "work"], [], end]);
+      openFolders([{ path: home }]);
+      removeHome(home);
+      assert.equal(existsSync(home), false);
+    }
   });
 });
 

@@ -1662,9 +1662,11 @@ what would stop that removal is looked for first:
   `--keep-dir` removes no home and asks for none of this.
 
 A removal can fail all the same (`E_LIFECYCLE_FAILED`, `reached.phase`
-`"removal"`). What is left can then still be retired: `.oats`, `instance.json`
-and the mark of a failed start go last, and the retire records which hooks were
-done in `.oats-retirement/removals/<instance>.json` beside the homes. The next
+`"removal"`). What is left can then still be retired, and still reads as stopped
+or exited, so no sweep starts it: `.oats`, `instance.json` and the framework's
+own marks in the home (each file whose name starts with `.oats-`) go last. The
+retire records which hooks were done in
+`.oats-retirement/removals/<instance>.json` beside the homes. The next
 retire of that same home does not run a finished hook again, since what it reads
 can be gone; one whose cleanup was not done runs again. The record goes with the
 home, and when the home is started or used again.

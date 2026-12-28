@@ -66,14 +66,21 @@ export function openFolders(trees) {
   }
 }
 
-/** What a retire reads of a home first: without them it cannot tell what the home is, nor run a hook. */
-const READ_FIRST = [".oats", "instance.json", ".oats-rollback-incomplete.json"];
-/** Remove the home, what a next retire needs of it last: a removal that stops half-way leaves a home
- *  that the next one still knows. */
+/** What the framework reads of a home to tell what it is: `.oats`, its record and its own marks. Without
+ *  them a retire knows neither the home nor its hooks, and one whose session was stopped does not read as
+ *  stopped, so it could be started again. */
+const isRecord = (entry) => entry.name === ".oats" || (!entry.isDirectory() && (entry.name === "instance.json" || entry.name.startsWith(".oats-")));
+/** Remove the home, what the framework reads of it last: a removal that stops half-way leaves a home
+ *  that is still known, and still stopped. A `work/` that is a folder is emptied first and goes with the
+ *  home: without it, or with another in its place, a directory home is refused by its next retire. */
 export function removeHome(home) {
+  const removed = (dir, names) => { for (const name of names) rmSync(join(dir, name), { recursive: true, force: true }); };
   if (lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) {
-    const names = readdirSync(home).filter((name) => !READ_FIRST.includes(name));
-    for (const name of [...names, ".oats"]) rmSync(join(home, name), { recursive: true, force: true });
+    const others = readdirSync(home, { withFileTypes: true }).filter((entry) => !isRecord(entry));
+    const isWork = (entry) => entry.name === "work" && entry.isDirectory();
+    removed(home, others.filter((entry) => !isWork(entry)).map((entry) => entry.name));
+    if (others.some(isWork)) removed(join(home, "work"), readdirSync(join(home, "work")));
+    removed(home, [".oats"]);
   }
   rmSync(home, { recursive: true, force: true });
 }
