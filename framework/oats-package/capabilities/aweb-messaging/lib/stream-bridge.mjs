@@ -61,8 +61,8 @@
 //   nothing is owed at the turn's end; the bridge then says neither `idle` nor `waiting`;
 // - a coordinator (an agent whose soul the team's `warm-coordinator` names, or that holds something that it
 //   took) gets the new lines of the coordinators' channel at the top of the next turn that the bridge gives it.
-//   They start one when no turn runs or waits: a question at once, and every other line when the agent had no
-//   turn for LINES_REST_MS (CoordinatorLines).
+//   They start one when no turn runs or waits: a question at once, and every other line when the bridge gave
+//   no turn for LINES_REST_MS (CoordinatorLines).
 //
 // What it can show early is what Claude's API streams: the text of an answer. The text after a
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
@@ -2113,7 +2113,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       if (message.type === "result") {
         claudeTurn = false;
-        channelLines.ended();
+        channelLines.ended(!current?.taken);
         if (current?.taken) { finishTurn(message); return; }
         // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
         // is Claude's next turn.

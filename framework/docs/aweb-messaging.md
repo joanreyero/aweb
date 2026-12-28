@@ -930,8 +930,9 @@ Its limits:
   turn for it, and a turn that Claude starts by itself ("Claude's own turns",
   above) does not have it. The notice was given when the turn that had it has a
   result; after an error, the next turn has it again, and after a stop, the next
-  start. A turn marks only the notice that it had: when Claude takes a message late, a newer
-  notice that the message after it has stays until that one's turn has a result.
+  start. A turn marks only the notice that it had: when Claude takes a message
+  late, a newer notice that the message after it has stays until that one's turn
+  has a result.
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
   changes none. A mail with the same text stays inside its own tag. Where
@@ -941,7 +942,8 @@ Its limits:
 - **The coordinators' channel.** The new lines of the channel
   (`docs/coordinators.md` in the aweb repository) stand at the top of the next
   turn that the bridge gives a coordinator, after a rules notice and before the
-  mail. A turn that Claude starts by itself has none. A coordinator is an agent
+  mail. A turn that Claude starts by itself has none, and neither has the extra
+  turn that asks for a whole reply. A coordinator is an agent
   that may post in the channel and whose soul the team's `warm-coordinator`
   names, or that holds something that it took. The frame is
   `<channel source="aweb" type="channel" notice="coordinators_lines">`. An
@@ -951,14 +953,16 @@ Its limits:
   while a turn runs cost one turn, and one question costs one at most in a run
   of the bridge.
   - Lines that wait get a turn of their own, in the frame `coordinators_lines`
-    with nothing after it, when the agent had no turn for 55 minutes. The bridge
-    counts from the end of the last turn, Claude's own turns and those that ended
-    in an error too, and from its own start. It looks when the 55 minutes are over,
-    and again after each 55 minutes more: with no unread line there is no turn. So
-    there is at most one such turn in 55 minutes, also when it fails. A background
-    command of the agent does not hold it back; a turn that runs or waits does, and
-    then has the lines. The time is under one hour, so that a prompt cache that
-    lives for one hour is still warm.
+    with nothing after it, when the bridge gave the agent no turn for 55 minutes.
+    It counts from the end of the last turn that it gave, also one that ended in an
+    error, and from its own start. Claude's own turns do not begin the count again:
+    they have no lines. The bridge looks when the 55 minutes are over, and again
+    after each 55 minutes more: with no unread line there is no turn. So there is at
+    most one such turn in 55 minutes, also when it fails, and a line that is posted
+    while the agent waits is read at most 55 minutes later. A background command of
+    the agent does not hold the turn back. A turn that runs holds it back until its
+    end, and a turn that waits has the lines itself. The time is under one hour, so
+    that a prompt cache that lives for one hour is still warm.
   - The seat's client says whether the agent is a coordinator now, which lines it
     gets and how many (`aweb coordinators unread --json`), and keeps how far the
     agent read. The lines are read when the turn that had them ended with a

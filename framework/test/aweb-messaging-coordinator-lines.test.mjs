@@ -112,7 +112,8 @@ test("lines wait for the next turn until 55 minutes passed since the last one en
   clock.now += 600_000;
   lines.ended();
   clock.now += LINES_REST_MS - 1;
-  assert.equal(lines.rested(), false, "a turn ended, with a result or not: the time begins again");
+  lines.ended(true);
+  assert.equal(lines.rested(), false, "a turn that the bridge gave ended, with a result or not: the time begins again, and not at one of Claude's own");
   clock.now += 1;
   assert.equal(lines.rested(), true);
 });

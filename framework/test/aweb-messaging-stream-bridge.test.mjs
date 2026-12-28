@@ -3836,6 +3836,26 @@ test("a turn that runs gets no turn of lines beside it or right after it: the 55
   assert.deepEqual(r.given, ["Go on.", restFrame(asLine("update", "One"))], r.shown);
 });
 
+test("a turn that Claude starts by itself does not put the lines off: the 55 minutes count from the last turn that the bridge gave", async (t) => {
+  const dir = coordinatorHome(t), skip = { ms: 0 };
+  const during = async ({ shown, stop }) => {
+    await once(() => askedLines(dir).length >= 2);
+    posts(dir, "update", "One");
+    skip.ms += LATER / 2;
+    await someLooks();
+    writeFileSync(join(dir, "own-turn"), "");
+    await once(() => ended(dir) === 2);
+    await someLooks();
+    assert.equal(existsSync(join(dir, "claude-turns.jsonl")), false, shown());
+    skip.ms += LATER / 2;
+    await once(() => readMark(dir));
+    stop();
+  };
+  const own = { steps: [START], after: [{ until: "own-turn" }, { line: INIT }, START, text(0, "A timer of mine ended."), { line: RESULT }] };
+  const r = await bridge(t, { dir, skip, linesLookMs: LOOK, own, turns: [[START], [START]], during });
+  assert.deepEqual(r.given, [restFrame(asLine("update", "One"))], r.shown);
+});
+
 test("a turn of lines that fails is no storm: the next one comes after 55 minutes more, and a restart starts none before its own 55", async (t) => {
   const dir = coordinatorHome(t), skip = { ms: 0 };
   posts(dir, "update", "One");

@@ -289,11 +289,17 @@ The bridge runs `unread`, and gives the lines in one block:
   bridge runs, one question starts one turn at most. A question older than 24
   hours starts none: it arrives like the other lines.
 - **Lines that wait get a turn of their own.** The bridge counts from the end of
-  the agent's last turn, also one that ended in an error, and from its own start.
-  At 55 minutes, and each 55 minutes after that, it looks: when a line is unread
-  and no turn runs or waits, it gives one turn that has the lines and nothing
-  else. So a coordinator that waits needs no timer to read the channel. The time
-  is under one hour, so that a prompt cache that lives for one hour is still warm.
+  the last turn that it gave, also one that ended in an error, and from its own
+  start. At 55 minutes, and each 55 minutes after that, it looks: when a line is
+  unread and no turn runs or waits, it gives one turn that has the lines and
+  nothing else. So a coordinator that waits needs no timer to read the channel.
+  The time is under one hour, so that a prompt cache that lives for one hour is
+  still warm.
+- **How old a line can be when it is read:** one that is posted while the agent
+  waits, 55 minutes. One that is posted while a turn runs is read at most 55
+  minutes after the end of that turn. A new start of the bridge begins the count
+  again, and when the turn of the lines ends in an error, they come again 55
+  minutes later.
 - **They count as read when that turn ended with a result.** After an error or a
   crash, the next turn has them again.
 - **The block says what they are:** who wrote each line and when, and that a line
@@ -305,7 +311,7 @@ The bridge runs `unread`, and gives the lines in one block:
 
 | What is posted | Turns that it starts |
 |---|---|
-| `took`, `done`, an update, a decision | none at once. For each other coordinator that gets lines by itself and has no turn for 55 minutes: one, with every line that waits |
+| `took`, `done`, an update, a decision | none at once. For each other coordinator that gets lines by itself and is given no other turn for 55 minutes: one, with every line that waits |
 | nothing | none |
 | a question | at most one for each other coordinator that gets lines by itself |
 | several questions while a turn runs | one, together, after that turn |
