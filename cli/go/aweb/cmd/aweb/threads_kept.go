@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -30,15 +31,16 @@ const (
 	keptThreadLife = 24 * time.Hour
 )
 
-// settledAfter is how old a thread's newest activity is before its count is
-// kept. A mail can be stored a moment after one with a later time, and then it
-// does not change the row. A test of threads that were just made sets it.
+// settledAfter is longer than any send takes. The service gives a mail its time
+// before it stores it, so a mail can come after one with a later time, and then
+// it does not change the row. So a count is kept only when the thread's newest
+// activity is this old. A test of threads that were just made sets it.
 var settledAfter = 2 * time.Minute
 
 // threadMark is what a thread's row says of its mail. A new mail changes it,
 // but a quiet line that the service points at for no key: `starting: ` and
-// `thinking: ` count for nothing, and `state: read` only ends the turn on a
-// message of the person, and no thread with such a message is kept.
+// `thinking: ` count for nothing, and the agent's own `state: read` takes the
+// count out of the file (SendMessageByIdentity).
 type threadMark struct {
 	LastMessageAt  string `json:"last_message_at"`
 	NewestLineAt   string `json:"newest_line_at,omitempty"`
@@ -100,13 +102,97 @@ func keepThread(item mailThreadItem, readAt time.Time) (kept keptThread, ok bool
 	return kept, reflect.DeepEqual(&same, kept.counted(same.id, same.title))
 }
 
-// keptThreads is the file. What another agent, another person or another build
-// of the client counted is not taken.
+// keptThreads is the file. The counts of another agent, person, service or build
+// of the client are not taken.
 type keptThreads struct {
 	Client  string                `json:"client"`
+	Service string                `json:"service"`
 	Agent   string                `json:"agent"`
 	Person  string                `json:"person"`
 	Threads map[string]keptThread `json:"threads"`
+	// Received is, of each thread that the agent sent a `state: read` to, the
+	// time from which a count of it has that mail.
+	Received map[string]time.Time `json:"received,omitempty"`
+}
+
+// readKeptThreads is the file of the seat in home, with what is not too old. One
+// that is not there, or that cannot be read, holds nothing.
+func readKeptThreads(home string, now time.Time) keptThreads {
+	var file keptThreads
+	data, err := os.ReadFile(standinghome.BesidePath(home, keptThreadsFile))
+	if err != nil || json.Unmarshal(data, &file) != nil {
+		file = keptThreads{}
+	}
+	maps.DeleteFunc(file.Threads, func(_ string, kept keptThread) bool {
+		age := now.Sub(kept.ReadAt)
+		return age < 0 || age >= keptThreadLife
+	})
+	maps.DeleteFunc(file.Received, func(_ string, at time.Time) bool { return now.Sub(at) >= keptThreadLife })
+	return file
+}
+
+// changeKeptThreads writes the file again as change leaves it. The lock makes
+// two commands at one time do it one after the other, so that neither loses what
+// the other wrote. A file that cannot be written is removed: what it holds may
+// be wrong after the change. Neither is a fault of the command.
+func changeKeptThreads(home string, change func(*keptThreads)) {
+	path := standinghome.BesidePath(home, keptThreadsFile)
+	if lock, err := awconfig.LockExclusive(path + ".lock"); err == nil {
+		defer lock.Close()
+	}
+	file := readKeptThreads(home, time.Now())
+	change(&file)
+	data, err := json.Marshal(file)
+	if err == nil {
+		err = standinghome.WriteBeside(home, keptThreadsFile, data)
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+}
+
+// takeFor makes file the one of reader: the counts of any other go, since they
+// can be of other mail, or have a field that this build does not know. The times
+// in Received stay.
+func (file *keptThreads) takeFor(reader keptThreads) {
+	if file.Client != reader.Client || file.Service != reader.Service || file.Agent != reader.Agent || file.Person != reader.Person {
+		reader.Received = file.Received
+		*file = reader
+	}
+	if file.Threads == nil {
+		file.Threads = map[string]keptThread{}
+	}
+	if file.Received == nil {
+		file.Received = map[string]time.Time{}
+	}
+}
+
+// keptReader names who keeps counts, with none yet.
+func keptReader(c messaging, person string) keptThreads {
+	return keptThreads{Client: strings.TrimSpace(displayVersion() + " " + commit), Service: c.Service.Base, Agent: c.identity().id(), Person: person}
+}
+
+// keepsCounts reports whether a home is an agent's: only there are counts kept.
+func keepsCounts(home standinghome.Home) bool {
+	record, err := agentRecordOf(home)
+	return err == nil && record != nil
+}
+
+// SendMessageByIdentity is the client's own, for each mail that a command sends
+// into a thread. A `state: read` is the one mail that can change a count and
+// that the thread's row does not show. So it takes the thread's count out of the
+// file, and keeps out one that began to be read before the mail is there. That
+// is written before the send: a command that ends in the middle of it leaves no
+// count that lacks the mail.
+func (m messaging) SendMessageByIdentity(ctx context.Context, req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+	if line := req.ThreadLine; line != nil && line.Key == awid.LineState && line.Value != nil && *line.Value == awid.LineRead && keepsCounts(m.Home) {
+		changeKeptThreads(m.Home.Root, func(file *keptThreads) {
+			file.takeFor(keptReader(m, file.Person))
+			delete(file.Threads, req.ConversationID)
+			file.Received[req.ConversationID] = time.Now().Add(settledAfter)
+		})
+	}
+	return m.Client.SendMessageByIdentity(ctx, req)
 }
 
 // threadCounts counts the threads that a walk finds, for one command.
@@ -129,46 +215,29 @@ type threadCounts struct {
 // Only the seat of an agent with a record keeps counts, and only where the
 // person is known.
 func newThreadCounts(c messaging, person, root, parent string) *threadCounts {
-	t := &threadCounts{c: c, person: person, now: time.Now(), read: map[string]keptThread{}, parents: map[string]string{root: parent}}
-	t.kept = keptThreads{Client: strings.TrimSpace(displayVersion() + " " + commit), Agent: c.identity().id(), Person: person}
-	if record, err := agentRecordOf(c.Home); err == nil && record != nil && person != "" {
+	t := &threadCounts{c: c, person: person, now: time.Now(), read: map[string]keptThread{}, parents: map[string]string{root: parent}, kept: keptReader(c, person)}
+	if person != "" && keepsCounts(c.Home) {
 		t.home = c.Home.Root
-		t.kept.Threads = t.load()
+		file := readKeptThreads(t.home, t.now)
+		file.takeFor(t.kept)
+		t.kept = file
 	}
 	return t
 }
 
-// load is what the file holds for this agent, person and client. A file that is
-// not there, or that cannot be read, holds nothing: the threads are then read.
-func (t *threadCounts) load() map[string]keptThread {
-	var file keptThreads
-	data, err := os.ReadFile(standinghome.BesidePath(t.home, keptThreadsFile))
-	if err != nil || json.Unmarshal(data, &file) != nil || file.Client != t.kept.Client || file.Agent != t.kept.Agent || file.Person != t.kept.Person {
-		return nil
-	}
-	maps.DeleteFunc(file.Threads, func(_ string, kept keptThread) bool {
-		age := t.now.Sub(kept.ReadAt)
-		return age < 0 || age >= keptThreadLife
-	})
-	return file.Threads
-}
-
-// save keeps what was read. Of two commands at one time, the last one writes the
-// file, whole; what it does not hold of the other is read again. A file that
-// cannot be written keeps nothing, and is no fault of the command.
+// save keeps what was read.
 func (t *threadCounts) save() {
-	maps.DeleteFunc(t.read, func(_ string, kept keptThread) bool { return t.newest.Sub(kept.Row.activity()) < settledAfter })
 	if t.home == "" || len(t.read) == 0 {
 		return
 	}
-	file := t.kept
-	if file.Threads = t.load(); file.Threads == nil {
-		file.Threads = map[string]keptThread{}
-	}
-	maps.Copy(file.Threads, t.read)
-	if data, err := json.Marshal(file); err == nil {
-		_ = standinghome.WriteBeside(t.home, keptThreadsFile, data)
-	}
+	changeKeptThreads(t.home, func(file *keptThreads) {
+		file.takeFor(keptReader(t.c, t.person))
+		for id, kept := range t.read {
+			if !kept.ReadAt.Before(file.Received[id]) {
+				file.Threads[id] = kept
+			}
+		}
+	})
 }
 
 // count is each thread of page with its count, in the page's order. A thread
@@ -196,7 +265,7 @@ func (t *threadCounts) count(ctx context.Context, page *awid.ConversationsRespon
 			item.counted = countedThreadOf(item.ConversationID, item.Title, item.mail, item.Thread, t.person, t.c.identity(), t.now)
 			item.withPerson = personInThread(item.mail, t.person)
 		}
-		if kept, ok := keepThread(item, t.now); ok {
+		if kept, ok := keepThread(item, t.now); ok && t.newest.Sub(kept.Row.activity()) >= settledAfter {
 			t.read[item.ConversationID] = kept
 		}
 		items[places[i]] = item

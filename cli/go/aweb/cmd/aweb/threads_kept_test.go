@@ -25,8 +25,12 @@ type keptWorld struct {
 	threadService
 	key           ed25519.PrivateKey
 	agent, person string
-	began         time.Time
-	client        *awid.Client
+	// personKey signs the person's mails, where person is its did:key.
+	personKey ed25519.PrivateKey
+	// made is how many mails were made.
+	made   int
+	began  time.Time
+	client *awid.Client
 }
 
 func newKeptWorld(t *testing.T) *keptWorld {
@@ -45,41 +49,76 @@ func newKeptWorld(t *testing.T) *keptWorld {
 
 func threadID(n int) string { return fmt.Sprintf("%08d-2222-4333-8444-555555555555", n) }
 
-func (w *keptWorld) at(minute int) string {
-	return w.began.Add(time.Duration(minute) * time.Minute).Format(time.RFC3339)
+// madeMail is a mail that a test puts into a thread: of the agent, or of its
+// person, at a time after began.
+type madeMail struct {
+	after      time.Duration
+	fromPerson bool
+	to, body   string
+	act        *awid.ThreadAct
+	line       *awid.ThreadLine
 }
 
-// say adds a mail of the agent to the thread n, and moves its row. The row of a
-// new thread names to as the other party.
+// say adds a mail of the agent to the thread n. The row of a new thread names to
+// as the other party.
 func (w *keptWorld) say(t *testing.T, n, minute int, to, body string) {
 	t.Helper()
-	id := threadID(n)
-	env := &awid.MessageEnvelope{FromDID: w.agent, ToDID: to, ToStableID: to, Type: "mail", Subject: fmt.Sprintf("Title %d", n), Body: body,
-		Timestamp: w.at(minute), MessageID: fmt.Sprintf("%08d-%04d-4333-8444-666666666666", n, minute), ConversationID: id}
-	signature, err := awid.SignMessage(w.key, env)
-	if err != nil {
-		t.Fatal(err)
+	w.put(t, n, madeMail{after: time.Duration(minute) * time.Minute, to: to, body: body})
+}
+
+// put adds mail to the thread n, in the order of the times, and changes the
+// thread's row as the service does. A mail with a typed line is quiet: it does
+// not move the row's last mail, and the row points at it, but for a `state:
+// read`, a `thinking: ` and a `starting: ` line.
+func (w *keptWorld) put(t *testing.T, n int, mail madeMail) string {
+	t.Helper()
+	id, key, from, to, alias := threadID(n), w.key, w.agent, mail.to, "sam"
+	if mail.fromPerson {
+		key, from, to, alias = w.personKey, w.person, w.agent, "pat"
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.mails[id] = append(w.mails[id], awid.InboxMessage{MessageID: env.MessageID, ConversationID: id, FromDID: w.agent, ToDID: to, ToStableID: to, Subject: env.Subject, Body: body,
-		CreatedAt: env.Timestamp, Signature: signature, SigningKeyID: w.agent, SignedPayload: awid.CanonicalJSON(env),
-		SenderMembership: &awid.SenderMembership{TeamID: "crew:acme.com", State: "active", MemberDIDKey: w.agent, MemberAlias: "sam"}})
-	for i := range w.listed {
-		if w.listed[i].ConversationID == id {
-			w.listed[i].LastMessageAt = env.Timestamp
-			return
-		}
+	w.made++
+	env := &awid.MessageEnvelope{FromDID: from, ToDID: to, ToStableID: to, Type: "mail", Subject: fmt.Sprintf("Title %d", n), Body: mail.body, ThreadAct: mail.act, ThreadLine: mail.line,
+		Timestamp: w.began.Add(mail.after).Format(time.RFC3339Nano), MessageID: fmt.Sprintf("%08d-%04d-4333-8444-666666666666", n, w.made), ConversationID: id}
+	signature, err := awid.SignMessage(key, env)
+	if err != nil {
+		t.Fatal(err)
 	}
-	row := indexRow(id, threadIdentity{did: w.agent}, threadIdentity{stableID: to})
-	row.Title, row.FirstMessageID, row.LastMessageAt = env.Subject, env.MessageID, env.Timestamp
-	w.listed = append(w.listed, row)
+	row := awid.InboxMessage{MessageID: env.MessageID, ConversationID: id, FromDID: from, ToDID: to, ToStableID: to, Subject: env.Subject, Body: mail.body,
+		CreatedAt: env.Timestamp, Signature: signature, SigningKeyID: from, SignedPayload: awid.CanonicalJSON(env),
+		SenderMembership: &awid.SenderMembership{TeamID: "crew:acme.com", State: "active", MemberDIDKey: from, MemberAlias: alias}}
+	inOrder := func(a, b awid.InboxMessage) int { return syncTime(a.CreatedAt).Compare(syncTime(b.CreatedAt)) }
+	w.mails[id] = append(w.mails[id], row)
+	slices.SortStableFunc(w.mails[id], inOrder)
+	i := slices.IndexFunc(w.listed, func(item awid.ConversationItem) bool { return item.ConversationID == id })
+	if i < 0 {
+		item := indexRow(id, threadIdentity{did: w.agent}, threadIdentity{stableID: mail.to})
+		item.Title, item.FirstMessageID, item.LastMessageAt, item.ThreadLines = env.Subject, env.MessageID, env.Timestamp, &[]awid.InboxMessage{}
+		i, w.listed = len(w.listed), append(w.listed, item)
+	}
+	item := &w.listed[i]
+	switch line := mail.line; {
+	case line == nil:
+		if syncTime(env.Timestamp).After(syncTime(item.LastMessageAt)) {
+			item.LastMessageAt = env.Timestamp
+		}
+	case line.Key == awid.LineThinking || line.Key == awid.LineStarting || line.Answers != "":
+	default:
+		lines := slices.DeleteFunc(slices.Clone(*item.ThreadLines), func(old awid.InboxMessage) bool { return old.ThreadLine().Key == line.Key && inOrder(old, row) <= 0 })
+		if !slices.ContainsFunc(lines, func(old awid.InboxMessage) bool { return old.ThreadLine().Key == line.Key }) {
+			lines = append(lines, row)
+			slices.SortStableFunc(lines, inOrder)
+		}
+		item.ThreadLines = &lines
+	}
+	return env.MessageID
 }
 
 // messaging is the agent's client in the seat of home, for one command.
 func (w *keptWorld) messaging(home standinghome.Home) messaging {
 	agent, valid := string(awid.IDCertificateKindAgent), true
-	return messaging{Client: &aweb.Client{Client: w.client}, Home: home, personCache: &personIDCache{done: true, id: w.person},
+	return messaging{Client: &aweb.Client{Client: w.client}, Home: home, Service: standinghome.Service{Base: "https://aweb.test"}, personCache: &personIDCache{done: true, id: w.person},
 		parentStatus: &parentStatus{self: &parentSelf{who: whoAnswer{ID: w.agent, IDChainResult: awid.IDChainResult{Kind: &agent, IdentityValid: &valid, HumanID: &w.person}}, since: time.Now()}}}
 }
 
@@ -112,11 +151,13 @@ func (w *keptWorld) reads(t *testing.T) map[int]int {
 	return reads
 }
 
+// points is a list with one point that is not done.
+const points = "points: One to go\n<items boxes>\n  <item>The list</item>\n</items>"
+
 // The threads of the test: 1 is the oldest, 2 and 3 are under it, 4 is under 2,
 // 5 is beside them, 6 is with another agent, and 7 is an hour newer than all.
 func (w *keptWorld) seven(t *testing.T) {
 	t.Helper()
-	const points = "points: One to go\n<items boxes>\n  <item>The list</item>\n</items>"
 	w.say(t, 1, 0, w.person, "I start.")
 	w.say(t, 2, 1, w.person, "parent: "+threadID(1))
 	w.say(t, 3, 2, w.person, "parent: "+threadID(1))
@@ -165,48 +206,166 @@ func TestACardReadsAnUnchangedThreadOneTime(t *testing.T) {
 		t.Errorf("the threads after the point is done: %+v; want 2 closed", card.Threads)
 	}
 	// A quiet line does not move the thread's last mail.
-	w.say(t, 5, 80, w.person, "parent: "+threadID(3))
+	w.put(t, 5, madeMail{after: 80 * time.Minute, to: w.person, body: "parent: " + threadID(3), line: &awid.ThreadLine{Key: awid.LineParent, Value: awid.LineValue(threadID(3))}})
 	w.say(t, 7, 90, w.person, "More news.")
-	w.mu.Lock()
-	for i := range w.listed {
-		if row := &w.listed[i]; row.ConversationID == threadID(5) {
-			row.LastMessageAt, row.ThreadLines = w.at(5), &[]awid.InboxMessage{w.mails[threadID(5)][1]}
-		}
-	}
-	w.mu.Unlock()
 	same("a quiet line in 5", map[int]int{1: 1, 4: 1, 5: 1, 7: 1})
 	same("again after the line", map[int]int{1: 1, 7: 1})
 
-	// What is kept holds for one build, one agent and one person, for a day.
-	path := standinghome.BesidePath(home.Root, keptThreadsFile)
-	for _, change := range []func(*keptThreads){
-		func(f *keptThreads) { f.Client = "aweb of before" },
-		func(f *keptThreads) { f.Agent = "did:aw:other" },
-		func(f *keptThreads) { f.Person = "did:aw:other" },
-		func(f *keptThreads) {
-			for id, kept := range f.Threads {
-				kept.ReadAt = kept.ReadAt.Add(-keptThreadLife)
-				f.Threads[id] = kept
-			}
-		},
-	} {
-		var file keptThreads
-		data, err := os.ReadFile(path)
-		if err != nil || json.Unmarshal(data, &file) != nil || len(file.Threads) != 4 {
-			t.Fatalf("what is kept: %v, %s", err, data)
-		}
-		change(&file)
-		if data, err = json.Marshal(file); err != nil || os.WriteFile(path, data, 0o600) != nil {
-			t.Fatal(err)
-		}
-		same("what another counted", map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1})
+	// A new thread under one that was not read again counts in it.
+	w.say(t, 8, 100, w.person, "parent: "+threadID(3))
+	w.say(t, 8, 101, w.person, points)
+	if card := same("a new thread under 3", map[int]int{1: 1, 7: 1, 8: 1}); len(card.Threads) != 2 || !*card.Threads[1].Open {
+		t.Errorf("the threads: %+v; want 3 open by the point in 8", card.Threads)
 	}
-	if err := os.WriteFile(path, []byte("no JSON"), 0o600); err != nil {
+}
+
+// Whether the Task of a thread is in progress, and whether an agent for it runs,
+// is in no mail. So a card reads both each time, also of a thread that it does
+// not read again.
+func TestACardReadsTasksAndAgentsEachTime(t *testing.T) {
+	w := newKeptWorld(t)
+	w.seven(t)
+	w.say(t, 5, 8, w.person, "parent: "+threadID(1))
+	w.say(t, 5, 9, w.person, "task: task-1")
+	o := newCoordinatorsOrg(t, "")
+	record := leadRecord()
+	record["workspace"] = map[string]any{"deployment": o.folder}
+	home := agentSeat(t, record)
+	for i, state := range []string{"in_progress", "done"} {
+		o.nameTaskReader(t, taskReaderScript(t, `echo '{"kind":"task","name":"The count","state":"`+state+`","waitsForPerson":false,"reason":null}'`))
+		dev := row("dev", []string{"working", "stopped"}[i])
+		dev["forThread"] = map[string]any{"conversationId": threadID(3)}
+		o.answer(t, "rows", []any{dev})
+		card, reads := w.card(t, home, 1)
+		open := map[string]bool{}
+		for _, thread := range card.Threads {
+			open[thread.ConversationID] = *thread.Open
+		}
+		if want := map[string]bool{threadID(2): true, threadID(3): i == 0, threadID(5): i == 0}; !maps.Equal(open, want) {
+			t.Errorf("the Task is %s: the threads %v; want %v", state, open, want)
+		}
+		if i == 1 && !maps.Equal(reads, map[int]int{1: 1, 7: 1}) {
+			t.Errorf("the whole reads %v; want none of 3 and 5", reads)
+		}
+	}
+}
+
+// The file holds for one build, one service, one agent and one person, for a
+// day. Where it does not, and where it cannot be read whole, each thread is read.
+func TestWhatIsKeptHoldsForOneReader(t *testing.T) {
+	w := newKeptWorld(t)
+	w.seven(t)
+	home := agentSeat(t, leadRecord())
+	card, all := w.card(t, home, 1)
+	if want := map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1}; !maps.Equal(all, want) {
+		t.Fatalf("the whole reads of the first card %v; want %v", all, want)
+	}
+	path := standinghome.BesidePath(home.Root, keptThreadsFile)
+	whole, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	same("a file that is broken", map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1})
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the file: %v, %v; want it private", info, err)
+	}
+	changed := func(change func(*keptThreads)) string {
+		var file keptThreads
+		if err := json.Unmarshal(whole, &file); err != nil || len(file.Threads) != 4 {
+			t.Fatalf("what is kept: %v, %s", err, whole)
+		}
+		change(&file)
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	aged := func(by time.Duration) func(*keptThreads) {
+		return func(file *keptThreads) {
+			for id, kept := range file.Threads {
+				kept.ReadAt = kept.ReadAt.Add(-by)
+				file.Threads[id] = kept
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		file string
+		want map[int]int
+	}{
+		"as it was":               {string(whole), map[int]int{1: 1, 7: 1}},
+		"of an hour ago":          {changed(aged(time.Hour)), map[int]int{1: 1, 7: 1}},
+		"of a day ago":            {changed(aged(keptThreadLife)), all},
+		"of a time to come":       {changed(aged(-time.Hour)), all},
+		"of another build":        {changed(func(f *keptThreads) { f.Client = "aweb of before" }), all},
+		"of another service":      {changed(func(f *keptThreads) { f.Service = "https://aweb.example" }), all},
+		"of another agent":        {changed(func(f *keptThreads) { f.Agent = "did:aw:other" }), all},
+		"of another person":       {changed(func(f *keptThreads) { f.Person = "did:aw:other" }), all},
+		"written half":            {string(whole[:len(whole)/2]), all},
+		"empty":                   {"", all},
+		"no JSON":                 {"no JSON", all},
+		"JSON that is not a file": {`["threads"]`, all},
+		"a thread that is none":   {strings.Replace(string(whole), `"row":{`, `"row":"{`, 1), all},
+	} {
+		if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		again, reads := w.card(t, home, 1)
+		if !maps.Equal(reads, c.want) || !reflect.DeepEqual(again, card) {
+			t.Errorf("a file %s: the whole reads %v; want %v, and the card\n%+v\nwhich was\n%+v", name, reads, c.want, again, card)
+		}
+		if _, reads := w.card(t, home, 1); !maps.Equal(reads, map[int]int{1: 1, 7: 1}) {
+			t.Errorf("after a file %s: the whole reads %v; want what the card before kept", name, reads)
+		}
+	}
+}
+
+// A receipt is the one mail that can change a count and moves no row. So it
+// takes the count of its thread out of the file, and keeps out one that a
+// command began to read before it, also when nobody knows whether it was sent.
+func TestAReceiptTakesTheCountOut(t *testing.T) {
+	w := newKeptWorld(t)
+	w.seven(t)
+	home := agentSeat(t, leadRecord())
+	w.card(t, home, 1)
+	keptNow := func() []string {
+		return slices.Sorted(maps.Keys(newThreadCounts(w.messaging(home), w.person, "root", "").kept.Threads))
+	}
+	send := func(n int, body string, line *awid.ThreadLine) {
+		t.Helper()
+		if _, err := w.messaging(home).SendMessageByIdentity(t.Context(), &awid.SendMessageRequest{ConversationID: threadID(n), Body: body, ThreadLine: line}); err == nil {
+			t.Fatal("the test's service took a mail")
+		}
+	}
+	four := []string{threadID(2), threadID(3), threadID(4), threadID(5)}
+	send(3, "Some words.", nil)
+	if got := keptNow(); !slices.Equal(got, four) {
+		t.Fatalf("kept after plain words: %v; want %v", got, four)
+	}
+	begun := newThreadCounts(w.messaging(home), w.person, "root", "")
+	begun.read = begun.kept.Threads
+	send(3, "state: read", readReceipt("state: read", threadID(0)))
+	want := slices.Delete(slices.Clone(four), 1, 2)
+	if got := keptNow(); !slices.Equal(got, want) {
+		t.Errorf("kept after a receipt in 3: %v; want %v", got, want)
+	}
+	begun.save()
+	if got := keptNow(); !slices.Equal(got, want) {
+		t.Errorf("kept after a command that began before the receipt: %v; want %v", got, want)
+	}
+	if err := os.WriteFile(standinghome.BesidePath(home.Root, keptThreadsFile), []byte(`{"client":"aweb to come","threads":{"a":{}},"more":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(3, "state: read", readReceipt("state: read", threadID(0)))
+	begun.save()
+	if got := keptNow(); !slices.Equal(got, want) {
+		t.Errorf("kept after a receipt over another build's file: %v; want %v", got, want)
+	}
+	// A home of no agent keeps nothing, and a receipt writes nothing there.
+	plain := standinghome.Home{Root: filepath.Join(t.TempDir(), "home")}
+	home = plain
+	send(3, "state: read", readReceipt("state: read", threadID(0)))
+	if _, err := os.Stat(standinghome.BesidePath(plain.Root, keptThreadsFile)); !os.IsNotExist(err) {
+		t.Errorf("the file of no agent: %v; want none", err)
 	}
 }
 
@@ -315,24 +474,28 @@ func TestWithoutPerson(t *testing.T) {
 	}
 }
 
-// Commands that keep their counts at one time leave a whole file.
+// Commands that keep their counts at one time lose nothing of each other, nor of
+// a receipt that comes between them.
 func TestCountsKeptAtOneTime(t *testing.T) {
 	w := newKeptWorld(t)
 	home := agentSeat(t, leadRecord())
+	const commands = 12
 	var all sync.WaitGroup
-	for i := range 8 {
+	for i := range commands {
+		counts := newThreadCounts(w.messaging(home), w.person, "root", "")
+		counts.read[threadID(i)] = keptThread{ReadAt: counts.now, Task: "task-1"}
+		counts.read[threadID(commands)] = keptThread{ReadAt: counts.now}
+		all.Go(counts.save)
 		all.Go(func() {
-			counts := newThreadCounts(w.messaging(home), w.person, "root", "")
-			counts.read[threadID(i)], counts.newest = keptThread{ReadAt: counts.now, Task: "task-1"}, w.began
-			counts.save()
+			_, _ = w.messaging(home).SendMessageByIdentity(t.Context(), &awid.SendMessageRequest{ConversationID: threadID(commands + i%2), Body: "state: read", ThreadLine: readReceipt("state: read", threadID(0))})
 		})
 	}
 	all.Wait()
-	kept := newThreadCounts(w.messaging(home), w.person, "root", "").kept.Threads
-	if len(kept) == 0 {
-		t.Fatal("nothing was kept")
+	kept := newThreadCounts(w.messaging(home), w.person, "root", "").kept
+	if len(kept.Threads) != commands || len(kept.Received) != 2 {
+		t.Fatalf("kept %d threads and %d receipts; want %d and 2: %+v", len(kept.Threads), len(kept.Received), commands, kept)
 	}
-	for id, thread := range kept {
+	for id, thread := range kept.Threads {
 		if thread.Task != "task-1" {
 			t.Errorf("%s: %+v", id, thread)
 		}
