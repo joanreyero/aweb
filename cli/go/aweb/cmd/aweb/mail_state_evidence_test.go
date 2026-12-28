@@ -173,6 +173,8 @@ func TestThreadStateFromSummary(t *testing.T) {
 		{"dropped by the person's resolve", []awid.InboxMessage{ask, resolve}, "resolved by resolve; ask dropped"},
 		{"answered, then resolved", []awid.InboxMessage{ask, answer, asked}, "resolved by resolve; ask answered"},
 		{"resolved with no question", []awid.InboxMessage{first, resolve}, "resolved by resolve"},
+		{"an encrypted first mail: a row carries no line of its thread", []awid.InboxMessage{sealedMailOf("first", agent, person, "Sealed words.")}, ""},
+		{"a resolve after an encrypted first mail", []awid.InboxMessage{sealedMailOf("first", agent, person, "Sealed words."), resolve}, ""},
 		{"a resolve with no mail that shows its pair", []awid.InboxMessage{resolve}, ""},
 		{"a resolve whose first mail is another pair's", []awid.InboxMessage{threadMailOf("first", other, agent, awid.ThreadAct{}), resolve}, ""},
 		{"two ordinary mails stand for nothing", []awid.InboxMessage{first, with(first, awid.Verified), resolve, threadMailOf("more", agent, person, awid.ThreadAct{})}, ""},
