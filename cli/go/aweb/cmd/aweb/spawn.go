@@ -56,7 +56,9 @@ var frameworkVerbs = map[string]string{
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
+	// Its contract is framework/docs/execution-targets.md, "Restart with the conversation".
+	"restart": "Start an agent's program again, with its conversation",
+	"retire":  "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
 	// Only the subcommands in frameworkSubcommands are handed over.
 	"session":     "Type a line into an agent's session, or inspect the session",
 	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
@@ -128,6 +130,9 @@ func newFrameworkCommand(verb string) *cobra.Command {
 	}
 }
 
+// retireAgentEnv names to the framework the agent whose run may be ended.
+const retireAgentEnv = "AWEB_RETIRE_AGENT"
+
 // dispatchFrameworkCommand runs args as a framework command when its first
 // non-flag argument names one. aweb reads its own flags before the verb, as
 // for an installed app; the framework receives every argument after it,
@@ -157,6 +162,9 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		}
 		return 0, true, nil
 	}
+	if err := os.Unsetenv(retireAgentEnv); err != nil {
+		return 1, true, err
+	}
 	if globals.identityHome != nil {
 		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
 			len(frameworkArgs) == 0 || frameworkArgs[0] == "" || strings.HasPrefix(frameworkArgs[0], "-") ||
@@ -170,8 +178,16 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		if err != nil {
 			return 1, true, err
 		}
-		if err := keepResidentPlace(home, &awid.NetTXTResolver{}); err != nil {
+		agent, err := keepResidentPlace(home, &awid.NetTXTResolver{})
+		if err != nil {
 			return 1, true, err
+		}
+		if verb == "retire" {
+			// The framework ends this agent's run and no other's
+			// (framework/bin/oats.mjs refuseAnotherAgent).
+			if err := os.Setenv(retireAgentEnv, agent); err != nil {
+				return 1, true, err
+			}
 		}
 	} else {
 		// An agent started on a machine since removed: aweb says so before
@@ -186,7 +202,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			}
 		}
 	}
-	if verb == "spawn" || verb == "start" {
+	if verb == "spawn" || verb == "start" || verb == "restart" {
 		sayOrganizationKeysTracked(root.ErrOrStderr())
 	}
 	if verb == "spawn" {
