@@ -1001,7 +1001,9 @@ Its limits:
   many background commands and monitors Claude lists
   (`background_tasks_changed`), how many timers the agent set and did not delete
   (`CronCreate`, `CronDelete`), and when it asked to be woken
-  (`ScheduleWakeup`). A command or a subagent that goes to the background with no
+  (`ScheduleWakeup`). A timer for one time counts until it ran: a turn of
+  Claude's own starts after its time. One whose time Claude did not say goes on
+  counting. A command or a subagent that goes to the background with no
   such list makes that number unknown; one that its call waits for does not count
   (`is_backgrounded` in `task_started`). It writes what each of them is too, for
   the notice of the restart: a timer's time and the first 200 characters of its

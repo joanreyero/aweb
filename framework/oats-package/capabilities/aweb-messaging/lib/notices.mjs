@@ -153,6 +153,19 @@ export class RunnerRecord {
     this.save();
   }
 
+  /** Claude starts a turn of its own now. A timer that runs starts one, so one for one time (and a wake-up) whose
+   *  time has come ran, and waits no more. One that came due while a turn ran starts its own turn after that one, and
+   *  waits until then. A timer with no known time goes on counting: unknown is not quiet. */
+  ownTurn() {
+    const { waits, own } = this.value, now = this.now(), due = (one) => Date.parse(one?.at) <= now;
+    const left = own.timers.filter((timer) => !(timer.once && due(timer))), ran = own.timers.length - left.length;
+    if (!ran && !due(own.wake)) return;
+    waits.timers = Math.max(0, waits.timers - ran);
+    own.timers = left;
+    if (due(own.wake)) own.wake = null;
+    this.save();
+  }
+
   /** Whether the rules that Claude got at its start are not the bridge's rules now. */
   oldRules(old) {
     if (old === Boolean(this.value.oldRules)) return;

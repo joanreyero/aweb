@@ -23,3 +23,7 @@
   line and then ended with exit 0 and `already_current`. Now it ends with the
   error `refresh_client_stays`, the reason, and the word that nothing moved
   ([The agent's client moves with `aweb.messaging`](../upgrading.md#the-agents-client-moves-with-awebmessaging)).
+- **A timer for one time that ran does not hold up a restart.** It went on
+  counting as a timer of the agent, so the agent was never quiet, and got its
+  restart only after a day. Now it counts until it ran
+  ([The quiet restart](../upgrading.md#the-quiet-restart)).

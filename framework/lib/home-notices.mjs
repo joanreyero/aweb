@@ -86,18 +86,16 @@ function quoted(words, max = WORDS_SHOWN) {
 const isTime = (at) => typeof at === "string" && Number.isFinite(Date.parse(at));
 const BACKGROUND = { local_bash: "a command or a monitor in the background", local_agent: "an agent in the background" };
 /** What ended with the home's last program, as its runner's record says it (`own` in runner.json, or null for no
- *  record) → one line each; none when it knows nothing. A timer of one time, or a wake-up, whose time was over when
- *  the last turn began or ended has run, and is no more. */
+ *  record) → one line each; none when it knows nothing. */
 export function endedLines(runner) {
-  const { timers, wake, background } = runner?.own ?? {}, last = Date.parse(runner?.turn?.since);
+  const { timers, wake, background } = runner?.own ?? {};
   const list = (value) => (Array.isArray(value) ? value.filter(Boolean) : []);
-  const over = (at) => isTime(at) && Date.parse(at) <= last;
   const after = (words) => (words ? `: ${quoted(words)}` : "");
   return [
-    ...list(timers).filter((timer) => !(timer.once && over(timer.at))).map((timer) => (timer.once
+    ...list(timers).map((timer) => (timer.once
       ? `a timer for one time (CronCreate), ${isTime(timer.at) ? minute(timer.at) : `at ${quoted(timer.cron)}`}${after(timer.words)}`
       : `a timer (CronCreate), again and again at ${quoted(timer.cron)}${after(timer.words)}`)),
-    ...(wake && isTime(wake.at) && !over(wake.at) ? [`a wake-up (ScheduleWakeup), ${minute(wake.at)}${after(wake.words)}`] : []),
+    ...(wake && isTime(wake.at) ? [`a wake-up (ScheduleWakeup), ${minute(wake.at)}${after(wake.words)}`] : []),
     ...list(background).map((task) => `${BACKGROUND[task.kind] ?? "a task in the background"}${after(task.words)}`),
   ];
 }

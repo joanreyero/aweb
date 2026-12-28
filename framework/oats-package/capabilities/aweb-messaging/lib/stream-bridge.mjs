@@ -2136,7 +2136,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         runner.turn(true);
         waitForEcho();
         if (current?.given) current.passed = true;
-        else say("Claude started a turn of its own: its text reaches nobody");
+        else {
+          if (!stopping) runner.ownTurn();
+          say("Claude started a turn of its own: its text reaches nobody");
+        }
         return;
       }
       if (message.type === "result") {

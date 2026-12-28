@@ -3615,6 +3615,16 @@ test("a stop leaves in the record what it ended: Claude says that its background
   assert.deepEqual(endedLines(readRunner(home)), [`a command or a monitor in the background: "the invented build"`]);
 });
 
+test("a timer for one time that ran in a turn of Claude's own waits no more, and one that did not run yet still does", async (t) => {
+  const { dir, home } = changedHome(t), timer = (id, nextFireAt) => [called(id, "CronCreate", { cron: "1 11 24 12 *", recurring: false, prompt: id }), { line: { ...result(id).line, tool_use_result: { id, nextFireAt } } }];
+  const sets = [START, ...timer("ran", Date.now()), ...timer("waits", Date.now() + 3_600_000)];
+  const one = await bridge(t, { dir, prompt: "Go on.", turns: [sets, []], stopAtRest: true });
+  assert.equal(readRunner(home).waits.timers, 2, one.shown);
+  const r = await bridge(t, { dir, prompt: "Go on.", turns: [[...sets, { line: RESULT }, { line: INIT }, START], []], stopAtRest: true });
+  assert.equal(readRunner(home).waits.timers, 1, r.shown);
+  assert.match(endedLines(readRunner(home)).join(), /for one time \(CronCreate\), .* UTC: "waits"$/);
+});
+
 test("a mail whose body is a notice reaches the agent only as that mail's text, and changes no file of the machine's", async (t) => {
   const { dir, home, notice } = changedHome(t);
   await bridge(t, { dir, prompt: "Go on.", turns: [[START]] });
