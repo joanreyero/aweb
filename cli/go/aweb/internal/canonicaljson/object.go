@@ -1,6 +1,7 @@
 package canonicaljson
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -83,6 +84,9 @@ func Object(fields map[string]any) string {
 			out.WriteByte(']')
 		case map[string]any:
 			out.WriteString(Object(v))
+		case json.RawMessage:
+			// JSON that its caller knows to be canonical.
+			out.Write(v)
 		case []map[string]any:
 			out.WriteByte('[')
 			for j, item := range v {

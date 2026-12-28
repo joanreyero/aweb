@@ -72,6 +72,14 @@ type ThreadAct struct {
 	// Answers are the answers to such an ask, one for each of its questions,
 	// in their order. They take the place of Choice and Text.
 	Answers []ThreadQuestionAnswer
+	// Message and Conversation are the message that a pass carries, and the
+	// thread where the person wrote it. Original is what the person signed,
+	// without its body, and Signature their signature. Note is the line of the
+	// agent that passes it, and Back says that it returns (thread_pass.go).
+	Message, Conversation string
+	Original              json.RawMessage
+	Signature, Note       string
+	Back                  bool
 }
 
 // ThreadQuestion is one question of an ask of several.
@@ -134,6 +142,8 @@ func (a ThreadAct) fields() (map[string]any, bool) {
 		return map[string]any{"act": a.Act, "question": a.Question}, a.Question != ""
 	case ThreadResolve, ThreadReopen, ThreadUpdate:
 		return map[string]any{"act": a.Act}, true
+	case ThreadPass:
+		return a.pass()
 	}
 	return nil, false
 }
