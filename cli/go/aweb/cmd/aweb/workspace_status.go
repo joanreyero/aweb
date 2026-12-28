@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -21,6 +22,10 @@ import (
 // workspace_status_roster). aw's claims, reservation and coordination reads,
 // and its gone-workspace scan, supply no promised field and are not carried
 // (install eef15765).
+//
+// In the session of a permanent agent it answers the same, by the run's grant,
+// which the service lets read the team (coord.read): pi's extension asks it
+// who the agent is before it opens the agent's channel.
 
 type workspaceStatusOutput struct {
 	SelectedTeam string               `json:"selected_team"`
@@ -38,11 +43,15 @@ func newWorkspaceStatusCmd() *cobra.Command {
 		Short: "Show the selected team's roster from this home's service",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			home, err := selectedMessagingHome(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeWorkspaceStatus(cmd.Context(), home, limit)
+			team := ""
+			if home.State == standinghome.StateGrantSeat {
+				team = selectedTeam(cmd) // The grant is for one team, and refuses another.
+			}
+			out, err := executeWorkspaceStatus(cmd.Context(), home, team, limit)
 			if err != nil {
 				return err
 			}
@@ -57,48 +66,80 @@ func newWorkspaceStatusCmd() *cobra.Command {
 // team from its bound service, through the standing team client: the team,
 // the certificate, the key and the workspace record are those the home's one
 // locked reading checked with the binding.
-func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit int) (workspaceStatusOutput, error) {
+func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, team string, limit int) (workspaceStatusOutput, error) {
 	if limit <= 0 {
 		return workspaceStatusOutput{}, fmt.Errorf("--limit must be positive")
 	}
-	client, service, err := signedTeamClient(ctx, home, "", nil)
+	client, own, err := ownWorkspace(ctx, home, team)
 	if err != nil {
 		return workspaceStatusOutput{}, err
-	}
-	teamID := service.Team
-	selfID := ""
-	if membership := service.Workspace.Membership(teamID); membership != nil {
-		selfID = strings.TrimSpace(membership.WorkspaceID)
 	}
 
 	teamResp, err := client.WorkspaceTeam(ctx, aweb.WorkspaceTeamParams{
 		IncludePresence:          true,
-		AlwaysIncludeWorkspaceID: selfID,
+		AlwaysIncludeWorkspaceID: own.id,
 		Limit:                    limit,
 	})
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
 	var self aweb.WorkspaceInfo
-	team := make([]aweb.WorkspaceInfo, 0, len(teamResp.Workspaces))
+	others := make([]aweb.WorkspaceInfo, 0, len(teamResp.Workspaces))
 	for _, info := range teamResp.Workspaces {
-		if info.WorkspaceID == selfID {
+		if (own.id != "" && info.WorkspaceID == own.id) || (own.id == "" && info.Alias == own.recorded.Alias) {
 			self = info
 			continue
 		}
-		team = append(team, info)
+		others = append(others, info)
 	}
 	if self.WorkspaceID == "" {
-		self = fallbackWorkspaceInfo(service.Workspace, teamID)
+		self = own.recorded
 	}
 	return workspaceStatusOutput{
-		SelectedTeam: teamID,
+		SelectedTeam: own.team,
 		Workspace:    self,
-		ContextKind:  inferWorkspaceContextKind(self, service.Workspace),
-		Team:         team,
+		ContextKind:  inferWorkspaceContextKind(self, own.workspace),
+		Team:         others,
 		TeamHasMore:  teamResp.HasMore,
 		TeamLimit:    limit,
 	}, nil
+}
+
+// ownWorkspaceRecord is what the home itself knows of its agent's place in the
+// team: the workspace's ID, or, in the session of a permanent agent, only the
+// agent's name there.
+type ownWorkspaceRecord struct {
+	team, id  string
+	workspace *awconfig.WorktreeWorkspace
+	recorded  aweb.WorkspaceInfo
+}
+
+func ownWorkspace(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, ownWorkspaceRecord, error) {
+	if home.State == standinghome.StateGrantSeat {
+		seat, err := standinghome.LoadGrantSeat(home, team)
+		if err == nil && seatOfPerson(seat) {
+			err = errGrantSeat
+		}
+		if err != nil {
+			return nil, ownWorkspaceRecord{}, err
+		}
+		// A read signs no message, so it asks nothing of the agent's custody,
+		// which is away for seconds when the background service has begun.
+		reading := *seat.Grant
+		reading.Custody.SocketPath = ""
+		seat.Grant = &reading
+		client, err := seatClientOf(ctx, seat, userTrust{})
+		if err != nil {
+			return nil, ownWorkspaceRecord{}, err
+		}
+		return client, ownWorkspaceRecord{team: seat.Service.Team, recorded: aweb.WorkspaceInfo{Status: "offline", Alias: strings.TrimSpace(seat.Grant.Subject.Alias)}}, nil
+	}
+	client, service, err := signedTeamClient(ctx, home, team, nil)
+	if err != nil {
+		return nil, ownWorkspaceRecord{}, err
+	}
+	recorded := fallbackWorkspaceInfo(service.Workspace, service.Team)
+	return client, ownWorkspaceRecord{team: service.Team, id: recorded.WorkspaceID, workspace: service.Workspace, recorded: recorded}, nil
 }
 
 // fallbackWorkspaceInfo is aw's (workspace.go:768-800): the home's own record
@@ -141,23 +182,23 @@ func formatWorkspaceStatus(v any) string {
 	if strings.TrimSpace(out.SelectedTeam) != "" {
 		sb.WriteString(fmt.Sprintf("- Team: %s\n", out.SelectedTeam))
 	}
-	sb.WriteString(fmt.Sprintf("- Name: %s\n", out.Workspace.Alias))
+	sb.WriteString(fmt.Sprintf("- Name: %s\n", termtext.Line(out.Workspace.Alias)))
 	sb.WriteString(fmt.Sprintf("- Context: %s\n", out.ContextKind))
 	if role := derefString(out.Workspace.Role); role != "" {
-		sb.WriteString(fmt.Sprintf("- Role: %s\n", role))
+		sb.WriteString(fmt.Sprintf("- Role: %s\n", termtext.Line(role)))
 	}
-	sb.WriteString(fmt.Sprintf("- Status: %s\n", out.Workspace.Status))
+	sb.WriteString(fmt.Sprintf("- Status: %s\n", termtext.Line(out.Workspace.Status)))
 	if hostname := derefString(out.Workspace.Hostname); hostname != "" {
-		sb.WriteString(fmt.Sprintf("- Hostname: %s\n", hostname))
+		sb.WriteString(fmt.Sprintf("- Hostname: %s\n", termtext.Line(hostname)))
 	}
 	if path := derefString(out.Workspace.WorkspacePath); path != "" {
-		sb.WriteString(fmt.Sprintf("- Path: %s\n", abbreviateUserHome(path)))
+		sb.WriteString(fmt.Sprintf("- Path: %s\n", termtext.Line(abbreviateUserHome(path))))
 	}
 	if repo := derefString(out.Workspace.Repo); repo != "" {
-		sb.WriteString(fmt.Sprintf("- Repo: %s\n", repo))
+		sb.WriteString(fmt.Sprintf("- Repo: %s\n", termtext.Line(repo)))
 	}
 	if branch := derefString(out.Workspace.Branch); branch != "" {
-		sb.WriteString(fmt.Sprintf("- Branch: %s\n", branch))
+		sb.WriteString(fmt.Sprintf("- Branch: %s\n", termtext.Line(branch)))
 	}
 
 	sb.WriteString("\n## Team\n")
@@ -165,13 +206,13 @@ func formatWorkspaceStatus(v any) string {
 		sb.WriteString("No other workspaces.\n")
 	} else {
 		formatTeamWorkspace := func(workspace aweb.WorkspaceInfo) {
-			line := workspace.Alias
+			line := termtext.Line(workspace.Alias)
 			if role := derefString(workspace.Role); role != "" {
-				line += " (" + role + ")"
+				line += " (" + termtext.Line(role) + ")"
 			}
-			line += " — " + workspace.Status
+			line += " — " + termtext.Line(workspace.Status)
 			if lastSeen := derefString(workspace.LastSeen); lastSeen != "" {
-				line += ", seen " + formatTimeAgo(lastSeen)
+				line += ", seen " + termtext.Line(formatTimeAgo(lastSeen))
 			}
 			sb.WriteString(line + "\n")
 			if hostPathLine := formatWorkspaceHostPath(workspace); hostPathLine != "" {
@@ -207,10 +248,10 @@ func formatWorkspaceStatus(v any) string {
 // The helpers below are aw's (cli/go/cmd/aw at 8a93651be7).
 
 func formatWorkspaceHostPath(workspace aweb.WorkspaceInfo) string {
-	hostname := derefString(workspace.Hostname)
+	hostname := termtext.Line(derefString(workspace.Hostname))
 	path := derefString(workspace.WorkspacePath)
 	if path != "" {
-		path = abbreviateUserHome(path)
+		path = termtext.Line(abbreviateUserHome(path))
 	}
 	switch {
 	case hostname != "" && path != "":
@@ -225,8 +266,8 @@ func formatWorkspaceHostPath(workspace aweb.WorkspaceInfo) string {
 }
 
 func formatWorkspaceRepoBranch(workspace aweb.WorkspaceInfo, hideDefaultBranch bool) string {
-	repo := derefString(workspace.Repo)
-	branch := derefString(workspace.Branch)
+	repo := termtext.Line(derefString(workspace.Repo))
+	branch := termtext.Line(derefString(workspace.Branch))
 	if hideDefaultBranch && isDefaultBranch(branch) {
 		branch = ""
 	}

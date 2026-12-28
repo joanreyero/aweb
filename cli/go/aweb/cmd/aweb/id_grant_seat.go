@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -81,15 +82,17 @@ func newIDGrantSeatCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printOutput(cmd, result, func(v any) string {
-				r := v.(grantSeatOutput)
-				return fmt.Sprintf("Wrote the seat of grant %s (%s in %s) to %s\n", r.GrantID, r.Alias, r.TeamID, r.Out)
-			})
+			return printOutput(cmd, result, formatGrantSeat)
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "The file that describes the grant and holds its session key")
 	cmd.Flags().StringVar(&out, "out", "", "The new or empty directory to write the seat to")
 	return cmd
+}
+
+func formatGrantSeat(v any) string {
+	r := v.(grantSeatOutput)
+	return fmt.Sprintf("Wrote the seat of grant %s (%s in %s) to %s\n", r.GrantID, termtext.Line(r.Alias), r.TeamID, r.Out)
 }
 
 func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
@@ -108,7 +111,7 @@ func writeGrantSeatFromFile(from, out string) (grantSeatOutput, error) {
 	if err != nil {
 		return grantSeatOutput{}, err
 	}
-	if err := writeGrantSeat(out, seat.SessionKey, seat.Service, seat.Grant); err != nil {
+	if err := writeGrantSeat(out, seat.SessionKey, seat.Service, nil, seat.Grant); err != nil {
 		return grantSeatOutput{}, err
 	}
 	// The seat must read back as this client reads every seat, or it is not one.

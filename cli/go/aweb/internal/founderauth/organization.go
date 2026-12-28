@@ -1,7 +1,6 @@
 package founderauth
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -21,6 +20,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
@@ -638,7 +638,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	}
 	if asked && original.Certificate.Alias != memberName {
 		// The first-run analysis, J13.
-		return result, refusal("organisation_original_conflict", "You are already in "+slug+" as "+original.Certificate.Alias+". Run the same command without --member-name.")
+		return result, refusal("organisation_original_conflict", "You are already in "+slug+" as "+termtext.Line(original.Certificate.Alias)+". Run the same command without --member-name.")
 	}
 	memberships := []*awid.TeamCertificate{original.Certificate}
 	if main {
@@ -677,7 +677,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	return result, nil
 }
 
-// checkDefinition reports whether path holds one of definitions, and refuses
+// checkDefinition reports whether path holds one of definitions
+// (orgcreate.IsDefinition), and refuses
 // any other content: it is the person's and is never overwritten.
 func checkDefinition(path string, definitions ...[]byte) (bool, error) {
 	if err := pathpreflight.PreflightFile(path, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
@@ -691,7 +692,7 @@ func checkDefinition(path string, definitions ...[]byte) (bool, error) {
 		return false, err
 	}
 	for _, definition := range definitions {
-		if bytes.Equal(held, definition) {
+		if orgcreate.IsDefinition(held, definition) {
 			return true, nil
 		}
 	}
