@@ -67,7 +67,7 @@ import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } f
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
-import { forgetNotices, writeNotice } from "./home-notices.mjs";
+import { endedLines, forgetNotices, writeNotice } from "./home-notices.mjs";
 import { endRestart, held as restartHolds, markStarted, QUIET_RESTART, recordStart, refuseEndedRestart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
@@ -8409,7 +8409,7 @@ function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
     const { runner, mute } = recordStart(home);
     // (One that gives no notices reads its home again as it starts, and its prompt says so.)
     if (!conversation || mute) { forgetNotices(home); return { turnless: false, runner: false }; }
-    writeNotice(home, { restart: { at: startedAt }, stopped: true });
+    writeNotice(home, { restart: { at: startedAt, ended: endedLines(runner) }, stopped: true });
     return { turnless: noTurn && runner !== null, runner: runner !== null };
   } catch (e) {
     warnings.push(`the notice of what changed in the rules could not be written (${e.message}): the agent is not told`);

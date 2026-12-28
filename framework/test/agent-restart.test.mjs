@@ -42,7 +42,8 @@ function world(t) {
     return {
       home, starts, pid: () => Number(starts().at(-1).split(" ")[0]), held: () => existsSync(live("hold.json")),
       runs: () => { try { process.kill(Number(starts().at(-1).split(" ")[0]), 0); return true; } catch { return false; } },
-      turn: (running, waits = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits } })),
+      turn: (running, waits = {}, own = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits }, own })),
+      notice: () => JSON.parse(readFileSync(live("notices/waiting.json"), "utf8")).text,
       says: (text) => writeFileSync(live("runner.json"), text),
       talked: () => {
         const history = nativeHistoryPath(home), receipt = readdirSync(history).find((file) => file !== "history.json" && file.endsWith(".json"));
@@ -73,8 +74,10 @@ test("a restart keeps the conversation, and stops only the agent that it names",
   assert.deepEqual([child.pid(), child.starts().length, child.runs()], [childPid, 1, true], "the agent that it started runs on");
 
   // A timer or a command of its own ended with the program: a turn tells it, so that it can start it again.
-  seat.turn(false, { background: 1 });
+  assert.doesNotMatch(seat.notice(), /This ended/);
+  seat.turn(false, { background: 1 }, { background: [{ kind: "local_bash", words: "the invented build" }] });
   ok("restart", "seat");
+  assert.match(seat.notice(), /^Your program was started again at [^]*\n- a command or a monitor in the background: "the invented build"\n/);
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
 
   // One that was stopped is started, with its conversation. It gets a turn: the stop can have cut one.

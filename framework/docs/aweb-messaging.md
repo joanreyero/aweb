@@ -1003,7 +1003,12 @@ Its limits:
   (`CronCreate`, `CronDelete`), and when it asked to be woken
   (`ScheduleWakeup`). A command or a subagent that goes to the background with no
   such list makes that number unknown; one that its call waits for does not count
-  (`is_backgrounded` in `task_started`). While the kernel holds the next turn
+  (`is_backgrounded` in `task_started`). It writes what each of them is too, for
+  the notice of the restart: a timer's time and the first 200 characters of its
+  prompt, and a command's description. The file is the agent's user's alone
+  (0600). A stop ends Claude's background commands before Claude ends, and Claude
+  then lists none: the record keeps what ran until the stop. While the kernel
+  holds the next turn
   ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
   what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
   until its turn starts. When `runner.json` cannot be written, the bridge removes

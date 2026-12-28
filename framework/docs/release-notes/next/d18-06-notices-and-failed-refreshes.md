@@ -6,3 +6,7 @@
   nothing else waits, the notice has one turn of its own. A change of the rules
   still wakes no agent that rests
   ([The stream form](../aweb-messaging.md#the-stream-form)).
+- **The notice of a restart names what ended.** It said only that each timer and
+  background command of the agent ended. Now it names those that the stream
+  bridge knew: what each is, a timer's time, and the first words of its prompt
+  ([The quiet restart](../upgrading.md#the-quiet-restart)).

@@ -2124,7 +2124,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let message;
       try { message = JSON.parse(line); } catch { return; }
       if (!message || typeof message !== "object") return;
-      runner.line(message);
+      // (A stop ends the background commands first, and Claude then lists none. The record keeps what ran until the
+      // stop: the next start tells the agent of it.)
+      if (!stopping) runner.line(message);
       // Every turn of Claude's starts with `init` and ends with `result`: the bridge's, and a turn
       // that Claude starts by itself when a background task ends.
       if (message.type === "assistant" && !message.parent_tool_use_id) fault = typeof message.error === "string" ? message.error : "";

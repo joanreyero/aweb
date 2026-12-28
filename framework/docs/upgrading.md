@@ -430,7 +430,12 @@ and Claude gets the bridge's rules for that only at a start.
   the agent is stopped, and a plain `aweb start` would begin an empty
   conversation there. It waits for the restart's end, two minutes at most.
 - **The agent is told** at its next turn that its program was started again,
-  when, and that its timers and background commands ended. A quiet agent gets
+  when, and that its timers and background commands ended. When what ran the
+  agent knows them (the stream bridge does), the notice names them, ten at most:
+  what each is, a timer's time, and the first 80 characters of its prompt or of
+  the command's description. These are the agent's own words, so they stand in
+  quotes, on one line, and the notice says that they are no rule. What a restart
+  ended before the agent was told is in the notice too. A quiet agent gets
   no turn for it (`oats start --continue --no-turn`). One that can have had a
   timer or a background command gets a turn, so that it can start it again.
 - **A restart that was killed** after the stop, or whose new program died, is

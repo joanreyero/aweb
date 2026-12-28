@@ -19,7 +19,7 @@ import {
 import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LINES_REST_MS } from "../oats-package/capabilities/aweb-messaging/lib/coordinator-lines.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
-import { noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
+import { endedLines, noticeOf, recordRendered, rememberRules, writeNotice } from "../lib/home-notices.mjs";
 import { hold as holdTurns, readRunner } from "../lib/renewal-record.mjs";
 import { CLAUDE } from "./helpers/stand-in-claude.mjs";
 
@@ -3605,6 +3605,14 @@ test("a stop during the turn that has the notice, or an error at its end, gives 
   assert.equal(failed.given[0], `${notice}Go on.`);
   assert.ok(failed.given[1].startsWith(`${notice}<channel source="aweb" type="mail"`), "and an error gives it to the turn after");
   assert.equal(noticeOf(home), null);
+});
+
+test("a stop leaves in the record what it ended: Claude says that its background commands ended before it ends", async (t) => {
+  const { dir, home } = changedHome(t), lists = (...names) => ({ type: "system", subtype: "background_tasks_changed", tasks: names.map((description, i) => ({ task_id: `b${i}`, task_type: "local_bash", description })) });
+  const r = await bridge(t, { dir, prompt: "Go on.", turns: [[START, { line: lists("the invented build") }, { onTerm: lists() }, text(0, "It runs.")], []], stopAtRest: true });
+  assert.match(r.shown, /SIGTERM: stopping/);
+  assert.equal(readRunner(home).waits.background, 1);
+  assert.deepEqual(endedLines(readRunner(home)), [`a command or a monitor in the background: "the invented build"`]);
 });
 
 test("a mail whose body is a notice reaches the agent only as that mail's text, and changes no file of the machine's", async (t) => {
