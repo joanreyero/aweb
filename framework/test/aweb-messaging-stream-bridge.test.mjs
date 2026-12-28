@@ -572,8 +572,9 @@ function watched({ dir, messages, timerWhen }) {
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
-  /** The arguments of each program that runs and got no signal of the bridge; it ends them too. The signal
-   *  finds nobody (`false`) when a program has ended and Node did not say so yet. */
+  /** The arguments of each program that stays after the bridge; it ends them too. The bridge waits for the end of
+   *  a program or sends it a signal. So one with no signal stays, or it ended before the bridge's signal and Node
+   *  did not say so yet: then this signal finds nobody either (`false`). */
   const endLeft = () => [...children].filter((child) => !child.killed && child.kill("SIGKILL")).map((child) => child.spawnargs.slice(1));
   return { spawnChild, setTimer, clearTimer, atRest, killAll, endLeft };
 }
