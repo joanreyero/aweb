@@ -186,7 +186,8 @@ that server for it.
 `aweb mail pictures MESSAGE_ID [--within 10s] [--json]` does that. The stream
 bridge runs it before the turn on a verified mail that names a picture which is
 not in the machine's own `.aweb-attachments`. The turn waits 10 seconds at most,
-and begins also without a picture. An agent can run it again later.
+and begins also without a picture. An agent can run it again later: one that
+started a few seconds ago is in no report yet, and gets `refused` until then.
 
 `POST /machines/v1/pictures/get`, `Content-Type: application/json`, no `Origin`,
 no redirect, at most 262,144 bytes:
