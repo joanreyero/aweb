@@ -242,13 +242,14 @@ const again = () => mails().find((m) => args.includes("--message-id=" + m.meta.m
 if (argv[0] !== "--identity-home") { console.error("no identity home"); process.exit(64); }
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
+  // From its first line on, it ends with its stdin only.
+  process.on("SIGTERM", () => {});
   process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8"));
   const later = () => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8"));
   if (existsSync(dir + "/later.jsonl")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
   // It stays until its stdin ends, as the client's own channel does: also when it is told to stop (SIGTERM),
   // and when the test's process is killed. With the file last.jsonl, it hands these messages over before it
   // ends. With the file never-ends, it does not end.
-  process.on("SIGTERM", () => {});
   if (existsSync(dir + "/never-ends")) setInterval(() => {}, 60_000);
   else process.stdin.once("end", () => {
     const last = existsSync(dir + "/last.jsonl") ? readFileSync(dir + "/last.jsonl", "utf8") : "";
@@ -1513,7 +1514,7 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
 test("a mail that the channel hands over while the bridge ends is in the home before the bridge ends, and the next start gives it to Claude one time", async (t) => {
   const last = `${JSON.stringify(mail({ ...FROM_AGENT }, "Last?"))}\n`;
   const during = ({ dir }) => { writeFileSync(join(dir, "last.jsonl"), last); appendFileSync(join(dir, "mails.jsonl"), last); };
-  const r = await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], stopAtRest: true, during });
+  const r = await bridge(t, { awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], stopAtRest: true, during });
   assert.deepEqual(readdirSync(waitingDir(r)).map((name) => { const { state, awakening } = JSON.parse(readFileSync(join(waitingDir(r), name), "utf8")); return [state, awakening.meta.message_id]; }), [["waiting", MAIL]], r.shown);
   assert.doesNotMatch(r.shown, /did not end/);
   rmSync(join(r.dir, "last.jsonl"));
@@ -1525,7 +1526,7 @@ test("a mail that the channel hands over while the bridge ends is in the home be
 
 test("a channel that does not end is killed after 5 s, and the bridge says so and ends", async (t) => {
   // The timers of 5 s fire when Claude has ended: from then on the bridge waits for the channel alone.
-  const r = await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], files: ["never-ends"], stopAtRest: true, timerWhen: { ms: 5000, when: ({ shown }) => shown.includes("Claude ended") } });
+  const r = await bridge(t, { awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], files: ["never-ends"], stopAtRest: true, timerWhen: { ms: 5000, when: ({ shown }) => shown.includes("Claude ended") } });
   assert.match(r.shown, /Claude ended.*\n\[[0-9:]+\] the mail stream did not end in 5 s: the bridge ends without it\n$/);
 });
 
