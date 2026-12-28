@@ -3758,7 +3758,8 @@ function retireCmd() {
     for (const f of r.rollbackIncomplete) console.error(`  ${f}`);
     const branch = failedSpawnBranchLine(r, r.rollbackIncomplete, { local: true });
     if (branch) console.error(branch);
-    console.error(`Fix the cause and re-run \`${clientCommand()} retire ${r.retired}\`; the home holds the state that cleanup needs.`);
+    // The next one can run another version of a hook (pairHook), so it is worth a try before anything else.
+    console.error(`Run \`${clientCommand()} retire ${r.retired}\` again; the home holds the state that cleanup needs. If it says the same, fix the cause first.`);
     process.exit(1);
   }
   console.log(`Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);

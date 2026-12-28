@@ -236,6 +236,16 @@ console.log(JSON.stringify(retireInstance(${JSON.stringify(f.root)}, ${JSON.stri
   });
 });
 
+test("a retire that keeps the home for a hook that did not finish says to run it again before anything else", () => {
+  withFixture({ capabilities: hookCapability(HOOK) }, (f) => {
+    const s = spawn(f, "kept"), name = basename(s.home);
+    writeFileSync(beside(s.home, "incomplete"), "");
+    const first = cli(f, ["retire", name]);
+    assert.deepEqual([first.status, existsSync(s.home)], [1, true], first.stdout + first.stderr);
+    assert.match(first.stderr, new RegExp(`the instance home is retained at [^]*\\(asked to\\)[^]*\nRun .oats retire ${name}. again; .*If it says the same, fix the cause first\\.\n$`));
+  });
+});
+
 test("an agent whose branch was deleted once its work was merged is retired: at the remote alone, and here too with its work tree", () => {
   for (const flags of [[], ["--discard-worktree"]]) {
     for (const here of [false, true]) {
