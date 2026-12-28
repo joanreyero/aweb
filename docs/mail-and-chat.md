@@ -890,7 +890,7 @@ field, `thread_act`:
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 | `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
-| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn") |
+| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn"). An `update` counts as a plain mail of its sender; only an agent sends one. |
 | `{"act":"pass","message":"MESSAGE_ID",...}` | an agent, to another agent or to its person | always, as ordinary mail: it carries a message of the person ("A message that is passed on"), and does nothing to a question or a resolution |
 
 Choices are numbered from 1. There are one to five, all different, each one
