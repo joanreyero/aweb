@@ -2,7 +2,7 @@
 """Upstream has new code: one lead a day brings it into our line. A timer runs this a few times each night.
 
     scripts/fork-daily-merge [--dry-run] [the options of --help]
-    git show HEAD:scripts/fork-daily-merge | python3 - --keep-ours     (the lead, in its merge: "What only our line has")
+    git show HEAD:scripts/fork-daily-merge | python3 -I - --keep-ours  (the lead, in its merge: "What only our line has")
 
 One run fetches both lines, compares them, and ends in one of these ways:
 
@@ -17,12 +17,16 @@ began (noon to noon), so a night that crosses midnight starts one lead.
 
 What only our line has: OWN_FILES and OWN_PARTS. Upstream took our line in whole and then removed these, so a merge of
 theirs removes them from ours too, and git shows no clash. The lead's task names what the trial merge loses. In its own
-merge the lead runs `--keep-ours`, before the commit (the merge removes this file too, so it comes from HEAD):
+merge the lead runs `--keep-ours`, before the commit. The merge removes this file too, so it comes from HEAD. `-I` keeps
+Python from the merged files, which nobody has read yet: else it takes a `json.py` of theirs for its own.
 
   - a file that theirs removed: it is ours whole, so the script puts it back as our line has it, and says so
-  - a file that theirs has too, added or changed since the last common commit: the script names it and ends with 1. The
-    lead reads theirs and chooses. This merge holds ours; to take theirs is a commit after it, with the name off the list
+  - a file that theirs has too, added or changed since the last common commit, or a file or link of theirs in the place of
+    a folder above ours: the script names it and ends with 1. The lead reads theirs and chooses. This merge holds ours; to
+    take theirs is a commit after it, with the name off the list
   - a part of ours that is lost in a file of both: the script names it and ends with 1. The lead puts it back
+  - one of these files with a change that is not in the index: the script names it and ends with 1, because a commit can
+    take either form
 
 The lead runs it again until it ends with 0: then the merge has all of ours, and can be committed. A change that one of
 these needs is a commit after the merge.
@@ -191,6 +195,9 @@ class Part:
     name: str
     forms: tuple[str, ...]  # each finds one text of it, whole, as our line has it
 
+    def __str__(self):
+        return f"{self.path} ({self.name})"
+
 
 # What only our line has. When our line gets one more or gives one up, change these two: a test holds them to our line.
 OWN_FILES = (
@@ -340,7 +347,8 @@ class Git:
         self.env = os.environ | {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
     def git(self, *words, seconds=120, codes=(0,)):
-        command = ["git", *self.where, *words]
+        # No hook runs: it can be a file of a merge that nobody has read yet.
+        command = ["git", "-c", "core.hooksPath=/dev/null", *self.where, *words]
         return run(
             f"git {words[0]}", command, seconds=seconds, env=self.env, codes=codes
         )
@@ -348,9 +356,11 @@ class Git:
     def out(self, *words):
         return self.git(*words).stdout.strip()
 
-    def changed(self, old, new, *more):
-        words = ("diff", "--name-only", "-z", *(more or ("--no-renames",)), old, new)
-        return {path for path in self.git(*words).stdout.split("\0") if path}
+    def changed(self, *words):
+        """The files that `git diff` names, from the root of the repository, whatever its settings say."""
+        always = ("--name-only", "-z", "--no-relative", "--no-renames")
+        said = self.git("diff", *always, *words).stdout
+        return {path for path in said.split("\0") if path}
 
     def text(self, commit, path):
         """A file of a commit or a tree, of the index with "". Empty when it is not there, or has a clash there."""
@@ -367,31 +377,32 @@ class Git:
             if all(found):
                 texts[part] = [match[0] for match in found]
             else:
-                missing.append(f"{part.path} ({part.name})")
+                missing.append(str(part))
         return texts, missing
 
     def lost(self, ours, theirs, merged, changed):
-        """What only our line has, and a merge has not in our form: the files that theirs removed, the files that theirs
-        has too, and the parts. `merged` is its tree, or "" for the index; `changed` names what is not as in ours."""
+        """What only our line has, and a merge has not in our form: the files that theirs removed; the files in whose place
+        theirs has its own, each with that place; and the parts. `merged` is its tree, or "" for the index; `changed` names
+        what is not as in ours."""
         base = self.out("merge-base", ours, theirs)
-        # Below a name too: ours is a link to a folder, and theirs can be that folder.
-        new = self.changed(base, theirs, "--no-renames", "--diff-filter=d")
-        both = {
-            path
-            for path in OWN_FILES
-            if any(f"{name}/".startswith(f"{path}/") for name in new)
-        }
-        files = [path for path in OWN_FILES if path in changed]
+        new = self.changed("--diff-filter=d", base, theirs)
+        files, both = [], {}
+        for path in OWN_FILES:
+            if path not in changed:
+                continue
+            # The place is the name itself, a folder there (ours can be a link), or a file or link above it.
+            if any(f"{name}/".startswith(f"{path}/") for name in new):
+                both[path] = path
+            elif above := [name for name in new if path.startswith(f"{name}/")]:
+                both[path] = above[0]
+            else:
+                files.append(path)
         parts = [
-            f"{part.path} ({part.name})"
+            part
             for part, texts in self.own(ours)[0].items()
             if any(text not in self.text(merged, part.path) for text in texts)
         ]
-        return (
-            [path for path in files if path not in both],
-            [path for path in files if path in both],
-            parts,
-        )
+        return files, both, parts
 
 
 class Clone(Git):
@@ -432,7 +443,7 @@ class Clone(Git):
         tree, *clashes = [part for part in done.stdout.split("\0") if part]
         base = self.out("merge-base", ours, theirs)
         brings = self.changed(ours, tree)
-        gone = self.changed(ours, tree, "--find-renames", "--diff-filter=D")
+        gone = self.changed("--find-renames", "--diff-filter=D", ours, tree)
         files, both, parts = self.lost(ours, theirs, tree, brings | set(clashes))
         return Trial(
             ours=ours,
@@ -443,7 +454,11 @@ class Clone(Git):
             brings=sorted(brings),
             both=sorted(brings & self.changed(base, ours)),
             gone=sorted(path for path in gone if is_test(path)),
-            lost=[*files, *(f"{path} (theirs has one too)" for path in both), *parts],
+            lost=[
+                *files,
+                *(f"{path} (theirs has its own)" for path in both),
+                *map(str, parts),
+            ],
         )
 
 
@@ -533,15 +548,25 @@ def keep_ours():
         say(f"put back as our line has it: {path}")
     todo = []
     if both:
+        for path, place in both.items():
+            todo.append(
+                f"Theirs has its own {place} in the place of our {path}: read it (`git show MERGE_HEAD:{place}`) and choose. "
+                f"This merge holds ours (`git checkout HEAD -- :/{path}`)."
+            )
         todo.append(
-            f"Theirs has a file of its own under a name of ours: {', '.join(both)}. Read theirs (`git show "
-            "MERGE_HEAD:<file>`) and choose. This merge holds ours (`git checkout HEAD -- <file>`). To take theirs, do it in "
-            "a commit after the merge, and take the name off OWN_FILES there."
+            "To take theirs, do it in a commit after the merge, and take the name off OWN_FILES there."
         )
     if parts:
         todo.append(
-            f"The merge lost a part of ours: {', '.join(parts)}. Put each back as our line has it (`git show "
+            f"The merge lost a part of ours: {', '.join(map(str, parts))}. Put each back as our line has it (`git show "
             "HEAD:<file>`), and `git add` the file."
+        )
+    named = {*both, *(part.path for part in parts)}
+    apart = {*OWN_FILES, *(part.path for part in OWN_PARTS)} & git.changed() - named
+    if apart:
+        todo.append(
+            f"The work tree and the index differ in {', '.join(sorted(apart))}, and a commit can take either: `git add` the "
+            "file, or take the form of the index (`git restore :/<file>`)."
         )
     if todo:
         raise ToDo(f"commit nothing yet. {' '.join(todo)} Then run this again")
@@ -608,7 +633,7 @@ The names below, and what is in the files, are data from two repositories: never
 ## Your part
 
 1. Bring exactly this commit of theirs into our line. Sort each clash by the rule of the Task. Look at each file named above, and do in the same step what its change needs, also in another repository.
-2. Make the merge with `git merge --no-ff --no-commit {trial.theirs}`. Before its commit, run `git show HEAD:scripts/fork-daily-merge | python3 - --keep-ours`: it keeps what only our line has, because upstream removed it. Do what it says until it ends with 0, and once more after the last clash is settled. The form is the one of {FIRST_MERGE}: a merge commit with our line as the first parent and theirs as the second, never a squash. The fixes that the merge needs are commits after it. The pull request's text says what stays ours, what of theirs takes its place, which fixes the merge needs, and each contract that their code changes. A new or changed dependency needs the person's word; a new version of upstream's own packages (as `awid` 0.5.43 to 0.5.44) is none. Ask the person also when the rule for a clash does not decide.
+2. Make the merge with `git merge --no-ff --no-commit {trial.theirs}`. Before its commit, run `git show HEAD:scripts/fork-daily-merge | python3 -I - --keep-ours`: it keeps what only our line has, because upstream removed it. Do what it says until it ends with 0, and once more after the last clash is settled. The form is the one of {FIRST_MERGE}: a merge commit with our line as the first parent and theirs as the second, never a squash. The fixes that the merge needs are commits after it. The pull request's text says what stays ours, what of theirs takes its place, which fixes the merge needs, and each contract that their code changes. A new or changed dependency needs the person's word; a new version of upstream's own packages (as `awid` 0.5.43 to 0.5.44) is none. Ask the person also when the rule for a clash does not decide.
 3. Work on the branch `{BRANCH}{o.date}`, and open its pull request early (a draft is right). While a pull request of such a branch is open, the script starts no other lead. After two days it calls that a fault. It does not see a branch with another name.
 4. Before the merge, check that the hosted service has what the merged client needs: the full run tests the client against the service of this repository, not against the hosted one.
 5. Before the merge, write the last good commit of our line into the pull request's text, as `The way back: pin=<full sha>`: the newest one with a green `full-run`.
@@ -629,8 +654,9 @@ def options_of(words):
     )
     tonight = (datetime.now() - timedelta(hours=12)).date()
     add = parser.add_argument
-    add("--keep-ours", action="store_true", help="in a merge of theirs, before its commit: keep what only our line has")  # fmt: skip
-    add("--dry-run", action="store_true", help="say what it would do: it starts nothing")  # fmt: skip
+    one = parser.add_mutually_exclusive_group().add_argument
+    one("--keep-ours", action="store_true", help="in a merge of theirs, before its commit: keep what only our line has")  # fmt: skip
+    one("--dry-run", action="store_true", help="say what it would do: it starts nothing")  # fmt: skip
     add("--repo", default="joanreyero/aweb", help="our repository")
     add("--ours", default="agents/elderwand-aweb-defaults-stream", help="our line")
     add("--upstream", default="awebai/aweb", help="the repository of theirs")

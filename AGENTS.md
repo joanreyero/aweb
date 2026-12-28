@@ -69,15 +69,14 @@ also one by hand, and before its commit:
 
 ```bash
 git merge --no-ff --no-commit <their commit>
-git show HEAD:scripts/fork-daily-merge | python3 - --keep-ours
+git show HEAD:scripts/fork-daily-merge | python3 -I - --keep-ours
 ```
 
-It puts back each of our 11 files that theirs removed. It stops with 1, and names
-it, for a file that theirs added or changed under one of the 11 names (read theirs
-and choose), and for each of the 3 parts of ours that is lost in a file of both
-(`Makefile`, `docs/contributing.md`, `scripts/check_vector_provenance.py`; put it
-back by hand). Run it again until it ends with 0. The lists are `OWN_FILES` and `OWN_PARTS` in the
-script. A new file that only our line has goes on them in the same pull request.
+It puts back each file of `OWN_FILES` (in the script) that theirs removed. It stops
+with 1, and says what to do, where theirs has its own in the place of ours, where a
+part of ours in a file of both is lost (`OWN_PARTS`), and where the work tree and
+the index differ in one of these. Run it again until it ends with 0. A new file that
+only our line has goes on the list in the same pull request.
 
 ## Which agents the service still accepts
 
