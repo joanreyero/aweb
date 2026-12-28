@@ -5,13 +5,21 @@ import "../scripts/test-file-tmpdir.mjs";
 // §5-6).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { SEAT_HOME, STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
 import { ASK_ENDS_MS, LEAVE_ASK_AGAIN_MS, LEAVE_WAIT_MS, retireSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs";
-import { cli, fixture, hookCapability, pathsNamed, recoveryRootOf, spawn, write } from "./helpers/retire-work-safety-fixture.mjs";
+import { CLI, cli, fixture, hookCapability, pathsNamed, recoveryRootOf, spawn, write } from "./helpers/retire-work-safety-fixture.mjs";
+
+/** The retire of the agent `name` as the installed aweb runs it: with its own framework (lib/framework-pair.mjs). */
+const INSTALLED = `import { enterFrameworkPair } from ${JSON.stringify(new URL("../lib/framework-pair.mjs", import.meta.url).href)};
+enterFrameworkPair();
+await import(${JSON.stringify(pathToFileURL(CLI).href)});`;
+const retireAsInstalled = (f, name) => spawnSync(process.execPath, ["--input-type=module", "-e", INSTALLED, "oats", "retire", name, "--dir", f.dep], { cwd: f.dep, encoding: "utf8", env: f.env });
 
 function home(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-retire-")));
@@ -856,4 +864,42 @@ test("a retire makes no recovery copy for what the client keeps beside the seat,
     assert.equal(pathsNamed(recoveryRootOf(spawned.home), path.at(-1)).length > 0, copied, `${path.join("/")}: ${retired.stdout}`);
     assert.equal("workRecovery" in JSON.parse(retired.stdout), copied, retired.stdout);
   }
+});
+
+test("a home that an earlier version made: its own copy of the hook knows only the founder's home, keeps the home and says to retire again; the installed hook then asks the key holder", () => {
+  // What an earlier version's hook does with a connected agent, and what the client answers it once the key is gone.
+  const earlier = `import { spawnSync } from "node:child_process";
+const { binding } = JSON.parse(process.env.OATS_META), { team_founder_home: founder } = JSON.parse(process.env.OATS_SETTINGS);
+const { stdout } = spawnSync(binding.client.path, ["workspace", "delete", "--retire-member", "--founder-home", founder, "--json"], { encoding: "utf8" });
+console.log(JSON.stringify({ meta: { retired: false, reason: "seat_workspace_unsettled" }, warning: JSON.parse(stdout).error.message }));
+`;
+  const f = fixture({ capabilities: { "aweb.messaging": { manifest: { description: "messaging of an earlier version", hooks: { retire: "retire.mjs" }, retirement: RETIREMENT }, files: { "retire.mjs": earlier } } } });
+  const { home: h } = spawn(f, "old"), name = basename(h), client = join(f.base, "client"), ran = join(f.base, "client-ran");
+  writeFileSync(client, `#!${process.execPath}
+const { appendFileSync } = require("node:fs"), argv = process.argv.slice(2);
+appendFileSync(${JSON.stringify(ran)}, JSON.stringify(argv) + "\\n");
+if (argv.includes("--founder-home")) { console.log(JSON.stringify({ error: { code: "controller_key_missing", message: "This founder home holds no key" } })); process.exit(2); }
+console.log(${JSON.stringify(JSON.stringify(ofMain(["delete"]).json))});
+`, { mode: 0o700 });
+  const receipt = startedSeat(h, "wake", MAIN), founder = founderHome(h, "moved");
+  receipt.binding.client = { path: client };
+  writeFileSync(join(h, SEAT_HOME, "signing.key"), "invented");
+  const record = JSON.parse(readFileSync(join(h, "instance.json"), "utf8"));
+  record.capabilityMeta = { ...record.capabilityMeta, "aweb.messaging": receipt };
+  record.capabilityRuntime.find((c) => c.id === "aweb.messaging").settings = { team_founder_home: founder };
+  // aweb retires the agents of an organisation, in its directory.
+  record.workspace = { ...record.workspace, commit: null, standalone: false };
+  writeFileSync(join(h, "instance.json"), JSON.stringify(record));
+  rmSync(join(f.dep, "oats-local.yaml"));
+  writeFileSync(join(f.dep, "aweb-org.yaml"), "organization: acme.example\nteams:\n  main: {}\n");
+  const asked = () => readFileSync(ran, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+  const first = retireAsInstalled(f, name);
+  assert.deepEqual([first.status, existsSync(join(h, SEAT_HOME, "signing.key"))], [1, true], `${first.stdout}${first.stderr}`);
+  assert.deepEqual(asked(), [["workspace", "delete", "--retire-member", "--founder-home", founder, "--json"]]);
+  assert.ok(first.stderr.includes(`the instance home is retained at ${h}`) && first.stderr.includes(`\nRun \`aweb retire ${name}\` again; `), first.stderr);
+
+  const second = retireAsInstalled(f, name);
+  assert.deepEqual([second.status, existsSync(h)], [0, false], `${second.stdout}${second.stderr}`);
+  assert.deepEqual(asked().slice(1), [deregister(h), exactRetire(h, "--key-holder")].map((argv) => argv.slice(1)));
 });
