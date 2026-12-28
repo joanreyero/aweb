@@ -3255,7 +3255,8 @@ test("while the account refuses, one turn at a time is a try and the rest waits,
     during: async ({ dir, shown }) => {
       await once(() => /may still be refused \(server_error\)/.test(shown()));
       await once(() => [SECOND, THIRD, FOURTH].every((id) => heldBack(dir, id)));
-      read = readFileSync(join(dir, "client.jsonl"), "utf8");
+      // No file yet, while the first read mark is slow: nothing was marked read.
+      read = existsSync(join(dir, "client.jsonl")) ? readFileSync(join(dir, "client.jsonl"), "utf8") : "";
     } });
   for (const id of [SECOND, THIRD, FOURTH]) assert.ok(!read.includes(id), `${id} is not marked read while it waits: ${read}`);
   const notice = r.given[1];
