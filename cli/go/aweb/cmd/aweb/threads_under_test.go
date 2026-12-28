@@ -148,6 +148,8 @@ type threadService struct {
 	inFlight int
 	most     int
 	lists    []string
+	// whole is how many times each thread was read.
+	whole map[string]int
 }
 
 func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -159,8 +161,13 @@ func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: s.listed})
 		return
 	}
-	mails, found := s.mails[strings.TrimPrefix(r.URL.Path, "/v1/messages/conversations/")]
+	id := strings.TrimPrefix(r.URL.Path, "/v1/messages/conversations/")
 	s.mu.Lock()
+	mails, found := s.mails[id]
+	if s.whole == nil {
+		s.whole = map[string]int{}
+	}
+	s.whole[id]++
 	s.inFlight++
 	s.most = max(s.most, s.inFlight)
 	s.mu.Unlock()
