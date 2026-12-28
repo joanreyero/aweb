@@ -455,9 +455,11 @@ test("a hosted seat whose join did not end: its own record says whether it was a
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {
   const h = home(t);
   const intended = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: "/i", sha256: "0".repeat(64) } });
-  // With no founder home and no key holder, there is no admitter on this computer to ask.
+  // With no founder home and no key holder, there is no admitter on this computer to ask; and a request that
+  // is not the receipt's says nothing to the registry either, so no later answer is promised.
   const alone = retire(h, intended, { env: { OATS_SETTINGS: "{}" } });
-  assert.deepEqual([alone.ran, alone.meta.reason], [[], "seat_admission_unsettled"]);
+  assert.deepEqual([alone.ran, alone.meta.reason], [[], "seat_admission_unreadable"]);
+  assert.doesNotMatch(alone.warning, /in 10 minutes/);
   const done = startedSeat(h, "admit");
   writeFileSync(artifactRefs(h).result("admit"), "{}");
   const changed = retire(h, done);

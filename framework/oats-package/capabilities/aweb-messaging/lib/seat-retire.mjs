@@ -272,7 +272,7 @@ function undo(receipt, home, env, run, now, sleep, program) {
     }
   } else if (steps.admit.state === "intended") {
     // Nobody on this computer can be asked again: the registry says it, once the request has ended.
-    return unsettled("its request was not answered");
+    return pinnedArtifact(home, "admit", "intent", steps.admit.intent) ? unsettled("its request was not answered") : unverified();
   }
   if (steps.admit.state === "done") {
     member = admittedMember(receipt, home);
