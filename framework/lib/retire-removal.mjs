@@ -3,8 +3,8 @@
  * A folder without its owner's write permission (a Go module cache, 0555) cannot be emptied, and a
  * removal that meets one stops half-way, after the retire hooks have undone what the home stood for
  * outside. So a retire looks at the folders before it does anything (foldersThatStay), gives the ones
- * that are its own user's that permission right before it removes them (openFolders), and removes the
- * two files a next retire reads last (removeHome). When a removal fails all the same, a record beside
+ * that are its own user's that permission right before it removes them (openFolders), and removes last
+ * what a next retire reads (removeHome). When a removal fails all the same, a record beside
  * the home says which retire hooks are done, and the next retire does not run them again
  * (writeRemovalRecord). */
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
