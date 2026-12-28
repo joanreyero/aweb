@@ -390,6 +390,21 @@ test("a stop by somebody always holds against a quiet restart, whenever it comes
   oats("stop", "seat");
   ended("after a run read that the restart is unfinished");
 
+  // Just after the restart's start: the restart sees that its new program does not run, and asks why. A program
+  // that died needs the next run. One that somebody stopped needs nothing.
+  await runs();
+  oats("instance", "rest", "seat", "--hold");
+  oats(...stop);
+  writeFileSync(join(fx.base, "die"), "");
+  oats(...start);
+  for (const end = Date.now() + 60_000; oats("session", "inspect", "--home", home).running;) assert.ok(Date.now() < end, "it did not die");
+  rmSync(join(fx.base, "die"));
+  const why = () => { const { needs, due, reason } = oats("instance", "rest", "seat", "--hold"); return [needs, due, reason]; };
+  assert.deepEqual(why(), [true, false, "its new program does not run"]);
+  oats("stop", "seat");
+  assert.deepEqual(why(), [false, false, "does not run"]);
+  ended("just after the restart's start");
+
   // Somebody stopped it and started it again: it is not stopped a second time.
   await runs();
   oats("instance", "rest", "seat", "--hold");
@@ -397,7 +412,7 @@ test("a stop by somebody always holds against a quiet restart, whenever it comes
   await runs();
   const before = launches().length;
   assert.equal(refused(...stop).code, "E_RESTART_ENDED");
-  assert.equal(oats("session", "inspect", "--home", home).present, true);
+  assert.equal(oats("session", "inspect", "--home", home).running, true);
   assert.equal(launches().length, before);
 
   // The host stops: nobody asked for the agent to stay down, so an unfinished restart is still one after it.

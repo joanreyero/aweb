@@ -368,6 +368,15 @@ func restartEnded(err error) bool {
 	return errors.As(err, &fwErr) && fwErr.Code == frameworkRestartEnded
 }
 
+// somebodyStopped asks why the new program of a quiet restart does not run. When
+// it died, the restart's hold is still there and the framework says that the agent
+// needs one. Only somebody's stop takes the hold.
+func somebodyStopped(runFW func(...string) (json.RawMessage, error), agent string, scope []string) bool {
+	_, err := holdForRestart(runFW, agent, scope)
+	var gone *notDueError
+	return errors.As(err, &gone) && !gone.needs
+}
+
 // leaveStopped gives the agent of the row to who stopped it: nothing of its
 // restart is left, so it holds up no other agent.
 func (row *restRow) leaveStopped() error {

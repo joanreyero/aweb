@@ -507,6 +507,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return refuse(codeRefreshStartFailed, "%s started but liveness could not be verified: %v", agent, err)
 		}
 		if !alive {
+			if opts.quiet != nil && somebodyStopped(runFW, agent, scopeArgs()) {
+				return opts.quiet.leaveStopped()
+			}
 			recordStep("start", "failed", "harness is not running after start")
 			return refuse(codeRefreshStartFailed, "%s failed to stay running after start (harness exited)", agent)
 		}

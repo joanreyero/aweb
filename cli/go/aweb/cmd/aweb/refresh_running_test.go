@@ -378,7 +378,8 @@ func TestRefreshWhenQuietStopsNoFurtherAgentWhenOneDoesNotStart(t *testing.T) {
 	dead := `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false},{"instance":"dev-2","running":true}]}]}`
 	logPath := restingOats(t, map[string]string{
 		"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
-		"status --json": dead,
+		"status --json":                dead,
+		"2:instance rest dev-1 --hold": holdAnswer(`{"agent":"dev-1","needs":true,"due":false,"reason":"its new program does not run"}`),
 	})
 	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
 	if code != 1 || doc.Code != "" || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "it is stopped: the next run starts it") {
@@ -428,6 +429,10 @@ func TestRefreshWhenQuietLeavesAnAgentThatSomebodyStopped(t *testing.T) {
 		{name: "between the two tries of its start", row: due, refused: "2:start dev-1 --continue", stops: 1, starts: 2,
 			more: map[string]string{"1:start dev-1 --continue": `{"ok":false,"error":{"code":"E_LIFECYCLE_BUSY","message":"busy"}}`}},
 		{name: "after the run read that its restart is unfinished", row: unfinished, refused: "start dev-1", starts: 1},
+		{name: "just after its start", row: due, refused: "none", stops: 1, starts: 1, more: map[string]string{
+			"1:status --json":              `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false},{"instance":"dev-2","running":true}]}]}`,
+			"2:instance rest dev-1 --hold": holdAnswer(`{"agent":"dev-1","needs":false,"due":false,"reason":"does not run"}`),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answers := map[string]string{

@@ -135,10 +135,12 @@ export function holdOver(home, now = Date.now()) {
   const held = read(home, "hold.json");
   return held !== null && !(Date.parse(held.until) > now);
 }
+/** Whether a restart of the home began and nobody ended it: its hold is there, whatever its time. */
+export const restartGoesOn = (home) => existsSync(join(home, LIVE_DIR, "hold.json"));
 /** Refuses the restart's own stop or start (`--for-restart`) when its hold is gone: somebody stopped the agent
  *  since, and may have started it again. The caller has the home's claim, so no stop comes after this look. */
 export function refuseEndedRestart(home) {
-  if (existsSync(join(home, LIVE_DIR, "hold.json"))) return;
+  if (restartGoesOn(home)) return;
   throw oatsError("E_RESTART_ENDED", `somebody stopped ${basename(home)} after its quiet restart began, and that ended the restart; nothing was stopped or started`);
 }
 
