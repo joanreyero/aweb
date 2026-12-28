@@ -1111,11 +1111,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const readCard = (conversationId, within, waitMs) => readForTurn(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId], `the card of ${conversationId}`, waitMs);
     // Whose words a mail carries. A message that came back is said to be back in its thread first, so that
     // what the agent then writes there comes after that line and answers it. A line that did not go leaves
-    // the thread as it was: the agent has the message, and the thread stays open. A card of that
-    // thread that is still being read does not have the message, and closes nothing.
+    // the thread as it was: the agent has the message, and the thread stays open. A card
+    // of that thread that was read before does not have the message, and closes nothing.
     const readPassed = async ({ meta: { message_id: id } }) => {
       const { text, back } = passedOf(await readForTurn(["mail", "show", `--message-id=${id}`, "--json"], `whose words mail ${id} carries`, passedWaitMs), id);
-      if (back && threadsClose(cwd)) for (const waits of gates) if (waits.thread === back) waits.late = true;
+      if (back && threadsClose(cwd)) dropGates(back, "has a message that came back");
       if (back && !ended && !stopping) await runClient(["thread", "pass", id, "--to-thread", back], `saying in the thread ${back} that its message came back`);
       return text;
     };
@@ -1207,13 +1207,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (lines.kept.length) keepTyped();
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId, threadsClose(cwd));
-      if (thread) {
-        for (const waits of gates) if (waits.thread === thread) waits.late = true;
-        // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
-        for (let i = turns.length - 1; i >= 0; i--) {
-          if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} has a new turn: its extra turn is dropped`); turns.splice(i, 1); }
-        }
-      }
+      // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
+      if (thread) dropGates(thread, "has a new turn");
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
       current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), card: "", words: "", ready: true, given: false, taken: false, passed: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       say(current.label);
@@ -1444,6 +1439,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       tick();
     };
     const stopWorking = (turn) => { if (turn?.workingTimer) { clearTimer(turn.workingTimer); turn.workingTimer = null; } };
+    // What a gate of the thread read is old now: one that still reads gives way, and an extra turn that waits goes.
+    const dropGates = (thread, why) => {
+      for (const waits of gates) if (waits.thread === thread) waits.late = true;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} ${why}: its extra turn is dropped`); turns.splice(i, 1); }
+      }
+    };
     const gateGivesWay = (thread, own) => {
       const closing = threadsClose(cwd), onThread = (waiting) => (waiting.thread ?? threadOfTurn(waiting.awakening, humanId, closing)) === thread;
       if (!own.late && current?.thread !== thread && !turns.some(onThread)) return false;

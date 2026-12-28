@@ -503,7 +503,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     const hung = new Promise((resolve) => { longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); setTimeout(resolve, 1000); }, LONGEST_MS); });
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
-    const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
+    const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown, idle: run.idle });
     status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, readAgainWaitMs, rulesLookMs, linesLookMs })]);
     clearTimeout(longest);
     clearInterval(look);
@@ -556,7 +556,9 @@ function watched({ dir, messages, timerWhen }) {
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
-  return { spawnChild, setTimer, clearTimer, atRest, killAll };
+  // No run of the client goes on, and the bridge has the answer of each.
+  const idle = () => runs.size === 0;
+  return { spawnChild, setTimer, clearTimer, atRest, idle, killAll };
 }
 
 test("the stand-ins of the channel and of Claude end when the program that started them is gone", async (t) => {
@@ -4390,6 +4392,25 @@ test("a card that is read while a message comes back to its thread closes nothin
   const [back, stays] = await Promise.all([run(true), run(false)]);
   assert.equal(back.given.length, 3, back.shown);
   assert.ok(!back.given.includes(CLOSES_NOTICE), back.shown);
+  assert.deepEqual([stays.given.length, stays.given[3]], [4, CLOSES_NOTICE], stays.shown);
+});
+
+test("a message that comes back to a thread takes away the notice that the thread closes, which waits", async (t) => {
+  const said = (answer) => [START, text(0, answer)];
+  // The notice waits behind the turn on the second mail, and the mail that brings the message goes before it.
+  const run = (back) => bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ ...FROM_AGENT, ...ELSEWHERE, message_id: SECOND }, "A note."), mail(PASSES, "Not mine.\n\nThe count is wrong.")],
+    turns: [said("Fixed."), [START, { until: "card-was-read" }, text(0, "[no reply]")], said("[no reply]"), ...(back ? [] : [said("Noted.")]), []], stopAtRest: true, again: carries(passedWords({ came_back: back, conversation_id: THREAD })),
+    cards: [{ card: startCard() }, { card: cardAnswer(false) }],
+    during: async ({ dir, idle }) => {
+      await once(() => existsSync(join(dir, "client.jsonl")) && readFileSync(join(dir, "client.jsonl"), "utf8").includes('"20s"') && idle());
+      writeFileSync(join(dir, "card-was-read"), "");
+    },
+  });
+  const [back, stays] = await Promise.all([run(true), run(false)]);
+  assert.equal(back.given.length, 3, back.shown);
+  assert.ok(!back.given.includes(CLOSES_NOTICE), back.shown);
+  assert.match(back.shown, new RegExp(`the thread ${THREAD} has a message that came back: its extra turn is dropped`));
   assert.deepEqual([stays.given.length, stays.given[3]], [4, CLOSES_NOTICE], stays.shown);
 });
 
