@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Counts what one `aweb mail show` asks of the service, at any commit.
+#
+#   scripts/count-mail-show [<commit>]      (default: HEAD)
+#
+# It builds the client and the service from <commit> in a folder of its own,
+# and runs the test TestCountTheRequestsOfAMailShow there
+# (cli/go/aweb/cmd/aweb/mail_show_count_test.go of this tree) against that
+# service, with invented persons. It touches no other service, no store of this
+# machine and no file of this tree. It takes about a minute.
+#
+# A "whole read" is a request with limit=500.
+#
+# It needs git, go, uv with the locked packages in its cache (`make
+# prepare-native-cli-tests` fills it), and podman or docker (CONTAINER names the
+# one to use) for a throwaway PostgreSQL 17 and, when no redis-server is
+# installed, for the program of Redis 7.
+#
+# Exit: 0 counted, 2 the commit or a program is missing, else the test's.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+commit="$(git -C "$root" rev-parse --verify --quiet "${1:-HEAD}^{commit}")" || {
+  echo "count-mail-show: no such commit here: ${1:-HEAD}" >&2
+  exit 2
+}
+container="${CONTAINER:-$(command -v podman || command -v docker || true)}"
+for program in "$container" go uv; do
+  command -v "${program:-none}" >/dev/null || {
+    echo "count-mail-show: missing: ${program:-podman or docker}" >&2
+    exit 2
+  }
+done
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/count-mail-show.XXXXXX")"
+database="count-mail-show-$$"
+clean() {
+  "$container" rm -f "$database" "$database-redis" >/dev/null 2>&1 || true
+  rm -rf "${work:?}"
+}
+trap clean EXIT
+trap 'exit 130' INT TERM
+
+mkdir "$work/tree" "$work/bin"
+git -C "$root" archive "$commit" | tar -x -C "$work/tree"
+cp "$root/cli/go/aweb/cmd/aweb/mail_show_count_test.go" "$work/tree/cli/go/aweb/cmd/aweb/"
+
+"$container" run -d --rm --name "$database" --tmpfs /var/lib/postgresql/data \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 \
+  docker.io/library/postgres:17 -c fsync=off -c full_page_writes=off >/dev/null
+if ! command -v redis-server >/dev/null; then
+  "$container" create --name "$database-redis" docker.io/library/redis:7 >/dev/null
+  "$container" cp "$database-redis:/usr/local/bin/redis-server" "$work/bin/redis-server"
+fi
+
+(cd "$work/tree/server" && uv sync --frozen --offline --quiet)
+(cd "$work/tree/cli/go/aweb" && go test -c -o "$work/count.test" ./cmd/aweb)
+
+for _ in $(seq 60); do
+  "$container" exec "$database" pg_isready -q -h 127.0.0.1 && break
+  sleep 0.5
+done
+address="$("$container" port "$database" 5432/tcp | head -n 1)"
+
+echo "aweb mail show at $commit"
+cd "$work/tree/cli/go/aweb/cmd/aweb"
+status=0
+env -u OATS_HOME -u AWEB_IDENTITY_HOME -u AWEB_STANDING_IDENTITY_HOME -u AWEB_STANDING_CLIENT \
+  PATH="$work/bin:$PATH" PGHOST=127.0.0.1 PGPORT="${address##*:}" PGUSER=postgres \
+  "$work/count.test" -test.run '^TestCountTheRequestsOfAMailShow$' -test.v -test.timeout 5m \
+  >"$work/log" 2>&1 || status=$?
+if [ "$status" = 0 ]; then
+  sed -nE 's/^ +mail_show_count_test\.go:[0-9]+: //p' "$work/log"
+else
+  tail -n 40 "$work/log" >&2
+fi
+exit "$status"
