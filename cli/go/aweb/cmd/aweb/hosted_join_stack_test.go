@@ -211,6 +211,8 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 		answer.Admission.CertificateID != cert.CertificateID || answer.Admission.Membership != "active" {
 		t.Fatalf("the hosted join answered %+v", answer)
 	}
+	// They were in the team before the join, with nothing said of its key.
+	recordsWhoHoldsTheKey(t, selection, teamID, true)
 	if cloud.accepts != 1 {
 		t.Fatalf("the acceptance was sent %d times", cloud.accepts)
 	}
