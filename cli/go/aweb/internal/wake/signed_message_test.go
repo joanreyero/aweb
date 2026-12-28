@@ -218,7 +218,8 @@ func TestBundledHoldsASenderWhoseRowNamesNoKey(t *testing.T) {
 }
 
 // The agent is told of the held message in one line. The message stays held after
-// that, also when its event comes again while the worker tries it by itself.
+// that, also when its event comes again. The worker may be trying it by itself
+// then; what that try does is tested in packages/channel-core/test/set_aside.test.ts.
 func TestBundledTellsOfASenderWhoseRowNamesNoKey(t *testing.T) {
 	wake := startOnOlderServer(t)
 	wake.offer(t)
