@@ -398,8 +398,8 @@ a change of that module's content, the agent is due as above.
 The program that runs the agent says what it waits for (`.oats/live/runner.json`,
 which the stream bridge writes). For one that says nothing, nobody knows it: that
 agent does not count as quiet, and only the 24 hours make it due. So it is, too,
-with a coordinator whose channel has a new line in each hour: the bridge gives it
-the lines that wait after 55 minutes ([The stream
+with a coordinator whose channel has a new line in every 55 minutes: the bridge
+gives it the lines that wait after that time ([The stream
 form](aweb-messaging.md#the-stream-form)), so it never does nothing for an hour.
 
 What an agent needs is what the last renewal recorded, so run `--live` first. One
