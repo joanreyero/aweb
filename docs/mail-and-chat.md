@@ -1360,8 +1360,9 @@ words (`--note`, at most 500 characters).
   there when the agent gave one, and `back` only with `--back`. `asked` is there when the words
   answer a question (`original` has the act `answer`): what the question asked, with its choices, on
   one line of at most 1,000 characters, of a longer one its end. The person's signature names the
-  question by its ID alone, so `asked` is what the agent says of it. To an agent the carrier opens a thread between the two, `Passed on: <the title of
-  the person's thread>`; with `--back` it goes into the thread that the message came by.
+  question by its ID alone, so `asked` is what the agent says of it. To an agent the carrier opens a
+  thread between the two, `Passed on: <the title of the person's thread>`; with `--back` it goes into
+  the thread that the message came by.
 - **A quiet line** goes into the thread where the person wrote, only from the agent that they wrote
   to: the receipt of the message ("Thread lines") with a second line, `passed: agent:<name>` or
   `passed: thread:<conversation_id>`. A reader that does not know the second line reads the receipt.

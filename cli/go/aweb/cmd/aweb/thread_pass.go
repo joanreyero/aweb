@@ -339,9 +339,9 @@ func (p passer) messageIn(ctx context.Context, row *awid.InboxMessage) (passedMa
 		}
 		return fail(notThePersonsRefusal(messageID, "you wrote it"))
 	}
-	// An agent that ended reads as an identity mismatch. The words that it passed
-	// on have the person's own signature, whatever became of it since.
-	if ended := carries && row.VerificationStatus == awid.IdentityMismatch; !ended {
+	// The mail of an agent that ended reads as an identity mismatch. The words
+	// that it carries have the person's own signature all the same.
+	if !carries || row.VerificationStatus != awid.IdentityMismatch {
 		if err := passSender(*row, messageID); err != nil {
 			return fail(err)
 		}

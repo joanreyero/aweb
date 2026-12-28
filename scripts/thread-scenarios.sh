@@ -1464,7 +1464,7 @@ scenario_15() {
   covered "a thread opens in its place with several questions, one answer closes them all, and each wrong use is refused" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadOpenAndAskOnTheService"
   covered "news ends no message of the person; the points, the plan, the sign-off and the title of a thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadUpdatePlanAndTitleOnTheService"
   covered "where threads close by themselves, a title and a points line by hand are refused, and a verb in an archived or a moved thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadVerbsWhereThreadsCloseOnTheService"
-  covered "a message of the person goes to a coordinator and from there into a thread, comes back, and has one place" "cli/go/aweb/cmd/aweb/thread_pass_service_test.go, TestAPassOfTwoHopsOnTheService, TestAPassThatComesBackOnTheService and TestThePassRefusalsOnTheService"
+  covered "a message of the person goes to a coordinator and from there into a thread, comes back, also from an agent that ended, and has one place" "cli/go/aweb/cmd/aweb/thread_pass_service_test.go, TestAPassOfTwoHopsOnTheService, TestAPassThatComesBackOnTheService, TestAPassToAnAgentThatEndedOnTheService and TestThePassRefusalsOnTheService"
 }
 
 # --- The run ---------------------------------------------------------------------------------------
