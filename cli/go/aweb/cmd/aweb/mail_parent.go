@@ -679,7 +679,8 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 // of an encrypted mail names, or none. The envelope counts only when this
 // client verified its signature and opened the mail, and when it is bound to
 // this exact message, its conversation and its presented sender. What the mail
-// says inside, and what its row says beside the envelope, names nobody.
+// says inside, and what its row says beside the envelope, names nobody. An ID is
+// read trimmed, as the envelope's signed form has it.
 func verifiedEnvelopeParties(message awid.InboxMessage) (sender, recipient string) {
 	envelope := message.Encrypted
 	if envelope == nil || message.DecryptError != "" ||
@@ -689,8 +690,9 @@ func verifiedEnvelopeParties(message awid.InboxMessage) (sender, recipient strin
 		envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
 		return "", ""
 	}
-	to := envelope.Recipients[0]
-	return firstNonEmpty(envelope.From.StableID, envelope.From.DID), firstNonEmpty(to.StableID, to.DID)
+	from, to := envelope.From, envelope.Recipients[0]
+	return firstNonEmpty(strings.TrimSpace(from.StableID), strings.TrimSpace(from.DID)),
+		firstNonEmpty(strings.TrimSpace(to.StableID), strings.TrimSpace(to.DID))
 }
 
 // threadWitness are the parties that a mail of a thread shows for the thread's

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,9 @@ func TestStateOfAThreadOfOnlyEncryptedMail(t *testing.T) {
 	}{
 		{"a verified mail of the agent", []awid.InboxMessage{sealed}, pair, true},
 		{"a verified mail of the person", []awid.InboxMessage{sealedMailOf("p", person, agent, "Mine.")}, pair, true},
+		{"a sender's key with a space before it, in the envelope and in the row", []awid.InboxMessage{with(func(row *awid.InboxMessage) {
+			row.FromDID, row.Encrypted.From.DID = " "+agent.did, " "+agent.did
+		})}, pair, true},
 		{"verified by the service that holds the sender's key", []awid.InboxMessage{status(awid.VerifiedCustodial)}, pair, true},
 		{"a verified mail after one that cannot be opened", []awid.InboxMessage{with(func(row *awid.InboxMessage) {
 			row.MessageID, row.VerificationStatus, row.DecryptError, row.Body = "u", awid.Failed, "decrypt_failed", ""
@@ -147,30 +151,107 @@ func (s sealer) withKey(t *testing.T) sealer {
 	return s
 }
 
+// The one mail of the threads that the tests with real keys read.
+const sealedConversation, sealedID = "11111111-2222-4333-8444-555555555555", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+// seal is the envelope of a mail that from signed for to.
+func seal(t *testing.T, from, to sealer) *awid.E2EEMessageEnvelope {
+	t.Helper()
+	envelope, err := awid.EncryptE2EEMail(awid.E2EEEncryptMailParams{
+		Sender:     awid.E2EESenderKey{DID: from.did, StableID: from.stableID, EncryptionKey: from.assertion, SigningKey: from.signing},
+		Recipients: []awid.E2EERecipientKey{{DID: to.did, StableID: to.stableID, EncryptionKey: to.assertion}},
+		Subject:    "Sealed", Body: "Sealed words.", MessageID: sealedID, ConversationID: sealedConversation, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envelope
+}
+
+// sealedRow is the service's row of a mail with this envelope.
+func sealedRow(from, to sealer, envelope *awid.E2EEMessageEnvelope) map[string]any {
+	return map[string]any{"message_id": sealedID, "conversation_id": sealedConversation, "from_did": from.did, "from_stable_id": from.stableID,
+		"to_did": to.did, "to_stable_id": to.stableID, "created_at": time.Now().UTC().Format(time.RFC3339),
+		"content_mode": awid.ContentModeEncryptedV2, "message_version": awid.E2EEMessageVersion, "encrypted_envelope": envelope,
+		"sender_membership": awid.SenderMembership{TeamID: "crew:test.local", State: "active", MemberDIDKey: from.did, MemberAlias: "helper"}}
+}
+
+// reads is the mail of row as the client of s reads it from a service.
+func (s sealer) reads(t *testing.T, row map[string]any) awid.InboxMessage {
+	t.Helper()
+	answer, err := json.Marshal(map[string]any{"messages": []any{row}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(answer)
+	}))
+	defer service.Close()
+	client, err := awid.NewWithIdentity(service.URL, s.signing, s.did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetStableID(s.stableID)
+	client.SetE2EEKey(s.assertion, s.opens)
+	read, err := client.MailConversationWithParams(context.Background(), awid.MailConversationParams{ConversationID: sealedConversation, KeepUndecryptable: true})
+	if err != nil || len(read.Messages) != 1 {
+		t.Fatalf("read: %+v, %v", read, err)
+	}
+	return read.Messages[0]
+}
+
+// The signed form of an envelope has each ID trimmed, and in the letters that
+// it was written in. The thread's parties are read in the same form.
+func TestAnEnvelopesPartiesAreReadInItsSignedForm(t *testing.T) {
+	agent := newSealer(t, false)
+	for reader, person := range map[string]sealer{"a reader with a stable ID": newSealer(t, true), "a reader with a key alone": newSealer(t, false)} {
+		for _, c := range []struct {
+			name  string
+			write func(id string) string
+			same  bool
+		}{
+			{"as it was signed", func(id string) string { return id }, true},
+			{"a space before", func(id string) string { return " " + id }, true},
+			{"a space after", func(id string) string { return id + " " }, true},
+			{"a tab before", func(id string) string { return "\t" + id }, true},
+			{"a newline after", func(id string) string { return id + "\n" }, true},
+			{"in capitals", strings.ToUpper, false},
+		} {
+			t.Run(reader+"/"+c.name, func(t *testing.T) {
+				envelope := seal(t, agent, person)
+				id := &envelope.Recipients[0].DID
+				if person.stableID != "" {
+					id = &envelope.Recipients[0].StableID
+				}
+				*id = c.write(*id)
+				got := person.reads(t, sealedRow(agent, person, envelope))
+				if (got.VerificationStatus == awid.Verified && got.DecryptError == "") != c.same {
+					t.Fatalf("the client read the mail as %q with error %q, want verified %v", got.VerificationStatus, got.DecryptError, c.same)
+				}
+				want := [2]string{}
+				if c.same {
+					want = [2]string{agent.id(), person.id()}
+				}
+				if sender, recipient := threadWitness(got); [2]string{sender, recipient} != want {
+					t.Fatalf("the parties are %q and %q, want %q", sender, recipient, want)
+				}
+				if state := threadStateOf(sealedConversation, []awid.InboxMessage{got}, [2]string{person.id(), agent.id()}); (state.Unknown == "") != c.same {
+					t.Fatalf("the state is unknown for %q, want known %v", state.Unknown, c.same)
+				}
+			})
+		}
+	}
+}
+
 // With real signatures, from the service's answer to the state: only an
 // envelope that the client verified and opened gives a thread its parties. An
 // envelope that was changed after it was signed gives none, and neither does
 // one whose signature is good and whose mail this reader cannot open.
 func TestOnlyAVerifiedEnvelopeGivesAThreadItsParties(t *testing.T) {
-	const conversation, id = "11111111-2222-4333-8444-555555555555", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	person, agent, other := newSealer(t, true), newSealer(t, false), newSealer(t, false)
-	seal := func(t *testing.T, from, to sealer) *awid.E2EEMessageEnvelope {
-		t.Helper()
-		envelope, err := awid.EncryptE2EEMail(awid.E2EEEncryptMailParams{
-			Sender:     awid.E2EESenderKey{DID: from.did, StableID: from.stableID, EncryptionKey: from.assertion, SigningKey: from.signing},
-			Recipients: []awid.E2EERecipientKey{{DID: to.did, StableID: to.stableID, EncryptionKey: to.assertion}},
-			Subject:    "Sealed", Body: "Sealed words.", MessageID: id, ConversationID: conversation, CreatedAt: time.Now().UTC(),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return envelope
-	}
 	row := func(from sealer, envelope *awid.E2EEMessageEnvelope) map[string]any {
-		return map[string]any{"message_id": id, "conversation_id": conversation, "from_did": from.did, "from_stable_id": from.stableID,
-			"to_did": person.did, "to_stable_id": person.stableID, "created_at": time.Now().UTC().Format(time.RFC3339),
-			"content_mode": awid.ContentModeEncryptedV2, "message_version": awid.E2EEMessageVersion, "encrypted_envelope": envelope,
-			"sender_membership": awid.SenderMembership{TeamID: "crew:test.local", State: "active", MemberDIDKey: from.did, MemberAlias: "helper"}}
+		return sealedRow(from, person, envelope)
 	}
 	for _, c := range []struct {
 		name  string
@@ -220,35 +301,16 @@ func TestOnlyAVerifiedEnvelopeGivesAThreadItsParties(t *testing.T) {
 		}, "decrypt_failed", false},
 		{"a signed payload of its own beside the envelope", func(t *testing.T) map[string]any {
 			r := row(agent, seal(t, agent, person))
-			r["signed_payload"], r["signature"] = plainMailOf(id, agent.threadIdentity, person.threadIdentity, "Sealed words.").SignedPayload, "c2lnbmF0dXJl"
+			r["signed_payload"], r["signature"] = plainMailOf(sealedID, agent.threadIdentity, person.threadIdentity, "Sealed words.").SignedPayload, "c2lnbmF0dXJl"
 			return r
 		}, "decrypt_failed", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			answer, err := json.Marshal(map[string]any{"messages": []any{c.row(t)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(answer)
-			}))
-			defer service.Close()
-			client, err := awid.NewWithIdentity(service.URL, person.signing, person.did)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client.SetStableID(person.stableID)
-			client.SetE2EEKey(person.assertion, person.opens)
-			read, err := client.MailConversationWithParams(context.Background(), awid.MailConversationParams{ConversationID: conversation, KeepUndecryptable: true})
-			if err != nil || len(read.Messages) != 1 {
-				t.Fatalf("read: %+v, %v", read, err)
-			}
-			got := read.Messages[0]
+			got := person.reads(t, c.row(t))
 			if got.DecryptError != c.error || (got.VerificationStatus == awid.Verified) != c.known {
 				t.Fatalf("the client read the mail as %q with error %q, want verified %v with %q", got.VerificationStatus, got.DecryptError, c.known, c.error)
 			}
-			state := threadStateOf(conversation, read.Messages, [2]string{person.id(), agent.id()})
+			state := threadStateOf(sealedConversation, []awid.InboxMessage{got}, [2]string{person.id(), agent.id()})
 			if known := state.Unknown == ""; known != c.known {
 				t.Fatalf("known %v (%q), want %v", known, state.Unknown, c.known)
 			}

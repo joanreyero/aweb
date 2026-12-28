@@ -1143,6 +1143,11 @@ currently refused before sending. Agreed and not built: an act and a quiet
 line go inside the encrypted mail, with their kind in the clear beside it
 ([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
 
+`thread_unknown` refuses an act when the command cannot tell the thread's state
+now (the `unknown` above). `encrypted_thread_acts_unsupported` refuses an act that
+the thread's state allows, because the thread holds an encrypted mail. With both
+codes nothing is sent.
+
 An agent can also attach a thread to a parent thread with `--parent <conversation_id|none>`
 on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
 on `--conversation-id`) and `aweb mail ask`. The value is a lowercase conversation UUID or

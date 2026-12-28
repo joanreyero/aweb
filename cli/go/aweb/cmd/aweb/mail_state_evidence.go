@@ -60,15 +60,13 @@ func threadStateFromSummary(item *awid.ConversationItem, self string) (state thr
 		holds[question.MessageID], holds[question.ClosedBy], holds[question.AnsweredByAct] = true, true, true
 	}
 	// Before any question, one ordinary mail shows the pair that a resolve
-	// stands on.
+	// stands on. An encrypted one does not settle the state: the row carries no
+	// line of an encrypted thread, so that thread is read whole.
 	witness := len(state.Questions) == 0
 	for _, mail := range evidence {
 		switch {
 		case holds[mail.MessageID]:
-		case awid.StoredRowEncrypted(mail.ContentMode, mail.MessageVersion, mail.Encrypted):
-			// The row carries no line of an encrypted thread: it is read whole.
-			return threadState{}, false
-		case witness && stateActOf(mail) == nil:
+		case witness && stateActOf(mail) == nil && !awid.StoredRowEncrypted(mail.ContentMode, mail.MessageVersion, mail.Encrypted):
 			witness = false
 		default:
 			return threadState{}, false
