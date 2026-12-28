@@ -554,7 +554,6 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
 	carrierID := lineMessageID(message.next, passMessageIDName)
 	answer := passAnswer{Passed: message.original.MessageID}
-	missing := false
 	if stored := message.carrier; stored != nil {
 		answer.To = p.placeOf(*stored)
 		if !place.is(*stored, answer.To, message, f) {
@@ -562,8 +561,7 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		}
 		answer.MessageID, answer.ConversationID, answer.Result = stored.MessageID, stored.ConversationID, resultSentBefore
 		if f.newThread {
-			var err error
-			if missing, err = p.missesLines(ctx, carrierID, f); err != nil {
+			if err := p.completeLines(ctx, *stored, f); err != nil {
 				return fail(err)
 			}
 		}
@@ -579,15 +577,7 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		}
 		title = threadTitle(first.rows, threadLines(p.person, first.state.partyPair(), p.c.identity()))
 	}
-	switch {
-	case missing:
-		// The new thread opened with the message, and then the command stopped.
-		// Its mails have the same IDs now, so only the lines go.
-		var err error
-		if answer, err = p.toThread(ctx, message, place, f, &message.carrier.ThreadAct().ThreadAct, message.carrier.Body, carrierID); err != nil {
-			return fail(err)
-		}
-	case message.carrier == nil:
+	if message.carrier == nil {
 		act, body, err := awid.PassOf(message.original, awid.PassSays{Note: f.note, Asked: askedOf(message, first.rows, p.c.identity()), Back: f.back})
 		if err != nil {
 			return fail(refuse(codePassNotThePersons, "message %s cannot be passed on: %v; nothing was sent", message.given.MessageID, err))
@@ -614,15 +604,34 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 	return answer, nil
 }
 
-// missesLines tells whether a line of the new thread that carrierID went into,
-// its parent or its Task, is not there.
-func (p passer) missesLines(ctx context.Context, carrierID string, f passFlags) (bool, error) {
-	for _, line := range threadLinesOf(f.parent, f.taskSlug, carrierID, true) {
-		if row, err := p.mailByID(ctx, line.messageID); err != nil || row == nil {
-			return err == nil, err
+// completeLines sends the lines of the new thread that carrier opened, its
+// parent and its Task, which are not there: the command stopped before them.
+// They go into that thread, also when f names another parent now.
+func (p passer) completeLines(ctx context.Context, carrier awid.InboxMessage, f passFlags) error {
+	for _, line := range threadLinesOf(f.parent, f.taskSlug, carrier.MessageID, true) {
+		row, err := p.mailByID(ctx, line.messageID)
+		if err != nil {
+			return err
+		}
+		if row != nil {
+			continue
+		}
+		if line.name == "parent" {
+			if err := checkThreadParent(ctx, p.c, carrier.ConversationID, f.parent); err != nil {
+				return err
+			}
+		}
+		req, err := threadMail(carrier.ConversationID, []awid.InboxMessage{carrier}, nil, line.body)
+		if err != nil {
+			return err
+		}
+		chooseMessageID(req, line.messageID)
+		if _, err := p.c.SendMessageByIdentity(ctx, req); err != nil {
+			return &refusal{code: codePassHalfSent, exit: exitParentCheckUnavailable, fields: map[string]any{"conversation_id": carrier.ConversationID},
+				message: fmt.Sprintf("the message is in thread %s; not sent, or not known to be sent: the %s line (%s); %s", carrier.ConversationID, line.name, passStopped(err), passRunAgain)}
 		}
 	}
-	return false, nil
+	return nil
 }
 
 // alreadyPassed refuses a second place for message, which is at to, and says who

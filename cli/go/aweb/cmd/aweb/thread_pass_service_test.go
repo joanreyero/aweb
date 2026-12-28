@@ -159,6 +159,19 @@ func (w passWorld) mails(name, thread string) []awid.InboxMessage {
 	return w.agents[name].mail("show", "--conversation-id", thread).thread(w.t).Messages
 }
 
+// threads is how many threads the agent name has.
+func (w passWorld) threads(name string) int {
+	w.t.Helper()
+	var page struct {
+		Conversations []json.RawMessage `json:"conversations"`
+	}
+	w.read(w.agents[name].mail("threads"), &page)
+	if len(page.Conversations) == 0 {
+		w.t.Fatalf("%s has no threads", name)
+	}
+	return len(page.Conversations)
+}
+
 // owed is what the card of thread says, as the agent name reads it.
 func (w passWorld) owed(name, thread string) string {
 	w.t.Helper()
@@ -468,14 +481,18 @@ func TestAPassThatIsStoppedOnTheService(t *testing.T) {
 		code, says string
 		// holds is what the thread of the carrier has at the end.
 		holds []string
+		// then are the places of the second command, when they are others.
+		then []string
 	}{
-		"a new thread, after its parent line":     {under(top), 1, codePassHalfSent, "the task line, the mail", []string{parentLine, taskLine, "WORDS"}},
-		"a new thread, before the message":        {under(top), 2, codePassHalfSent, "known to be sent: the mail", []string{parentLine, taskLine, "WORDS"}},
-		"a new thread under none, after the mail": {under("none"), 1, codePassHalfSent, "the parent line, the task line", []string{"WORDS", parentLinePrefix + "none", taskLine}},
-		"a new thread, no answer":                 {under(top), 0, unknownOutcomeCode, "", []string{parentLine, taskLine, "WORDS"}},
-		"a thread, no answer":                     {[]string{"--to-thread", top}, 0, unknownOutcomeCode, "", nil},
-		"the coordinator, no answer":              {nil, 0, unknownOutcomeCode, "", []string{"WORDS"}},
-		"the coordinator, before the line":        {nil, 1, codePassLineNotSent, "agent:chief", []string{"WORDS"}},
+		"a new thread, after its parent line":         {under(top), 1, codePassHalfSent, "the task line, the mail", []string{parentLine, taskLine, "WORDS"}, nil},
+		"a new thread, before the message":            {under(top), 2, codePassHalfSent, "known to be sent: the mail", []string{parentLine, taskLine, "WORDS"}, nil},
+		"a new thread under none, after the mail":     {under("none"), 1, codePassHalfSent, "the parent line, the task line", []string{"WORDS", parentLinePrefix + "none", taskLine}, nil},
+		"a new thread under none, and then under one": {under("none"), 1, codePassHalfSent, "the parent line, the task line", []string{"WORDS", parentLine, taskLine}, under(top)},
+		"a new thread under none, before its Task":    {under("none"), 2, codePassHalfSent, "the task line", []string{"WORDS", parentLinePrefix + "none", taskLine}, nil},
+		"a new thread, no answer":                     {under(top), 0, unknownOutcomeCode, "", []string{parentLine, taskLine, "WORDS"}, nil},
+		"a thread, no answer":                         {[]string{"--to-thread", top}, 0, unknownOutcomeCode, "", nil, nil},
+		"the coordinator, no answer":                  {nil, 0, unknownOutcomeCode, "", []string{"WORDS"}, nil},
+		"the coordinator, before the line":            {nil, 1, codePassLineNotSent, "agent:chief", []string{"WORDS"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			words := "What about " + name + "?"
@@ -510,11 +527,19 @@ func TestAPassThatIsStoppedOnTheService(t *testing.T) {
 				t.Fatalf("exit %d after %d mails: %q", run.exit, went, said)
 			}
 
+			if c.then != nil {
+				args = append([]string{"pass", message}, c.then...)
+			}
+			// The first command opened the thread, if any was to be opened.
+			threads := w.threads("dev")
 			var done, again passAnswer
 			w.read(w.agents["dev"].thread(args...), &done)
 			w.read(w.agents["dev"].thread(args...), &again)
 			if again.Result != resultSentBefore || again.MessageID != done.MessageID || again.ConversationID != done.ConversationID || again.To != done.To {
 				t.Fatalf("the same command: %+v, then %+v", done, again)
+			}
+			if got := w.threads("dev"); got != threads {
+				t.Fatalf("the second command opened %d threads more", got-threads)
 			}
 			if got := w.lastLine("dev", first, message); got != "state: read\npassed: "+done.To.String() || len(w.mails("dev", first)) != lines+1 {
 				t.Fatalf("the line of the first thread: %q", got)
