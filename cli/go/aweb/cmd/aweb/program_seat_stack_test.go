@@ -40,6 +40,8 @@ type programWorld struct {
 	env          []string
 	// proxy stands before the team's service.
 	proxy *idProxy
+	// stopHolder stops the team's key holder, which runs until then.
+	stopHolder func()
 }
 
 // programSeatAnswer is what `aweb program add --json` answers of a seat.
@@ -83,7 +85,7 @@ func newProgramWorld(t *testing.T, ctx context.Context, env ...string) programWo
 		t.Fatal(err)
 	}
 	// A program's seat is let in as an agent is: by the team's key holder.
-	holdTeamKeys(t, ctx, resolver)
+	stopHolder := holdTeamKeys(t, ctx, resolver)
 
 	// The client proves its framework's digest, which takes no link, so it
 	// gets a launcher that hands each command to the fixture's real pair.
@@ -109,7 +111,7 @@ func newProgramWorld(t *testing.T, ctx context.Context, env ...string) programWo
 	callers := slices.DeleteFunc(callerEnvironment(), func(entry string) bool {
 		return strings.HasPrefix(entry, "OATS_") || strings.HasPrefix(entry, "PI_AGENT_")
 	})
-	w := programWorld{ctx: ctx, founder: founder, person: selection.ID, team: team, client: client, pair: pair, proxy: proxy,
+	w := programWorld{ctx: ctx, founder: founder, person: selection.ID, team: team, client: client, pair: pair, proxy: proxy, stopHolder: stopHolder,
 		env: append(callers, clientZoneEnv+"="+founder.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework))}
 	w.asPerson(t, "team", "connect", "--team", team, "--service", founder.stack.ServerURL).ok(t, &struct{}{})
 	return w
@@ -698,6 +700,49 @@ func killedProgramAdds(t *testing.T, done bool) {
 				t.Fatalf("the folder of the programs holds %v", names)
 			}
 		})
+	}
+}
+
+// An add that no key holder answers makes no program. Where none has ever
+// asked, nothing of it is left. Where one has, and is stopped, its answer can
+// still come: the folder is kept, and `aweb program remove` clears it once the
+// request has ended, with the key holder still stopped.
+func TestAProgramAddThatNoKeyHolderAnswersIsClearedByAPlainRemove(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx)
+	home := filepath.Join(w.founder.directory, "programs", "reminders")
+	w.stopHolder()
+	stackSQL(t, ctx, w.founder.stack, `UPDATE aweb.teams SET key_holder_name = NULL;`)
+	if code, message := w.aweb(t, "program", "add", "reminders", "--json").refused(t); code != "E_PROGRAM_ADD_FAILED" ||
+		!strings.Contains(message, "nothing of it is left: No key holder has ever asked for the requests of main") {
+		t.Fatalf("an add with no key holder: %s: %s", code, message)
+	}
+	requireNoFile(t, home)
+
+	stackSQL(t, ctx, w.founder.stack, `UPDATE aweb.teams SET key_holder_name = 'founder';`)
+	w.killAt(t, "id team add-member", true, "program", "add", "reminders", "--json")
+	if code, message := w.aweb(t, "program", "remove", "reminders", "--json").refused(t); code != "E_PROGRAM_REMOVE_FAILED" ||
+		!strings.Contains(message, "Waiting for founder's computer") || !strings.HasSuffix(message, "Run aweb program remove reminders again: it goes on") {
+		t.Fatalf("a remove while the request can still be answered: %s: %s", code, message)
+	}
+	// The files are as old as they are a quarter of an hour later.
+	before := time.Now().Add(-15 * time.Minute)
+	for _, path := range []string{filepath.Join(home, ".aweb-seat-binding-v1"), home} {
+		for _, name := range append(entriesOf(t, path), ".") {
+			if err := os.Chtimes(filepath.Join(path, name), before, before); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var removed programSeatAnswer
+	w.program(t, &removed, "remove", "reminders")
+	if removed.Status != "removed" {
+		t.Fatalf("the remove answered %+v", removed)
+	}
+	requireNoFile(t, home)
+	if listed := certificatesNamed(t, ctx, w.founder, "reminders"); len(listed) != 0 {
+		t.Fatalf("the registry has %+v for the name", listed)
 	}
 }
 

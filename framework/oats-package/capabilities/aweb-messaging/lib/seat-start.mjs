@@ -58,6 +58,8 @@ export const FINISH_TIMEOUT_MS = 30_000;
 const FINISH_MS = 3 * FINISH_TIMEOUT_MS;
 /** The key holder's computer has not answered yet, or the service both reach has not: ask again. */
 const ASK_AGAIN = new Set(["key_holder_waiting", "seat_binding_unavailable"]);
+/** What settles the home of a start whose request nobody answered (ASK_ENDS_MS of seat-retire.mjs). */
+const settledLater = (name) => `If this start's home is kept, run \`aweb retire ${name}\` in 10 minutes: the team's registry can then say whether the agent became a member, and the home goes.`;
 /** How often the start looks for the hand-off's answer while it waits. */
 export const ANSWER_POLL_MS = 1_000;
 /** The wait before a pending accept runs again, when the service names none, and the least wait. */
@@ -398,8 +400,13 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
           sleep(PENDING_RETRY_MS);
           if (leaves(limitMs + keepMs)) continue;
         }
-        // Whoever starts an agent is told what the key holder's command says, as it says it.
-        if (!answer.ok) return askAgain && answer.said ? { ...refuse(answer.code, answer.said), refusal: answer.said } : stays(answer);
+        // Whoever starts an agent is told what the key holder's command says, as it says it; and of a request
+        // that nobody answered in time, what settles the home, which is then kept: the answer can still come.
+        if (!answer.ok && askAgain && answer.said) {
+          const said = askAgain.has(answer.code) && !program ? `${answer.said} ${settledLater(alias)}` : answer.said;
+          return { ...refuse(answer.code, said), refusal: said };
+        }
+        if (!answer.ok) return stays(answer);
         done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
         if (!done.pending) break;
         if (!replays || !leaves(done.pending.waitMs + limitMs)) return stays(done.pending.refusal);
