@@ -20,8 +20,8 @@ import (
 // A start by the pair asks the team's service which apps the team has, as the
 // person who starts the agent, and gives the agent the default capabilities
 // whose app is there. While the list cannot be read, it gives all of them. The
-// founder's folder of this directory admits the agent, with no key holder; the
-// agent's home says what the agent was given.
+// team's key holder admits the agent; the agent's home says what the agent was
+// given.
 func TestAStartGivesAnAgentTheCapabilitiesOfItsTeamsApps(t *testing.T) {
 	source, err := filepath.Abs("../../../../../framework")
 	if err != nil {
@@ -50,6 +50,7 @@ func TestAStartGivesAnAgentTheCapabilitiesOfItsTeamsApps(t *testing.T) {
 	if out, err := executeMachineAdd(t.Context(), person, selection.Registry, w.stack.TXTResolver()); err != nil {
 		t.Fatalf("add the machine: %+v, %v", out, err)
 	}
+	holdTeamKeys(t, t.Context(), w.stack.TXTResolver())
 
 	// The organisation's defaults: aweb's own for the app Tasks, and one of its
 	// repository for the app that the team installs below.
