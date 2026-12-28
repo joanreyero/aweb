@@ -241,7 +241,9 @@ func writeMailMessageID(sb *strings.Builder, messageID string) {
 	}
 }
 
-func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection mailSelection) string {
+// formatMailShowResponse is the text of resp, each mail with what passed says
+// of the words that it carries.
+func formatMailShowResponse(resp *awid.InboxResponse, passed map[string]passedWords, notice string, selection mailSelection) string {
 	if len(resp.Messages) == 0 {
 		return "No messages.\n"
 	}
@@ -271,6 +273,9 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		}
 		if lookup := msg.WaitsFor(); lookup != nil {
 			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
+		}
+		if words, ok := passed[msg.MessageID]; ok {
+			sb.WriteString("  " + words.said(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}

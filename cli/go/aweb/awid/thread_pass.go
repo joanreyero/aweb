@@ -40,6 +40,10 @@ func PassOf(mail InboxMessage, note string, back bool) (*ThreadAct, string, erro
 	return act, act.passPrefix() + words, nil
 }
 
+// ValidPassNote reports whether note is a line that a pass can have before the
+// words.
+func ValidPassNote(note string) bool { return onePrintedLine(note, maxThreadNoteRunes) }
+
 // pass is the act's signed object, and whether it is one.
 func (a ThreadAct) pass() (map[string]any, bool) {
 	original := canonicalMailFields(canonicalFields(string(a.Original)))
@@ -56,7 +60,7 @@ func (a ThreadAct) pass() (map[string]any, bool) {
 		fields["back"] = true
 	}
 	return fields, lineUUID.MatchString(a.Message) && lineUUID.MatchString(a.Conversation) && a.Signature != "" &&
-		(a.Note == "" && !a.Back || onePrintedLine(a.Note, maxThreadNoteRunes))
+		(a.Note == "" && !a.Back || ValidPassNote(a.Note))
 }
 
 // passPrefix is what the body of a pass has before the words.

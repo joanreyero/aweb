@@ -20,6 +20,8 @@ type personIDCache struct {
 	lock sync.Mutex
 	done bool
 	id   string
+	// key reads the person's current key, one time (personKeyNow).
+	key func() (string, error)
 }
 
 // resolveThreadPersonID returns personID when known, or else the addressee of

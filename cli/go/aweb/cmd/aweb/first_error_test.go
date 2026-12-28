@@ -553,7 +553,7 @@ func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
 		"J37, one new message in a selected mailbox": {formatMailInbox(&awid.InboxResponse{Messages: []awid.InboxMessage{{MessageID: "m-1", FromAlias: "a", Body: "x", VerificationStatus: awid.Verified}}}, inboxContinuation{mailSelection: scoped}),
 			"1 new message:\n\n- a: x\n  Message ID: m-1\n\n" +
 				"To reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply --team main:acme.aweb.ai --identity-home '/tmp/a home' m-1 --body-file FILE\n"},
-		"J37, a message shown from a selected mailbox": {formatMailShowResponse(&awid.InboxResponse{Messages: []awid.InboxMessage{{MessageID: "m-1", FromAlias: "a", Body: "x", VerificationStatus: awid.Verified}}}, "", scoped),
+		"J37, a message shown from a selected mailbox": {formatMailShowResponse(&awid.InboxResponse{Messages: []awid.InboxMessage{{MessageID: "m-1", FromAlias: "a", Body: "x", VerificationStatus: awid.Verified}}}, nil, "", scoped),
 			"Mail conversation (1 messages):\n\n- a: x\n  Message ID: m-1\n\n" +
 				"To reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply --team main:acme.aweb.ai --identity-home '/tmp/a home' m-1 --body-file FILE\n"},
 		"J29, an invitation": {formatHostedInvite(hostedInviteOutput{Address: "bob@example.com", TeamID: "main:acme.aweb.ai", AliasHint: "bob",

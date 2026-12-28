@@ -228,7 +228,7 @@ func TestPersonSide(t *testing.T) {
 		if !c.now.IsZero() {
 			now = c.now
 		}
-		if got := personSideOf("thread", resolveRows(person, agent, c.rows...), who, binding, agent, now); got != c.want {
+		if got := personSideOf("thread", resolveRows(person, agent, c.rows...), who, binding, agent, now); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v; want %+v", name, got, c.want)
 		}
 	}
@@ -245,7 +245,7 @@ func TestPersonSide(t *testing.T) {
 	}
 	// It comes after the working line of its turn.
 	rows := resolveRows(person, agent, says(first, "One"), answers("m3", "state: working"), receipt(first))
-	if got := personSideOf("thread", rows, person.stableID, binding, agent, at); got != (personSide{}) {
+	if got := personSideOf("thread", rows, person.stableID, binding, agent, at); !reflect.DeepEqual(got, personSide{}) {
 		t.Errorf("a receipt after a working line: %+v; want nothing", got)
 	}
 }

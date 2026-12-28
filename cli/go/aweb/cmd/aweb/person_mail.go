@@ -97,6 +97,12 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		return fail(err)
 	}
 	defer c.Close()
+	return mail.send(ctx, c, who)
+}
+
+// send sends mail as c, whose person is who's (agentsPerson).
+func (mail personMail) send(ctx context.Context, c messaging, who whoAnswer) (threadActAnswer, error) {
+	fail := func(err error) (threadActAnswer, error) { return threadActAnswer{}, err }
 	person, into := *who.HumanID, mail.conversationID
 	if into == "" {
 		into = unknownConversation

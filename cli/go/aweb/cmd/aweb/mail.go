@@ -105,7 +105,8 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, shownMailsOf(resp), func(any) string { return formatMailShowResponse(resp, "", mailSelectionOf(cmd)) })
+				shown := shownMailsOf(ctx, c, resp)
+				return printOutput(cmd, shown, func(any) string { return formatMailShowResponse(resp, shown.passed(), "", mailSelectionOf(cmd)) })
 			}
 			answer, notice, err := threadAnswer(ctx, c, conversationID, limit, newest, before)
 			if err != nil {
@@ -127,7 +128,7 @@ func newMailShowCmd() *cobra.Command {
 			return printOutput(cmd, answer, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
-				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
+				return formatMailShowResponse(&visible, answer.passed(), notice, mailSelectionOf(cmd)) + formatThreadState(state)
 			})
 		},
 	}
@@ -152,7 +153,7 @@ func threadAnswer(ctx context.Context, c messaging, conversationID string, limit
 	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
 		state.dropLoopParent()
 	}
-	return mailThreadAnswer{shownMailsOf(resp), state}, notice, nil
+	return mailThreadAnswer{shownMailsOf(ctx, c, resp), state}, notice, nil
 }
 
 // codeMailNotInThread is the code of a --before that names no mail of the

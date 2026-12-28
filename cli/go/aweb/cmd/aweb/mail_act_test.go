@@ -33,7 +33,7 @@ func TestActBesideItsMail(t *testing.T) {
 		"a signature not checked now":    {unchecked, nil},
 		"a signature that does not hold": {failed, nil},
 	} {
-		raw, err := json.Marshal(mailThreadAnswer{shownMailsOf(&awid.InboxResponse{Messages: []awid.InboxMessage{c.mail}, HasMore: true}), threadState{}})
+		raw, err := json.Marshal(mailThreadAnswer{shownMailsOf(t.Context(), messaging{}, &awid.InboxResponse{Messages: []awid.InboxMessage{c.mail}, HasMore: true}), threadState{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +65,7 @@ func TestActBesideItsMail(t *testing.T) {
 	if _, both := lines[0]["thread_line"]; both || !reflect.DeepEqual(lines[1]["thread_line"], map[string]any{"key": "state", "value": "idle"}) || lines[1]["thread_act"] != nil {
 		t.Errorf("an act and a line: %v", lines)
 	}
-	if raw, err := json.Marshal(shownMailsOf(&awid.InboxResponse{})); err != nil || string(raw) != `{"messages":null,"has_more":false}` {
+	if raw, err := json.Marshal(shownMailsOf(t.Context(), messaging{}, &awid.InboxResponse{})); err != nil || string(raw) != `{"messages":null,"has_more":false}` {
 		t.Errorf("no mail: %s, %v", raw, err)
 	}
 }
