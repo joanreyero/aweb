@@ -7,8 +7,8 @@
 // certificate of the team, the revoked ones too, and this agent is known there by its own key. A
 // registry that gives no answer says nothing, and never that there is no certificate.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { basename, join } from "node:path";
 import { runNative } from "./native.mjs";
 import { pairClient } from "./permanent-run.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
@@ -32,6 +32,7 @@ const STEP_STATES = new Set(["unstarted", "intended", "done"]);
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
 
 const RETIRED = { meta: { retired: true } };
+const shellQuoted = (word) => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 /** An incomplete cleanup that says, to whoever retires, what may still exist and the command that settles it. */
 const stuck = (reason, said) => ({ ...incomplete(reason, said), refusal: said });
 
@@ -39,9 +40,6 @@ const stuck = (reason, said) => ({ ...incomplete(reason, said), refusal: said })
 function pinnedArtifact(home, step, kind, ref) {
   const path = artifactRefs(home)[kind](step);
   if (ref?.path !== path) return null;
-  return pinnedAt(path, ref);
-}
-function pinnedAt(path, ref) {
   try {
     const bytes = readFileSync(path);
     if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256) return null;
@@ -52,24 +50,6 @@ function pinnedAt(path, ref) {
 /** Whether the file that a step pins at its fixed path is not there: a removal of the home that stopped
  *  half-way took it. One that is there with other bytes is not lost, and nothing is read in its place. */
 const lost = (home, step, kind, ref) => typeof ref?.sha256 === "string" && ref.path === artifactRefs(home)[kind](step) && !existsSync(ref.path);
-
-/** What a step pins, from the home or, when it is lost there, from a copy of the home that a retire made
- *  before it removed anything (the kernel's `.oats-retirement/recovery`, beside the homes) → `{ json, path }`,
- *  or null. The receipt's digest decides, wherever the bytes are. */
-function evidence(home, step, kind, ref) {
-  const own = pinnedArtifact(home, step, kind, ref);
-  if (own) return { json: own, path: ref.path };
-  if (!lost(home, step, kind, ref)) return null;
-  const copies = join(dirname(home), ".oats-retirement", "recovery");
-  let names = [];
-  try { names = readdirSync(copies).filter((name) => name.startsWith(`${basename(home)}-`)); } catch { /* none was made */ }
-  for (const name of names) {
-    const path = join(copies, name, "home", relative(home, ref.path));
-    const json = pinnedAt(path, ref);
-    if (json) return { json, path };
-  }
-  return null;
-}
 
 /** The client a retire runs. A move of this module (lib/seat-upgrade.mjs) sets the agent's client in its
  *  settings, and the binding keeps the client of the start: the settings' client runs when it is another
@@ -86,7 +66,7 @@ function retiringClient(env, receipt) {
 }
 
 function admittedMember(receipt, home) {
-  const admission = evidence(home, "admit", "result", receipt.steps.admit.result)?.json.admission;
+  const admission = pinnedArtifact(home, "admit", "result", receipt.steps.admit.result)?.admission;
   return admission?.team_id === receipt.binding.team.id &&
     typeof admission.certificate_id === "string" && admission.certificate_id &&
     typeof admission.member_did_key === "string" && admission.member_did_key ? admission : null;
@@ -104,8 +84,8 @@ function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
 function memberKey({ steps }, home) {
   const said = [["admit", "result", (j) => j.admission?.member_did_key], ["admit", "intent", (j) => j.seat?.did_key ?? j.call?.arguments?.did], ["create", "result", (j) => j.seat?.did_key]];
   for (const [step, kind, key] of said) {
-    const found = evidence(home, step, kind, steps[step][kind]);
-    const did = found && key(found.json);
+    const found = pinnedArtifact(home, step, kind, steps[step][kind]);
+    const did = found && key(found);
     if (typeof did === "string" && did) return did;
   }
   return null;
@@ -128,7 +108,8 @@ function teamList({ binding, client }, run) {
 /** What the team's registry says of this agent: by its key; and by its name `name`, under which alone it was
  *  admitted, where nothing pinned holds its key. One of
  *  `{ why }`: it said nothing; `{ none }`: it has no certificate of the agent, and never had;
- *  `{ ended }`: each one it has is revoked; `{ member }`: the active one, of this agent's own key;
+ *  `{ ended }`: each one it has is revoked, `"key"` for certificates of this agent's own key, and `"name"` for
+ *  ones of its name, which can be an earlier agent's; `{ member }`: the active one, of this agent's own key;
  *  `{ other }`: an active one of its name, which nothing here shows to be this agent's. */
 function registrySays(receipt, home, name, run) {
   const { members, why } = teamList(receipt, run);
@@ -138,38 +119,38 @@ function registrySays(receipt, home, name, run) {
   const own = members.filter((m) => (key ? m.member_did_key === key : m.alias === name));
   const active = own.filter((m) => !m.revoked_at);
   if (active.length > 1) return { why: `the registry shows ${active.length} active certificates of it` };
-  if (!active.length) return own.length ? { ended: true } : { none: true };
+  if (!active.length) return own.length ? { ended: key ? "key" : "name" } : { none: true };
   const { certificate_id, member_did_key, alias } = active[0];
   return key ? { member: { team_id: receipt.binding.team.id, certificate_id, member_did_key } } : { other: { certificate_id, alias } };
 }
 
-/** Whether no ask of this admission can still be answered. The request's file is as old as the last ask
- *  (askNow); where it is lost, the home is as old as the last retire. */
+/** Whether no ask of this admission can still be answered. The request's file is as old as the last ask of
+ *  this version (askNow). An earlier one's retire asked and marked nothing there, but like every retire that
+ *  keeps the home it wrote its marker into it: so the home's own time counts as well. */
 function asksEnded({ steps }, home) {
   const { intent } = steps.admit;
-  const found = evidence(home, "admit", "intent", intent);
-  if (!found && !lost(home, "admit", "intent", intent)) return false;
-  try { return Date.now() - statSync(found ? found.path : home).mtimeMs >= ASK_ENDS_MS; } catch { return false; }
+  if (!pinnedArtifact(home, "admit", "intent", intent) && !lost(home, "admit", "intent", intent)) return false;
+  try { return Date.now() - Math.max(...[home, intent.path].map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0)) >= ASK_ENDS_MS; } catch { return false; }
 }
 /** Mark the request as asked now, before it is asked again: without the mark it is not asked. */
 function askNow(path) {
   try { const at = new Date(); utimesSync(path, at, at); return true; } catch { return false; }
 }
 
-/** What the connect of a seat answers when its same intent runs again: the first run's answer never
- *  came, and the service has one workspace for a member, so a second run makes no second one. */
+/** What the connect of a seat answers when its same intent runs again → `{ joined }`, or `{ why }` it did not:
+ *  the first run's answer never came, and the service has one workspace for a member, so a second run makes
+ *  no second one. */
 function connectedAgain(receipt, home, run) {
   const { binding, steps: { connect } } = receipt;
-  if (!pinnedArtifact(home, "connect", "intent", connect.intent)) return null;
+  if (!pinnedArtifact(home, "connect", "intent", connect.intent)) return { why: "the home does not hold its connect's request" };
   const { status, json } = run([receipt.client, "--identity-home", join(home, SEAT_HOME), "team", "connect", "--team", binding.team.id,
     "--service", binding.team.api_base, "--expected-binding-file", connect.intent.path, "--json"], { timeoutMs: NATIVE_TIMEOUT_MS });
   const ours = json?.binding_id === binding.binding_id && json.attempt_key === connect.attempt_key && json.intent_sha256 === connect.intent.sha256;
-  return status === 0 && ours ? json : null;
+  return status === 0 && ours ? { joined: json } : { why: json?.error?.message ?? `aweb team connect exited ${status}, with no answer to its request` };
 }
 
 /** `now()` reads a monotonic clock in milliseconds, and `sleep(ms)` waits. `program`: the seat is a program's
- *  (lib/programs.mjs of the framework). Nobody but this undoes it, so what a start left unsettled, and the
- *  seat's own client can settle, it settles first: a hosted accept, by the seat's record, and a connect. */
+ *  (lib/programs.mjs of the framework), which no `aweb retire` names: only the words of an answer differ. */
 export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor, program = false } = {}) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
@@ -210,9 +191,13 @@ function undo(receipt, home, env, run, now, sleep, program) {
   if (!s || typeof s !== "object") return incomplete("seat_receipt_unreadable", "retirement settings could not be read; the home is kept");
   const { team } = binding, hosted = team.admission === "hosted";
   const name = env.OATS_INSTANCE ?? basename(home);
-  const again = program ? "run this again" : `run \`aweb retire ${name}\` again`;
-  const removal = (id) => `\`aweb id team remove-member --team ${team.name} --namespace ${team.namespace} --cert-id ${id} --founder-home ${s.team_founder_home ?? "<the home with the team's key>"}\``;
-  const ofItsName = (reason, { alias, certificate_id }) => stuck(reason, `${team.id} has an active member ${alias}, certificate ${certificate_id}, and nothing left in this home shows whether it is this agent; the home is kept. If it is, end it with ${removal(certificate_id)}, then ${again}`);
+  const again = program ? "run this again" : `run \`aweb retire ${name}\` again`, later = `${again} in ${ASK_ENDS_MS / 60_000} minutes`;
+  const founder = s.team_founder_home, keyHolder = s.team_key_holder;
+  const controller = keyHolder ? ["--key-holder"] : ["--founder-home", founder];
+  // Who can end a member that this retire cannot, and with what: the team's key signs it.
+  const key = founder || !team.admission_home ? ["aweb", ` --founder-home ${founder ? shellQuoted(founder) : "<the home with the team's key>"}`] : [`aweb --identity-home ${shellQuoted(team.admission_home)}`, ""];
+  const endIt = (id) => hosted ? "remove the member on the team's page" : `run \`${key[0]} id team remove-member --team ${team.name} --namespace ${team.namespace} --cert-id ${id}${key[1]}\``;
+  const ofItsName = (reason, { alias, certificate_id }) => stuck(reason, `${team.id} has an active member ${alias}, certificate ${certificate_id}, and nothing left in this home shows whether it is this agent; the home is kept. If it is, ${endIt(certificate_id)}, then ${again}. If it is not, ${program ? `delete ${home}` : `\`aweb retire ${name} --force\` removes this home and leaves that member as it is`}`);
 
   let member = null, registry = null;
   if (steps.admit.state === "intended" && !hosted && asksEnded(receipt, home)) {
@@ -220,43 +205,29 @@ function undo(receipt, home, env, run, now, sleep, program) {
     // handed over as a file has no end while the file is there.
     registry = registrySays(receipt, home, name, run);
     const request = s.team_admission_handoff && join(s.team_admission_handoff, `${binding.binding_id}.admit.json`);
-    if (registry.none && request && existsSync(request)) return stuck("seat_admission_unsettled", `this agent is no member of ${team.id} yet, and its admit request ${request} can still be answered; the home is kept. Remove that file, then ${again}`);
+    if (registry.none && request && existsSync(request)) return stuck("seat_admission_unsettled", `this agent is no member of ${team.id} yet, and its admit request ${request} can still be answered; the home is kept. Remove that file, then ${later}`);
     if (registry.none || registry.ended) return RETIRED;
     if (registry.other) return ofItsName("seat_admission_unsettled", registry.other);
     member = registry.member ?? null;
   }
-  // What a retire says that asked and was not told: the request, and then the registry, can still answer.
-  const unsettled = (said) => stuck("seat_admission_unsettled", `whether this agent became a member of ${team.id} is not known (${said}${registry?.why ? `; the team's registry gave no answer: ${registry.why}` : ""}); the home is kept, and the next retire asks again: ${again}${registry ? "" : ` in ${ASK_ENDS_MS / 60_000} minutes, when the team's registry can say it`}`);
+  // What a retire says that asked and was not told: the registry can say it once no ask is open.
+  const unsettled = (said) => stuck("seat_admission_unsettled", `whether this agent became a member of ${team.id} is not known (${said}${registry?.why ? `; the team's registry gave no answer: ${registry.why}` : ""}); the home is kept, and the next retire asks again: ${later}, when the team's registry can say it`);
   // The request to ask again with is not in the home: it is gone, or its bytes are not the start's.
-  const unverified = () => registry?.why ? unsettled("its request is gone from the home") : incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
+  const unverified = () => lost(home, "admit", "intent", steps.admit.intent) ? unsettled("its request is gone from the home") : incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
   if (member) {
     // The registry names this agent's own certificate: it is released below.
-  } else if (steps.admit.state === "intended" && s.team_key_holder) {
-    // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
-    const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
-    const a = intent?.call?.arguments;
+  } else if (steps.admit.state === "intended" && !hosted && (keyHolder || (founder && team.admission === "handoff"))) {
+    // Who was asked is asked the same again (docs/design/aweb-cli.md, the guarded admission: the same
+    // request file F continues its attempt). The key holder says whether it answered in its short time;
+    // a founder home answers from its own record of this attempt, and where the start kept none it
+    // admits the seat now. Either way the membership it names is removed below. They sign for what the
+    // request names, so it is asked only when it is the bytes the receipt pins, at the fixed artifact
+    // path, and a founder home only for a hand-off binding: a start asks one for no other.
+    const a = pinnedArtifact(home, "admit", "intent", steps.admit.intent)?.call?.arguments;
     if (a?.team !== team.name || a?.namespace !== team.namespace ||
         typeof a.did !== "string" || typeof a.name !== "string") return unverified();
     if (!askNow(steps.admit.intent.path)) return unsettled("its request could not be marked as asked again");
-    const answer = run([receipt.client, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
-    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
-    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
-    if (admitted && admitted.kept !== undefined) member = admitted.json.admission;
-    if (!member) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
-  } else if (steps.admit.state === "intended" && s.team_founder_home && team.admission === "handoff") {
-    // The founder home's admission did not end, and that home's own record of this attempt says how
-    // far it went. So the same request runs again (docs/design/aweb-cli.md, the guarded
-    // admission: the same request file F continues its attempt): it answers from that record, and
-    // where the start kept none it admits the seat now. Either way the membership it names is
-    // removed below. The founder home signs for what the request names, so it runs only when the
-    // request is the bytes the receipt pins, at the fixed artifact path, and only for a hand-off
-    // binding: a start asks a founder home for no other.
-    const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
-    const a = intent?.call?.arguments;
-    if (a?.team !== team.name || a?.namespace !== team.namespace ||
-        typeof a.did !== "string" || typeof a.name !== "string") return unverified();
-    if (!askNow(steps.admit.intent.path)) return unsettled("its request could not be marked as asked again");
-    const answer = run([receipt.client, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--founder-home", s.team_founder_home, "--json"], { timeoutMs: EFFECT_TIMEOUT_MS });
+    const answer = run([receipt.client, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, ...controller, "--json"], { timeoutMs: keyHolder ? KEY_HOLDER_TIMEOUT_MS : EFFECT_TIMEOUT_MS });
     const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
     if (!admitted) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
@@ -268,17 +239,16 @@ function undo(receipt, home, env, run, now, sleep, program) {
     else return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
   } else if (steps.admit.state === "intended" && hosted) {
     // An accept at the team's service that did not end. The seat's own record of that accept says
-    // whether it became a member: the client reads it and
-    // sends nothing (`aweb id team accept-invitation --outcome`, the same intent). Not admitted, there
-    // is no member to remove, and the home goes, so the owner's next start of the name is a new one.
+    // whether it became a member: the client reads it and sends nothing (`aweb id team
+    // accept-invitation --outcome`, the same intent). Not admitted, there is no member to remove,
+    // and the home goes, so the owner's next start of the name is a new one.
     // Admitted, the member it names is removed below. A record that cannot say leaves it to the
     // registry; and there "no certificate" settles nothing, since the service can finish a join later.
-    const intent = evidence(home, "admit", "intent", steps.admit.intent);
-    const a = intent?.json.call?.arguments;
+    const a = pinnedArtifact(home, "admit", "intent", steps.admit.intent)?.call?.arguments;
     const whole = a?.team === team.name && a.namespace === team.namespace && a.api_base === team.api_base &&
       typeof a.name === "string" && typeof a.invitation_file === "string";
     if (!whole && !lost(home, "admit", "intent", steps.admit.intent)) return unverified();
-    const answer = whole ? run([receipt.client, "--identity-home", join(home, SEAT_HOME), "id", "team", "accept-invitation", "--team", a.team, "--namespace", a.namespace, "--name", a.name, "--service", a.api_base, "--invitation-file", a.invitation_file, "--expected-binding-file", intent.path, "--outcome", "--json"], { timeoutMs: NATIVE_TIMEOUT_MS })
+    const answer = whole ? run([receipt.client, "--identity-home", join(home, SEAT_HOME), "id", "team", "accept-invitation", "--team", a.team, "--namespace", a.namespace, "--name", a.name, "--service", a.api_base, "--invitation-file", a.invitation_file, "--expected-binding-file", steps.admit.intent.path, "--outcome", "--json"], { timeoutMs: NATIVE_TIMEOUT_MS })
       : { json: { error: { message: "its request is gone from the home" } } };
     const said = answer.json;
     const ours = answer.status === 0 && said?.binding_id === binding.binding_id && said.attempt_key === steps.admit.attempt_key && said.intent_sha256 === steps.admit.intent.sha256;
@@ -294,15 +264,14 @@ function undo(receipt, home, env, run, now, sleep, program) {
     else {
       const why = ours ? "the seat's record of its join does not say" : said?.error?.message ?? `aweb id team accept-invitation --outcome exited ${answer.status}`;
       registry = registrySays(receipt, home, name, run);
-      if (registry.ended) return RETIRED;
+      // Ones of its name alone can be an earlier agent's, and this agent's own can still come.
+      if (registry.ended === "key") return RETIRED;
       if (registry.other) return ofItsName("seat_admission_unsettled", registry.other);
       if (!registry.member) return stuck("seat_admission_unsettled", `whether this agent became a member of ${team.id} is not known (${why}; ${registry.why ? `the team's registry gave no answer: ${registry.why}` : "the team's registry has no certificate of it yet"}); the home is kept. The team's service can still finish the join: ${again} later${program ? "" : `, or \`aweb retire ${name} --force\` to remove the home and leave that member, if it comes, to the team's admin`}`);
       member = registry.member;
     }
   } else if (steps.admit.state === "intended") {
     // Nobody on this computer can be asked again: the registry says it, once the request has ended.
-    const { intent } = steps.admit;
-    if (!registry && !evidence(home, "admit", "intent", intent) && !lost(home, "admit", "intent", intent)) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${team.id} is not known; the home is kept`);
     return unsettled("its request was not answered");
   }
   if (steps.admit.state === "done") {
@@ -319,10 +288,11 @@ function undo(receipt, home, env, run, now, sleep, program) {
   }
   if (!member) return RETIRED;
 
-  const founder = s.team_founder_home, keyHolder = s.team_key_holder;
   const certificate = member.certificate_id;
   const seat = ["--identity-home", join(home, SEAT_HOME)];
-  const controller = keyHolder ? ["--key-holder"] : ["--founder-home", founder];
+  /** Whether the registry's list shows this agent's own certificate as revoked: whoever ended it, it has ended. */
+  const hasEnded = (list) => !!list.members?.some((m) => m.certificate_id === certificate && m.member_did_key === member.member_did_key && m.revoked_at);
+  const leftBehind = (why) => ({ ...RETIRED, warning: `aweb.messaging: ${why}; ${team.id} can show its workspace for a while` });
   const connected = steps.connect.state !== "unstarted";
 
   const keyless = !existsSync(join(home, SEAT_HOME)), elsewhere = !founder && !keyHolder && !hosted;
@@ -334,22 +304,25 @@ function undo(receipt, home, env, run, now, sleep, program) {
     const answer = founder && !hosted ? run([receipt.client, ...argv], { timeoutMs: NATIVE_TIMEOUT_MS }) : null;
     const { status, team_id, certificate_id } = answer?.status === 0 && answer.json ? answer.json : {};
     if (["revoked", "already_revoked"].includes(status) && team_id === team.id && certificate_id === certificate) {
-      return { ...RETIRED, ...(status === "revoked" && connected ? { warning: `aweb.messaging: this agent's key was gone, so it was removed from the team with your authority; ${team.id} can show its workspace for a while` } : {}) };
+      return status === "revoked" && connected ? leftBehind("this agent's key was gone, so it was removed from the team with your authority") : RETIRED;
     }
     const list = teamList(receipt, run);
-    if (list.members?.some((m) => m.certificate_id === certificate && m.member_did_key === member.member_did_key && m.revoked_at)) return RETIRED;
+    if (hasEnded(list)) return RETIRED;
     const why = answer?.json?.error?.message ?? list.why ?? "the team's registry does not show it as revoked";
-    return stuck("seat_member", `this agent is a member of ${team.id}, certificate ${certificate}, and ${elsewhere ? "this retire has no founder home to remove it with" : "its key is gone from the home, so it cannot leave by itself"} (${why}); the home is kept. ${hosted ? "Remove the member on the team's page" : `End it with ${removal(certificate)}`}, then ${again}`);
+    return stuck("seat_member", `this agent is a member of ${team.id}, certificate ${certificate}, and ${elsewhere ? "this retire has no founder home to remove it with" : "its key is gone from the home, so it cannot leave by itself"} (${why}); the home is kept. To end it, ${endIt(certificate)}, then ${again}`);
   }
 
   if (!hosted && connected) {
     // An intended connect may have created a workspace. Never revoke the
     // certificate while the seat might still need it to clean that workspace. Its connect runs again
     // with the same intent, whose answer names the workspace.
-    const joined = steps.connect.state === "done" ? evidence(home, "connect", "result", steps.connect.result)?.json : connectedAgain(receipt, home, run);
+    const { joined, why } = steps.connect.state === "done" ? { joined: pinnedArtifact(home, "connect", "result", steps.connect.result), why: "the home does not hold its connect's answer" } : connectedAgain(receipt, home, run);
     if (joined?.status !== "connected" || joined.team_id !== team.id ||
         joined.aweb_url !== team.api_base || typeof joined.workspace_id !== "string" || !joined.workspace_id) {
-      return incomplete("seat_workspace_unsettled", `the exact workspace of this agent is unconfirmed, and its certificate is not revoked before that; the home is kept: ${again}`);
+      // Without its workspace the certificate is not revoked here. A connect that is refused for good
+      // (another agent has the name, the member was removed) never names one: then whoever retires ends it.
+      if (hasEnded(teamList(receipt, run))) return leftBehind("this agent was removed from the team before its workspace was confirmed");
+      return stuck("seat_workspace_unsettled", `the exact workspace of this agent in ${team.id} is unconfirmed (${joined ? "the answer of its connect does not name it" : why}), and its certificate is not revoked before that; the home is kept: ${again}. If it says the same then, ${endIt(certificate)}, and ${again}`);
     }
     const workspace = joined.workspace_id;
     const answer = run([receipt.client, ...seat, "workspace", "delete", workspace, "--retire-member",
@@ -387,6 +360,8 @@ function undo(receipt, home, env, run, now, sleep, program) {
   if (answer.status === 0 && confirmed && result.team_id === team.id && result.certificate_id === certificate) {
     return { meta: { retired: true } };
   }
+  // A leave that is refused or not answered: somebody else can have ended the member.
+  if (leave && result?.status !== "pending" && hasEnded(teamList(receipt, run))) return RETIRED;
   const said = result?.error?.message;
   const why = said || (result?.status === "pending" ? "the team's service has recorded the leave and revocation is pending" : "the exact certificate revocation was not confirmed");
   return { ...incomplete("seat_member", `aweb id team ${leave ? "leave" : "remove-member"}: ${why}; the home is kept`),

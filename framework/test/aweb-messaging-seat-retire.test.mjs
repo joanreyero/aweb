@@ -6,7 +6,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SEAT_HOME, STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
@@ -120,12 +120,12 @@ test("a started but unconfirmed connect keeps the home without revoking the cert
     state: "intended", attempt_key: "c", intent: { path: "/i", sha256: "0".repeat(64) },
   });
   const uncertain = retire(h, receipt);
-  assert.deepEqual(uncertain.ran, []);
+  assert.deepEqual(uncertain.ran, [list()]);
   assert.equal(uncertain.meta.reason, "seat_workspace_unsettled");
   const done = startedSeat(h, "connect");
   writeFileSync(artifactRefs(h).result("connect"), "{}");
   const changed = retire(h, done);
-  assert.deepEqual(changed.ran, []);
+  assert.deepEqual(changed.ran, [list()]);
   assert.equal(changed.meta.reason, "seat_workspace_unsettled");
 });
 
@@ -144,14 +144,26 @@ test("a connect that was not confirmed runs again with its own intent, and the w
   // An answer that is not this attempt's, another team's or a refusal revokes nothing.
   for (const other of [{ attempt_key: "another" }, { intent_sha256: "1".repeat(64) }, { binding_id: "another" }, { team_id: "other:acme.example" }, { workspace_id: "" }]) {
     const kept = retire(h, receipt, { program: true, answer: says(other) });
-    assert.deepEqual([kept.ran, kept.meta.reason], [[connect], "seat_workspace_unsettled"], JSON.stringify(other));
+    assert.deepEqual([kept.ran, kept.meta.reason], [[connect, list()], "seat_workspace_unsettled"], JSON.stringify(other));
   }
   const agent = retire(h, receipt, { answer: says({}) });
   assert.deepEqual([agent.ran, agent.meta], [[connect, exactRetire(h, "--founder-home", "/founder")], { retired: true }]);
-  // An intent that is not the bytes that the receipt pins runs nothing.
+  // A connect that is refused for good: the answer says why, and what ends the member.
+  const refuses = (rows) => registry(rows, () => ({ status: 2, json: { error: { code: "alias_active", message: "alias 'dev-1' is already in use" } } }));
+  const kept = retire(h, receipt, { answer: refuses([member()]) });
+  assert.deepEqual([kept.ran, kept.meta.reason], [[connect, list()], "seat_workspace_unsettled"]);
+  assert.match(kept.refusal, new RegExp(`alias 'dev-1' is already in use.*the home is kept: run .aweb retire dev-1. again. If it says the same then, run .aweb id team remove-member .*--cert-id ${CERTIFICATE} --founder-home /founder.*aweb retire dev-1`));
+  // Somebody has: its own certificate is revoked, and one of another agent with its name says nothing.
+  const revoked = member({ revoked_at: "2026-01-02T03:04:05Z" });
+  const ended = retire(h, receipt, { answer: refuses([revoked]) });
+  assert.deepEqual([ended.ran, ended.meta], [[connect, list()], { retired: true }]);
+  assert.match(ended.warning, /was removed from the team before its workspace was confirmed; admin:acme.example can show its workspace/);
+  const others = retire(h, receipt, { answer: refuses([{ ...revoked, certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther" }]) });
+  assert.equal(others.meta.reason, "seat_workspace_unsettled");
+  // An intent that is not the bytes that the receipt pins is not run.
   writeFileSync(intent, "{}");
   const changed = retire(h, receipt, { program: true, answer: says({}) });
-  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_workspace_unsettled"]);
+  assert.deepEqual([changed.ran, changed.meta.reason], [[list()], "seat_workspace_unsettled"]);
 });
 
 test("a workspace release must confirm the exact workspace, certificate and member", (t) => {
@@ -228,6 +240,17 @@ test("a hosted team's service answers a leave pending and completes it a little 
   assert.deepEqual([refusedLater.meta.reason, leaves(refusedLater).length], ["seat_member", 2]);
   assert.match(refusedLater.warning, /aweb id team leave: no;/);
 
+});
+
+test("a leave that is refused: when the registry shows this agent's own certificate as revoked, somebody else ended it", (t) => {
+  const refused = () => ({ status: 1, json: { error: { code: "not_a_member", message: "the team's service refused the leave" } } });
+  for (const [team, env] of [[{ admission: "hosted" }, { OATS_SETTINGS: "{}" }], [{ admission: "handoff" }, KEY_HOLDER]]) {
+    const h = home(t), receipt = startedSeat(h, "admit", team);
+    const kept = retire(h, receipt, { env, answer: registry([member()], refused) });
+    assert.deepEqual([kept.ran.length, kept.ran[1], kept.meta.reason], [2, list(), "seat_member"]);
+    const ended = retire(h, receipt, { env, answer: registry([member({ revoked_at: "2026-01-02T03:04:05Z" })], refused) });
+    assert.deepEqual([ended.ran.length, ended.meta], [2, { retired: true }]);
+  }
 });
 
 test("a start that stopped before its admission has nothing to undo outside the home", (t) => {
@@ -449,6 +472,8 @@ test("a team whose key is elsewhere: the answer names the certificate for whoeve
   assert.match(r.warning, new RegExp(`admin:acme.example.*${CERTIFICATE}`));
   assert.match(r.refusal, new RegExp(`aweb id team remove-member --team admin --namespace acme.example --cert-id ${CERTIFICATE} --founder-home <the home with the team's key>.*aweb retire dev-1`));
   assert.deepEqual(r.ran, [list()]);
+  const keyHome = retire(h, startedSeat(h, "admit", { admission_home: "/team key" }), { env: { OATS_SETTINGS: "{}" } });
+  assert.match(keyHome.refusal, new RegExp(`run .aweb --identity-home '/team key' id team remove-member --team admin --namespace acme.example --cert-id ${CERTIFICATE}., then`));
   // Once they have, the registry shows it, and nothing is left to remove.
   const ended = retire(h, startedSeat(h, "admit"), { env: { OATS_SETTINGS: "{}" }, answer: registry([member({ revoked_at: "2026-01-02T03:04:05Z" })]) });
   assert.deepEqual([ended.ran, ended.meta], [[list()], { retired: true }]);
@@ -482,14 +507,15 @@ function askedSeat(h, team = { admission: "handoff" }) {
   const sha256 = createHash("sha256").update(request).digest("hex");
   return { asked: withStep(started, "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256 } }), intent };
 }
-const longAgo = (path) => { const at = new Date(Date.now() - ASK_ENDS_MS - 1000); utimesSync(path, at, at); };
+/** Make the last ask of a seat's admission, and the last retire of its home, as old as an ask that has ended. */
+const longAgo = (h) => { const at = new Date(Date.now() - ASK_ENDS_MS - 1000); for (const path of [artifactRefs(h).intent("admit"), h]) utimesSync(path, at, at); };
 const KEY_HOLDER = { OATS_SETTINGS: JSON.stringify({ team_key_holder: true }) };
 const HANDED = (dir) => ({ OATS_SETTINGS: JSON.stringify({ team_admission_handoff: dir }) });
 const asksHolder = (argv) => argv.includes("add-member");
 
 test("a key holder that never answered: once the request has ended, the registry has no certificate of this agent, and the home goes", (t) => {
-  const h = home(t), { asked, intent } = askedSeat(h);
-  longAgo(intent);
+  const h = home(t), { asked } = askedSeat(h);
+  longAgo(h);
   const r = retire(h, asked, { env: KEY_HOLDER, answer: registry([]) });
   assert.deepEqual([r.ran, r.meta], [[list()], { retired: true }], "the dead request is not sent again");
   // The list is read as the person the agent answers to, at the registry it was to be admitted at.
@@ -498,8 +524,8 @@ test("a key holder that never answered: once the request has ended, the registry
 });
 
 test("another agent's seat of the same name is never ended, and does not keep the home of the one that was never a member", (t) => {
-  const h = home(t), { asked, intent } = askedSeat(h);
-  longAgo(intent);
+  const h = home(t), { asked } = askedSeat(h);
+  longAgo(h);
   const others = member({ certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther" });
   for (const env of [KEY_HOLDER, undefined]) {
     const r = retire(h, asked, { ...(env ? { env } : {}), answer: registry([others]) });
@@ -508,8 +534,8 @@ test("another agent's seat of the same name is never ended, and does not keep th
 });
 
 test("a member after all: this agent's own active certificate, and no other, is released; one that is revoked leaves nothing to do", (t) => {
-  const h = home(t), { asked, intent } = askedSeat(h);
-  longAgo(intent);
+  const h = home(t), { asked } = askedSeat(h);
+  longAgo(h);
   const others = member({ certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther", alias: "dev-1" });
   const leave = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", BASE, "--key-holder", "--json"];
   const holder = retire(h, asked, { env: KEY_HOLDER, answer: registry([others, member()]) });
@@ -528,11 +554,11 @@ test("a member after all: this agent's own active certificate, and no other, is 
 
 test("a registry that gives no answer never counts as one that has no certificate", (t) => {
   for (const [what, answer] of Object.entries(NO_LIST)) {
-    const h = home(t), { asked, intent } = askedSeat(h);
-    longAgo(intent);
+    const h = home(t), { asked } = askedSeat(h);
+    longAgo(h);
     const r = retire(h, asked, { env: KEY_HOLDER, answer: (argv) => argv.includes("members") ? answer : { status: 1, json: { error: { message: "waiting for Ada" } } } });
     assert.deepEqual([r.ran.length, r.ran[0], asksHolder(r.ran[1]), r.meta], [2, list(), true, { retired: false, reason: "seat_admission_unsettled" }], what);
-    assert.match(r.refusal, /not known \(waiting for Ada; the team's registry gave no answer: .*the home is kept.*run `aweb retire dev-1` again$/, what);
+    assert.match(r.refusal, /not known \(waiting for Ada; the team's registry gave no answer: .*the home is kept, and the next retire asks again: run `aweb retire dev-1` again in 10 minutes, when the team's registry can say it$/, what);
   }
 });
 
@@ -543,30 +569,35 @@ test("a request that can still be answered: the registry is not asked yet, and a
   assert.deepEqual([young.ran.length, asksHolder(young.ran[0]), young.meta.reason], [1, true, "seat_admission_unsettled"]);
   assert.match(young.refusal, /waiting for Ada.*the home is kept.*again in 10 minutes, when the team's registry can say it/);
   // The registry fails, so the holder is asked again: that request is new, and the next retire does not take the registry's "none" for its answer.
-  longAgo(intent);
+  longAgo(h);
   retire(h, asked, { env: KEY_HOLDER, answer: (argv) => argv.includes("members") ? NO_LIST["an error"] : waiting(argv) });
   assert.ok(Date.now() - statSync(intent).mtimeMs < ASK_ENDS_MS / 2, "the request says when it was asked last");
   assert.equal(retire(h, asked, { env: KEY_HOLDER, answer: waiting }).meta.reason, "seat_admission_unsettled");
+  // An earlier version's retire asked the holder too, and left no mark but its own in the home.
+  longAgo(h);
+  writeFileSync(join(h, ".oats-rollback-incomplete.json"), "{}");
+  const asks = retire(h, asked, { env: KEY_HOLDER, answer: waiting });
+  assert.deepEqual([asks.ran.length, asksHolder(asks.ran[0])], [1, true]);
 });
 
 test("a founder home whose certificate never reached the registry, and a team key's home that did not answer: the registry has none of this agent, and the home goes", (t) => {
   for (const team of [{ admission: "handoff" }, { admission_home: "/team-key" }]) {
-    const h = home(t), { asked, intent } = askedSeat(h, team);
-    longAgo(intent);
+    const h = home(t), { asked } = askedSeat(h, team);
+    longAgo(h);
     const r = retire(h, asked, { answer: registry([]) });
     assert.deepEqual([r.ran, r.meta], [[list()], { retired: true }], JSON.stringify(team));
   }
 });
 
 test("a request handed over as a file can be answered while the file is there: the answer names it", (t) => {
-  const h = home(t), dir = join(h, "..", "handed"), { asked, intent } = askedSeat(h);
+  const h = home(t), dir = join(h, "..", "handed"), { asked } = askedSeat(h);
   const request = join(dir, `${asked.binding.binding_id}.admit.json`);
   mkdirSync(dir);
   writeFileSync(request, "{}");
-  longAgo(intent);
+  longAgo(h);
   const kept = retire(h, asked, { env: HANDED(dir), answer: registry([]) });
   assert.deepEqual([kept.ran, kept.meta.reason], [[list()], "seat_admission_unsettled"]);
-  assert.ok(kept.refusal.includes(request) && kept.refusal.endsWith("Remove that file, then run `aweb retire dev-1` again"), kept.refusal);
+  assert.ok(kept.refusal.includes(request) && kept.refusal.endsWith("Remove that file, then run `aweb retire dev-1` again in 10 minutes"), kept.refusal);
   rmSync(request);
   assert.deepEqual(retire(h, asked, { env: HANDED(dir), answer: registry([]) }).meta, { retired: true });
 });
@@ -581,8 +612,16 @@ test("a hosted team's service can finish a join later: no certificate at the reg
   assert.equal(unread.meta.reason, "seat_admission_unsettled");
   const joined = retire(h, asked, { env, answer: registry([member()], (argv) => argv.includes("--outcome") ? silent() : nativeSuccess(argv)) });
   assert.deepEqual([joined.ran.length, joined.ran[2].includes("leave"), joined.meta], [3, true, { retired: true }]);
-  const ended = retire(h, asked, { env, answer: registry([member({ revoked_at: "2026-01-02T03:04:05Z" })], silent) });
+  const revoked = member({ revoked_at: "2026-01-02T03:04:05Z" });
+  const ended = retire(h, asked, { env, answer: registry([revoked], silent) });
   assert.deepEqual([ended.ran.length, ended.meta], [2, { retired: true }]);
+  // Nothing in the home holds its key any more: a revoked one of its name can be an earlier agent's.
+  strip(h);
+  const earlier = retire(h, asked, { env, answer: registry([{ ...revoked, member_did_key: "did:key:z6MkOther" }], silent) });
+  assert.deepEqual([earlier.ran, earlier.meta], [[list()], { retired: false, reason: "seat_admission_unsettled" }]);
+  const active = retire(h, asked, { env, answer: registry([member()], silent) });
+  assert.deepEqual([active.ran, active.meta.reason], [[list()], "seat_admission_unsettled"]);
+  assert.match(active.refusal, /If it is, remove the member on the team's page, then .*If it is not, `aweb retire dev-1 --force` removes this home/);
 });
 
 /** Take from the home what a removal that stopped half-way takes: the evidence and the seat's own home. */
@@ -590,19 +629,11 @@ function strip(h) {
   rmSync(artifactRefs(h).dir, { recursive: true });
   rmSync(join(h, SEAT_HOME), { recursive: true });
 }
-/** The copy of a home's evidence in a recovery that a retire wrote before it removed anything. */
-function recovered(h, suffix = "a1B2c3") {
-  const copy = join(h, "..", ".oats-retirement", "recovery", `${basename(h)}-${suffix}`, "home");
-  mkdirSync(copy, { recursive: true });
-  cpSync(artifactRefs(h).dir, join(copy, basename(artifactRefs(h).dir)), { recursive: true });
-  return copy;
-}
 const confirms = (status) => (argv) => argv.includes("remove-member") ? { status: 0, json: { status, team_id: TEAM, certificate_id: CERTIFICATE } } : { status: 1, json: null };
 
-test("a home that a removal left half: the certificate is read from the recovery copy, by the receipt's digest, and ended by its name", (t) => {
+test("an agent whose key is gone from its home is ended by its certificate, with the founder's key", (t) => {
   const h = home(t), done = startedSeat(h, "connect");
-  recovered(h);
-  strip(h);
+  rmSync(join(h, SEAT_HOME), { recursive: true });
   // An earlier retire ended it: the seat is gone, and so is the home now.
   const gone = retire(h, done, { answer: confirms("already_revoked") });
   assert.deepEqual([gone.ran, gone.meta, gone.warning], [[remove], { retired: true }, undefined]);
@@ -617,20 +648,6 @@ test("a home that a removal left half: the certificate is read from the recovery
   assert.match(kept.refusal, new RegExp(`certificate ${CERTIFICATE}.*its key is gone.*aweb id team remove-member --team admin --namespace acme.example --cert-id ${CERTIFICATE} --founder-home /founder.*aweb retire dev-1`));
 });
 
-test("a copy with other bytes than the receipt's is not read, and one that is not lost is not replaced", (t) => {
-  const h = home(t), done = startedSeat(h, "connect"), result = artifactRefs(h).result("admit");
-  const copy = recovered(h);
-  // The home's own evidence is there, with other bytes: it is refused, as before.
-  writeFileSync(result, "{}");
-  const changed = retire(h, done);
-  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_admission_unreadable"]);
-  // The copy is changed and the home's is lost.
-  writeFileSync(join(copy, basename(artifactRefs(h).dir), basename(result)), JSON.stringify({ admission: { team_id: TEAM, certificate_id: "another", member_did_key: MEMBER } }));
-  strip(h);
-  const kept = retire(h, done, { answer: registry([]) });
-  assert.deepEqual([kept.ran, kept.meta.reason], [[list()], "seat_admission_unreadable"]);
-});
-
 test("no evidence left at all: the registry answers for this agent's name, and an active certificate of that name is named and never ended", (t) => {
   const h = home(t), done = startedSeat(h, "connect");
   strip(h);
@@ -640,7 +657,7 @@ test("no evidence left at all: the registry answers for this agent's name, and a
   const others = member({ certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther" });
   const kept = retire(h, done, { answer: registry([revoked, others]) });
   assert.deepEqual([kept.ran, kept.meta.reason], [[list()], "seat_admission_unreadable"], "nothing was ended");
-  assert.match(kept.refusal, /active member dev-1, certificate 22222222-.*nothing left in this home shows whether it is this agent.*If it is, end it with `aweb id team remove-member .*--cert-id 22222222-/);
+  assert.match(kept.refusal, /active member dev-1, certificate 22222222-.*nothing left in this home shows whether it is this agent.*If it is, run `aweb id team remove-member .*--cert-id 22222222-.*If it is not, `aweb retire dev-1 --force` removes this home and leaves that member as it is$/);
   // It was admitted, so a list without it is not the one that it is in.
   assert.equal(retire(h, done, { answer: registry([]) }).meta.reason, "seat_admission_unreadable");
   for (const [what, answer] of Object.entries(NO_LIST)) {
@@ -657,7 +674,7 @@ test("the key of an agent whose team's key is elsewhere is gone: the registry sh
   for (const [what, answer] of Object.entries({ "still a member": registry([member()]), "not in the list": registry([]), ...Object.fromEntries(Object.entries(NO_LIST).map(([what, said]) => [what, () => said])) })) {
     const kept = retire(h, done, { env: KEY_HOLDER, answer });
     assert.deepEqual([kept.ran, kept.meta.reason], [[list()], "seat_member"], what);
-    assert.match(kept.refusal, new RegExp(`End it with .aweb id team remove-member .*--cert-id ${CERTIFICATE}`), what);
+    assert.match(kept.refusal, new RegExp(`To end it, run .aweb id team remove-member .*--cert-id ${CERTIFICATE}`), what);
   }
 });
 

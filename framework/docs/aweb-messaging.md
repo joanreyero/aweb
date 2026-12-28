@@ -1273,8 +1273,13 @@ seat identity home.
 - If connect began and its answer never came, retire runs it again with its
   own intent: the service has one workspace for a member, so this makes no
   second one, and the answer names the workspace to release. While no answer
-  names it, the result is `seat_workspace_unsettled`. Retire preserves the seat
-  credential for workspace cleanup before revocation.
+  names it, the result is `seat_workspace_unsettled`, with what the service
+  said. Retire preserves the seat credential for workspace cleanup before
+  revocation. A connect can be refused for good, for example because another
+  agent has the name (`alias_active`): the answer then also names the command
+  that ends the member, and once the registry shows its certificate as revoked,
+  the next retire is done, with a warning that the team can show the workspace
+  for a while.
 - If connect never began, retire releases the exact certificate through
   `aweb id team remove-member --founder-home` or
   `aweb id team leave --key-holder`. On a hosted team, the seat's own key
@@ -1304,14 +1309,17 @@ seat identity home.
     cannot say it (`unknown`, an answer that is not this attempt's, no answer,
     or a request that is gone from the home), the team's registry is asked, as
     below. There "no certificate" settles nothing, because the service can
-    finish a join later: the home is kept (`seat_admission_unsettled`).
-  - **Any other team, 10 minutes after the last ask.** Nobody can still answer
-    the start's request then, so the team's registry says what came of it:
-    retire reads its list of certificates, the revoked ones too
-    (`aweb id team members --include-revoked`). No certificate of this agent,
-    or only revoked ones: nothing is left to release, and retire is done. An
-    active one is released as above. A list that did not come, or that names no
-    member at all, is never read as "no certificate".
+    finish a join later: the home is kept (`seat_admission_unsettled`). Nor do
+    revoked certificates of the agent's name alone, when the home no longer
+    holds its key: they can be an earlier agent's.
+  - **Any other team, 10 minutes after the last ask** (or after the last retire,
+    which can have asked). Nobody can still answer the start's request then, so
+    the team's registry says what came of it: retire reads its list of
+    certificates, the revoked ones too (`aweb id team members
+    --include-revoked`). No certificate of this agent, or only revoked ones:
+    nothing is left to release, and retire is done. An active one is released as
+    above. A list that did not come, or that names no member at all, is never
+    read as "no certificate".
   - **Any other team, before that.** Retire asks the start's own request again:
     the key holder, or for a hand-off binding the founder home
     (`aweb id team add-member --founder-home`), which answers from its own
@@ -1326,18 +1334,19 @@ seat identity home.
     never sent, ends at the registry.
   - **A request that was handed over as a file** (`team_admission_handoff`)
     has no end while the file is there. Retire keeps the home and names the
-    file: remove it, then retire again.
+    file: remove it, and retire again 10 minutes later.
 - Retire knows the agent in the registry by its key, from what the receipt
   pins. Another member of the same name has another key, and retire never ends
   it. Where nothing in the home holds the key, an active member of the agent's
-  name keeps the home, and the answer names its certificate and the command that
-  ends it.
-- A home can have lost a part of itself, when an earlier removal stopped
-  half-way. What the receipt pins is then read from the recovery copies of the
-  home that a retire made (`.oats-retirement/recovery`), by its digest; and with
-  none, the registry says whether the agent is still a member. Without its key
-  the agent cannot leave by itself: the founder home removes the member, or the
-  answer names the certificate and the command (`seat_member`).
+  name keeps the home: the answer names its certificate, the command that ends it
+  if it is this agent, and `aweb retire <agent> --force` if it is not.
+- A home can have lost a part of itself, when the removal of an earlier version
+  stopped half-way. When what the receipt pins is gone, the registry says whether
+  the agent is still a member. Without its key the agent cannot leave by itself:
+  the founder home removes the member, or the answer names the certificate and
+  the command (`seat_member`).
+- A leave that the service or the key holder refuses is done when the registry
+  shows the agent's own certificate as revoked: somebody else ended the member.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` is also the answer of a team whose key is on another computer

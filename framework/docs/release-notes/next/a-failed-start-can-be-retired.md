@@ -10,10 +10,11 @@
   ([Retire](../aweb-messaging.md#retire)).
 - **A connection that was not confirmed no longer keeps an agent's home for
   ever.** The retire runs the start's own connect again, whose answer names the
-  workspace to release.
-- **A home that lost a part of itself can be retired.** What the seat's receipt
-  pins is read from the recovery copy of the home when it is gone from the home,
-  and with no copy the registry says whether the agent is still a member.
+  workspace to release. When the service refuses that connect, the answer says
+  why, and names the command that ends the member.
+- **A home that lost a part of itself can be retired.** When the evidence of the
+  seat is gone from the home, the registry says whether the agent is still a
+  member.
 - **A second retire is made by the installed aweb.** The home's own copy of the
   messaging hook has the first try. When its cleanup did not finish, the next
   retire runs the hook of the aweb that is installed, so a mend of the retire
