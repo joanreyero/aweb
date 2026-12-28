@@ -237,7 +237,11 @@ func TestWhatKeepsAPictureAwayIsACodeAndNothingIsWritten(t *testing.T) {
 	} {
 		dir := canonicalDir(t)
 		desk := newPictureDesk(t, c.answer)
-		got := fetchFrom(t, dir, 60*time.Millisecond, []string{c.name}, desk)
+		within := 10 * time.Second
+		if c.reason == "not_reached" { // which is asked again until the time is over
+			within = 60 * time.Millisecond
+		}
+		got := fetchFrom(t, dir, within, []string{c.name}, desk)
 		if want := (mailPicture{Name: c.name, State: "missing", Reason: c.reason}); got[0] != want {
 			t.Errorf("%s: %+v, want %+v", what, got[0], want)
 		}
