@@ -28,8 +28,8 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
 | `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff`, `team_founder_home` and `team_key_holder`, or none, is refused |
-| `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
-| `team_key_holder` | `true`, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set it in place of `team_admission_home` |
+| `team_founder_home` | Only a host's own setting: no start from `aweb-org.yaml` sets it. For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
+| `team_key_holder` | `true`, for a team of an own domain: the start asks the holder of the team's key, through the team's service, to admit the seat. Each start of a new agent from `aweb-org.yaml` sets it, also on the computer that has the team's key. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -246,14 +246,21 @@ seconds for a founder home another run holds, such as a person's signer,
 which holds the home shared while it opens. A home still held then stops the
 start with `seat_binding_unavailable`, admit `intended`.
 
-An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
-selected person's founder home is on this computer: that home admits the seat
-here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
-own-domain team, and the service's invitation for a hosted team. With
-`team_key_holder`, the machine requests admission for its seat, and a refusal
-or unavailable holder ends the attempt through that route. The founder's
-computer keeps the local admission for now, so a start there needs no holder
-that answers.
+A start of a new agent from `aweb-org.yaml` never does that. It uses
+`team_key_holder` for an own-domain team, and the service's invitation for a
+hosted team, on each computer: also on the one that has the person's founder
+home. So a new agent's start there needs the running key holder and the
+team's service, and a refusal or a holder that does not answer ends the
+attempt. An agent that a founder home admitted, as starts on the founder's
+computer did before, keeps that home in its settings and retires by it, with
+no key holder.
+
+**The key holder is a part of the wake service** (`aweb wake run`, the systemd
+unit `ai.aweb.standing-wake`), on the computer that has the team's key. While
+that service is stopped, no new agent starts in the team, on any computer, and
+no agent that the key holder admitted can be retired: its retire says so after
+20 seconds and keeps the home. An agent that exists starts, stops and goes on
+as before, since a later start asks no key holder.
 
 For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
@@ -282,12 +289,25 @@ lifetime. A registry certificate alone leaves the outcome unsettled. Other
 refusals end the start at once and the start reports the refusal. One
 of them is `key_holder_unseen`: the team's service says no key holder has
 ever asked for the team's requests, so the start stops within seconds and
-names the computer whose wake service to start. Another is
+names the computer whose wake service to start. It takes its request back
+first, so a key holder that is started afterwards does not let in an agent
+whose start gave up. Another is
 `key_holder_unsupported`: the team's service has no admission-request
 routes, as a service older than the client does, so no holder can be asked;
 the agent is admitted where the team's key is, or after that service is
 updated. A holder logs once as it
 starts which teams it holds and at which registry, or that it holds none.
+
+What a start that failed here leaves, once the kernel has undone it:
+
+- **Nothing,** when nobody was asked, when the name is taken (`name_taken`),
+  or when the team lets no agent in this way (`person_must_admit`,
+  `team_not_published`) or no key holder has ever asked
+  (`key_holder_unseen`) and the team's registry shows no member with the
+  agent's key. The home is gone, and the name is free.
+- **The home,** when the key holder has asked before and did not answer in
+  time. Its answer can still come, so the start says what settles it:
+  `aweb retire <agent>`, 10 minutes later. See [Retire](#retire).
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
@@ -1324,6 +1344,14 @@ seat identity home.
     nothing is left to release, and retire is done. An active one is released as
     above. A list that did not come, or that names no member at all, is never
     read as "no certificate".
+  - **A key holder's team, at once, when the answer cannot come any more.** With
+    no request beside the admit's intent in the home, nobody was asked, and
+    retire is done: the client keeps the request there before it sends it. This
+    holds for a start of the client that the retire runs; any other home waits
+    as below. When the key holder answers the start's own request with
+    `name_taken`, it let nobody in, and retire is done. After
+    `person_must_admit`, `team_not_published` and `key_holder_unseen` the
+    registry is asked at once, and read as above.
   - **Any other team, before that.** Retire asks the start's own request again:
     the key holder, or for a hand-off binding the founder home
     (`aweb id team add-member --founder-home`), which answers from its own

@@ -20,7 +20,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 // answers for the attempt and the exact bytes of its input.
 const CLIENT = `#!/usr/bin/env node
 const { createHash } = require("node:crypto");
-const { readFileSync, appendFileSync, writeFileSync } = require("node:fs");
+const { readFileSync, appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
 const argv = process.argv.slice(2);
 appendFileSync(process.env.CLIENT_LOG, JSON.stringify(argv) + "\\n");
 if (argv.includes("show-server")) { console.log(JSON.stringify({ status: "ok", team_id: "crew:acme.com", server_url: "https://app.acme.com/api", registry_url: "https://r.acme.com" })); process.exit(0); }
@@ -33,6 +33,7 @@ const op = f.call.operation;
 if (op === "create") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "create", ...stamp, status: "created", seat: { did_key: "did:key:z6MkS" } }));
 if (op === "invite") console.log(JSON.stringify({ invitation_id: "inv-1", ...stamp, status: "done" }));
 if (op === "request") { writeFileSync(f.call.arguments.out, "{\\"request\\":1}\\n", { flag: "wx", mode: 0o600 }); console.log(JSON.stringify({ request_id: "req-1", ...stamp, status: "done" })); }
+if (op === "import") { mkdirSync(f.binding.seat_home, { recursive: true }); writeFileSync(f.binding.seat_home + "/id-chain.json", "{}\\n", { mode: 0o600 }); }
 if (op === "receive" || op === "import") console.log(JSON.stringify({ ...stamp, status: "done" }));
 if (op === "approve") process.stdout.write("{\\"response\\":1}\\n");
 if (op === "admit") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "admit", ...stamp, status: "admitted", admission: { team_id: f.binding.team.id, registry_url: f.binding.team.registry_url, member_did_key: f.seat.did_key, certificate_id: "c-1", certificate_sha256: "c".repeat(64) }, registration: "current" }));
@@ -165,6 +166,30 @@ test("a harness with no extension of aweb's (Codex) is woken by the broker: its 
   const { binding, steps } = r.frames.at(-1).receipt;
   assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["session", "external-session"]);
   assert.equal(steps.wake.state, "done");
+});
+
+test("only an agent's first start asks the key holder: a later start gives the recorded launch and runs no client", async (t) => {
+  const w = world(t);
+  const { team_admission_home, ...settings } = JSON.parse(w.env.OATS_SETTINGS);
+  settings.team_key_holder = true;
+  const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
+  const env = { ...w.env, OATS_HARNESS: "claude", OATS_SETTINGS: JSON.stringify(settings), OATS_SETTINGS_ORIGINS: JSON.stringify(origins) };
+  const first = await runSpawnHook(env);
+  assert.equal(first.code, 0, first.err);
+  const asked = readFileSync(env.CLIENT_LOG, "utf8");
+  assert.equal(asked.split('"--key-holder"').length - 1, 1);
+  // What the framework records of the first start, and gives to each later one.
+  const answer = JSON.parse(first.out);
+  const row = { capability: "aweb.messaging", launch: answer.launch, env: Object.keys(answer.env) };
+  writeFileSync(join(w.home, "instance.json"), JSON.stringify({ launch: { hooks: { env: answer.env, contributions: [row] } } }));
+  const later = (more) => {
+    const r = spawnSync(process.execPath, [BIN, "launch"], { env: { ...env, OATS_META: JSON.stringify(first.frames.at(-1).receipt), ...more }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.deepEqual([later().env, later().launch], [answer.env, answer.launch]);
+  assert.equal(later({ OATS_LAUNCH_UNCHANGED: "1" }).unchanged, true);
+  assert.equal(readFileSync(env.CLIENT_LOG, "utf8"), asked);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

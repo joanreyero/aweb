@@ -38,8 +38,11 @@ aweb --identity-home ~/acme/programs/reminders/.aweb-standing-seat \
   join it.
 - No flag names the person. The seat's ID is signed by the machine, and the
   machine's by you, so the seat answers to you. The answer names you.
-- The team admits the seat as it admits an agent (from the founder's home on
-  this machine, by the holder of the team's key, or by the hosted service). No
+- The team admits the seat as it admits an agent (by the holder of the team's
+  key, on this machine too, or by the hosted service). While the key holder of
+  an own-domain team is stopped, no seat is made there. `add` then says whether
+  something is left; if so, `aweb program remove NAME` clears it, 10 minutes
+  later. No
   step asks you to be at the terminal when you are signed in, with one
   exception that `aweb spawn` has too: on a hosted team, a person whose key is
   in the computer's keychain and not in their sign-in confirms the invitation.

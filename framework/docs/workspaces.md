@@ -152,9 +152,9 @@ identity home `~/.config/aw/machine`, answers to that person
 (`E_MACHINE_NOT_ADDED`); that the
 team offers the soul is the rule above. A start that names no team
 joins the one that offers the soul; of several, the one the person is a member
-of, and is refused when that is not exactly one. The team's key is in the person's own
-founder home, kept by the hosted service they signed in at, or on the founder's
-computer, whose key holder the start asks. It then gives `aweb.messaging`
+of, and is refused when that is not exactly one. The team's key is kept by the hosted
+service they signed in at, or by the key holder on the founder's computer, which the
+start asks, on that computer too. It then gives `aweb.messaging`
 [the settings it needs](aweb-messaging.md), and keeps the membership it read
 under `~/.config/aw/memberships`. A preview makes neither check.
 

@@ -1,0 +1,1 @@
+- Each start of a new agent in an own-domain team, and each `aweb program add`, asks the holder of the team's key, also on the computer that has the key. It needs the running wake service there (`aweb wake service status`).

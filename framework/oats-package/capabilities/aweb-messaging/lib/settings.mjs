@@ -6,9 +6,9 @@
 // admits the seat by one route: its key owner's home (`team_admission_home`); for a hosted team
 // whose key stays with the service, the service's invitation file (`hosted_invitation_file`); or,
 // for a team whose key is held on another computer, the private directory through which the seat
-// hands its admit request to that key's holder (`team_admission_handoff`); or, for a founder's team on
-// their own computer, the founder home that holds its key (`team_founder_home`); or, for a colleague's, the
-// key holder on that founder's computer, asked through the team's service (`team_key_holder`). The team is read from
+// hands its admit request to that key's holder (`team_admission_handoff`); or, set by hand on the founder's
+// computer, the founder home that holds its key (`team_founder_home`); or, for each new agent of an own-domain
+// team, the holder of that key, asked through the team's service (`team_key_holder`). The team is read from
 // `team_reader_home` when it is set; without it, the bound person reads it as a member.
 // `owner_act_file` is set only by a start a machine runs on its owner's signed act, with nobody
 // signed in: the act's file, which the hosted route gives to the client in place of the person.
