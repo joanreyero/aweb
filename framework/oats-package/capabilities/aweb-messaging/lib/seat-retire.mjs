@@ -24,6 +24,10 @@ export const LEAVE_ASK_AGAIN_MS = 5_000;
  *  answer it. A start asks for HOOK_BUDGET_MS at the most, a key holder's request lives a minute, and a
  *  run of the client on this computer is ended at its limit: twice all of that. */
 export const ASK_ENDS_MS = 10 * 60_000;
+/** What the client answers when the key holder's team lets nobody in this way, or when no holder has ever
+ *  asked and it has taken the request back: nobody will answer it any more. The registry says whether
+ *  somebody had let this agent in before. */
+const NOBODY_ANSWERS = new Set(["person_must_admit", "team_not_published", "key_holder_unseen"]);
 /** The list of a large team is longer than any other answer of the client. */
 const ROSTER_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -132,6 +136,13 @@ function asksEnded({ steps }, home) {
   if (!pinnedArtifact(home, "admit", "intent", intent) && !lost(home, "admit", "intent", intent)) return false;
   try { return Date.now() - Math.max(...[home, intent.path].map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0)) >= ASK_ENDS_MS; } catch { return false; }
 }
+/** Whether no key holder was ever asked for this admission, by the start or by a retire: the client writes the
+ *  request beside its intent before it sends it, and there is none. Only of a start of the same client: an
+ *  earlier one could ask, and write it only once it was answered. */
+function neverAsked({ binding, client }, intent) {
+  if (existsSync(`${intent}.request`)) return false;
+  try { return createHash("sha256").update(readFileSync(client)).digest("hex") === binding.client.sha256; } catch { return false; }
+}
 /** Mark the request as asked now, before it is asked again: without the mark it is not asked. */
 function askNow(path) {
   try { const at = new Date(); utimesSync(path, at, at); return true; } catch { return false; }
@@ -226,12 +237,21 @@ function undo(receipt, home, env, run, now, sleep, program) {
     const a = pinnedArtifact(home, "admit", "intent", steps.admit.intent)?.call?.arguments;
     if (a?.team !== team.name || a?.namespace !== team.namespace ||
         typeof a.did !== "string" || typeof a.name !== "string") return unverified();
+    if (keyHolder && neverAsked(receipt, steps.admit.intent.path)) return RETIRED;
     if (!askNow(steps.admit.intent.path)) return unsettled("its request could not be marked as asked again");
     const answer = run([receipt.client, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, ...controller, "--json"], { timeoutMs: keyHolder ? KEY_HOLDER_TIMEOUT_MS : EFFECT_TIMEOUT_MS });
     const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
-    if (!admitted) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
-    const named = admitted.kept !== undefined ? admitted.json.admission : null;
+    const no = keyHolder && !admitted ? answer.json?.error?.code : null;
+    // The holder signed that somebody else has the name: it let nobody in, and it answers a request once.
+    if (no === "name_taken") return RETIRED;
+    if (NOBODY_ANSWERS.has(no)) {
+      registry = registrySays(receipt, home, name, run);
+      if (registry.none || registry.ended) return RETIRED;
+      member = registry.member ?? null;
+    }
+    if (!admitted && !member) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
+    const named = admitted && admitted.kept !== undefined ? admitted.json.admission : member;
     if (typeof named?.certificate_id === "string" && named.certificate_id && typeof named.member_did_key === "string" && named.member_did_key) member = named;
     // With no member to remove, only this attempt's certificate shown revoked at the team's
     // registry settles it: an earlier retire removed the member, and nothing is left to remove.

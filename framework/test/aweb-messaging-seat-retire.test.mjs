@@ -582,6 +582,61 @@ test("a request that can still be answered: the registry is not asked yet, and a
   assert.deepEqual([asks.ran.length, asksHolder(asks.ran[0])], [1, true]);
 });
 
+const says = (code) => ({ status: 2, json: { error: { code, message: `no: ${code}` } } });
+const settled = (r) => [r.ran.map((argv) => argv.find((word) => ["add-member", "members", "leave", "remove-member"].includes(word))), r.meta];
+const UNSETTLED = { retired: false, reason: "seat_admission_unsettled" };
+
+test("the key holder said that the name is taken: it let nobody in, and the home goes at once", (t) => {
+  const h = home(t), { asked } = askedSeat(h);
+  assert.deepEqual(settled(retire(h, asked, { env: KEY_HOLDER, answer: () => says("name_taken") })), [["add-member"], { retired: true }]);
+});
+
+test("nobody will answer the request any more: the registry says at once whether this agent is a member, and no list is never no certificate", (t) => {
+  for (const code of ["person_must_admit", "team_not_published", "key_holder_unseen"]) {
+    const h = home(t), { asked } = askedSeat(h);
+    const ask = (answer) => retire(h, asked, { env: KEY_HOLDER, answer: (argv) => asksHolder(argv) ? says(code) : answer(argv) });
+    const others = member({ certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther" });
+    assert.deepEqual(settled(ask(registry([others]))), [["add-member", "members"], { retired: true }], code);
+    assert.deepEqual(settled(ask(registry([member({ revoked_at: "2026-01-02T03:04:05Z" })]))), [["add-member", "members"], { retired: true }], code);
+    assert.deepEqual(settled(ask(registry([member()]))), [["add-member", "members", "leave"], { retired: true }], code);
+    for (const [what, answer] of Object.entries(NO_LIST)) {
+      const kept = ask(() => answer);
+      assert.deepEqual(settled(kept), [["add-member", "members"], UNSETTLED], `${code}, ${what}`);
+      assert.match(kept.refusal, new RegExp(`not known \\(no: ${code}; the team's registry gave no answer: .*the home is kept.*run .aweb retire dev-1. again in 10 minutes`), what);
+    }
+  }
+});
+
+test("any other answer of the key holder's command says nothing of a member, and a founder home's never clears: the home is kept, and the registry is not asked", (t) => {
+  for (const [env, codes] of [
+    [KEY_HOLDER, ["agent_admitted_already", "admission_not_current", "key_holder_waiting", "key_holder_unsupported", "seat_binding_unavailable", "clock_wrong"]],
+    [undefined, ["name_taken", "person_must_admit", "team_not_published", "key_holder_unseen"]],
+  ]) for (const code of codes) {
+    const h = home(t), { asked } = askedSeat(h);
+    assert.deepEqual(settled(retire(h, asked, { ...(env ? { env } : {}), answer: (argv) => asksHolder(argv) ? says(code) : registry([])(argv) })), [["add-member"], UNSETTLED], code);
+  }
+});
+
+test("a start that stopped before it asked the key holder: no request is in the home, so nobody is asked now and the home goes at once", (t) => {
+  const h = home(t), { asked, intent } = askedSeat(h);
+  const client = join(h, "..", "aweb");
+  writeFileSync(client, "the client\n");
+  const of = (bytes) => ({ ...asked, binding: { ...asked.binding, client: { path: client, sha256: createHash("sha256").update(bytes).digest("hex") } } });
+  const silent = () => says("key_holder_waiting");
+  assert.deepEqual(settled(retire(h, of("the client\n"), { env: KEY_HOLDER, answer: silent })), [[], { retired: true }]);
+  // Another client than this one started it, which may have asked and written nothing; and a founder home is
+  // asked with no request beside the intent.
+  assert.deepEqual(settled(retire(h, of("an earlier client\n"), { env: KEY_HOLDER, answer: silent })), [["add-member"], UNSETTLED]);
+  assert.deepEqual(settled(retire(h, of("the client\n"), { answer: silent })), [["add-member"], UNSETTLED]);
+  // The request is there: it was, or may have been, sent.
+  writeFileSync(`${intent}.request`, "{}");
+  assert.deepEqual(settled(retire(h, of("the client\n"), { env: KEY_HOLDER, answer: silent })), [["add-member"], UNSETTLED]);
+  // Bytes that are not the start's intent say nothing.
+  rmSync(`${intent}.request`);
+  writeFileSync(intent, "{}");
+  assert.equal(retire(h, of("the client\n"), { env: KEY_HOLDER, answer: silent }).meta.reason, "seat_admission_unreadable");
+});
+
 test("a founder home whose certificate never reached the registry, and a team key's home that did not answer: the registry has none of this agent, and the home goes", (t) => {
   for (const team of [{ admission: "handoff" }, { admission_home: "/team-key" }]) {
     const h = home(t), { asked } = askedSeat(h, team);

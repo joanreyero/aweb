@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +102,9 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, asked) {
 		t.Fatalf("the refusal changed the retained request: %v", err)
 	}
+	// Its request was taken back (TestAnAdmissionNoHolderHasAskedForIsTakenBack).
+	// The same one asked again while it lasts is one that a holder can answer.
+	refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "the computer of whoever set up "+w.founded.domain)
 	// With its founder at work in the home, the computer leaves it waiting.
 	holder.logf = func(string, ...any) {}
 	opened, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, w.binding.Team.ID)
@@ -461,6 +466,27 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		}
 	})
 
+	// So an agent with no request beside its admission was asked for by nobody
+	// (framework, seat-retire.mjs: it retires at once).
+	t.Run("the request is in the home before the service is asked", func(t *testing.T) {
+		binding, other := w.handedOff(t, "6f7a8b9c-0d1e-4f2a-8b3c-5d6e7f8a9b0c")
+		kept, file := []bool{}, ""
+		service := httptest.NewServer(http.HandlerFunc(func(answer http.ResponseWriter, _ *http.Request) {
+			_, err := os.Stat(file + ".request")
+			kept = append(kept, err == nil)
+			answer.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer service.Close()
+		at := strings.Replace(service.URL, "127.0.0.1", "localhost", 1)
+		team := binding["team"].(map[string]any)
+		team["api_base"], team["service_origin"] = at+"/api", at
+		file = w.admitEffect(t, binding, other, admitAttempt)
+		refused(w.askHolder(t, other, file), 1, codeSeatBindingUnavailable, "")
+		if len(kept) == 0 || slices.Contains(kept, false) {
+			t.Fatalf("each time the service was asked, the request was in the home: %v", kept)
+		}
+	})
+
 	t.Run("a holder leaves a service that fails it alone for a while", func(t *testing.T) {
 		var logged []string
 		failing := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
@@ -535,6 +561,225 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 			if got, ok := err.(*refusal); !ok || got.code != c.code {
 				t.Errorf("%s: %v, want %s", name, err, c.code)
 			}
+		}
+	})
+}
+
+// A start that gives up because no holder has ever asked takes its request
+// back, so that a holder started afterwards lets no agent in that has gone. It
+// leans on the team's service, the real one here: an agent's new request takes
+// the place of the one before it, and one that has ended goes to no holder.
+func TestAnAdmissionNoHolderHasAskedForIsTakenBack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	w := newKeyHolderWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	w.publish(t, ctx, w.publishedTeam())
+	teamID := w.binding.Team.ID
+	holder := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { t.Errorf(format, args...) })
+	authority, err := orgcreate.OpenFounderTeamAuthority(w.founded.home, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamKey := append(ed25519.PrivateKey{}, authority.Key...)
+	authority.Close()
+
+	// noneAsked is a team that no holder has ever asked for.
+	noneAsked := func(t *testing.T) {
+		t.Helper()
+		stackSQL(t, ctx, w.op.stack, `UPDATE aweb.teams SET key_holder_name = NULL WHERE team_id = :'team';`, "team="+teamID)
+	}
+	// given is what the service gives a holder that asks now.
+	given := func(t *testing.T) []string {
+		t.Helper()
+		requests, err := holder.hold(ctx, orgcreate.HeldTeam{TeamID: teamID, MemberName: "founder"}, heldService{base: w.op.base, origin: w.op.origin}, teamKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return requests
+	}
+	certificates := func(t *testing.T, key string) (ids []string) {
+		t.Helper()
+		listed, err := w.op.registry(t).ListCertificates(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, false, teamKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, certificate := range listed {
+			if certificate.MemberDIDKey == key {
+				ids = append(ids, certificate.CertificateID)
+			}
+		}
+		return ids
+	}
+	answers := func() int {
+		raw, err := os.ReadFile(receipts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Count(raw, []byte(`"path": "/api`+teamAdmissionPath+`", "status": 200`))
+	}
+	// later asks again once a holder just started would have been seen, by a
+	// clock that far on. Between the service's answer that no holder has asked
+	// and what the machine does then, meanwhile runs, once.
+	later := func(key, file string, on time.Duration, meanwhile func()) commandRun {
+		before, ran := answers(), false
+		seatEvidenceNow = func() time.Time {
+			if !ran && meanwhile != nil && answers() > before {
+				ran = true
+				seatEvidenceNow = time.Now
+				meanwhile()
+				seatEvidenceNow = func() time.Time { return time.Now().Add(on) }
+			}
+			return time.Now().Add(on)
+		}
+		defer func() { seatEvidenceNow = time.Now }()
+		return w.askHolder(t, key, file)
+	}
+	says := func(t *testing.T, run commandRun, exit int, code string) {
+		t.Helper()
+		if got := run.refusal(t); run.exit != exit || got["code"] != code {
+			t.Fatalf("exit %d, %v; want %d, %s", run.exit, got, exit, code)
+		}
+	}
+	request := func(t *testing.T, file string) string {
+		t.Helper()
+		raw, err := os.ReadFile(file + ".request")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	admittedAs := func(t *testing.T, run commandRun) string {
+		t.Helper()
+		var out guardedAdmitOutput
+		if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit != 0 || out.Status != admissionStatusAdmitted {
+			t.Fatalf("exit %d, %v: %s%s", run.exit, err, run.stdout, run.stderr)
+		}
+		return out.Admission.CertificateID
+	}
+
+	t.Run("the holder is given no request of an agent that gave up", func(t *testing.T) {
+		key, file := w.newAgent(t, "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		says(t, w.askHolder(t, key, file), 1, codeKeyHolderWaiting)
+		live := request(t, file)
+		if got := given(t); !slices.Equal(got, []string{live}) {
+			t.Fatalf("before it gave up the holder is given %q", got)
+		}
+		noneAsked(t)
+		says(t, later(key, file, keyHolderUnseen, nil), 2, codeKeyHolderUnseen)
+		if again := request(t, file); again != live {
+			t.Fatal("the withdrawal changed the retained request")
+		}
+		// Of the agent the service has one request, another, that has ended.
+		if row := stackSQL(t, ctx, w.op.stack, `SELECT count(*), bool_and(request <> :'live'), bool_and(ends_at < now()), bool_and(answer IS NULL)
+			FROM aweb.team_admission_requests WHERE team_id = :'team' AND agent_did_key = :'agent';`, "team="+teamID, "agent="+key, "live="+live); row != "1|t|t|t" {
+			t.Fatalf("the service keeps %s of the agent that gave up", row)
+		}
+		// Another agent's is given, so the holder does ask, and well.
+		other, otherFile := w.newAgent(t, "2a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		says(t, w.askHolder(t, other, otherFile), 1, codeKeyHolderWaiting)
+		if got := given(t); !slices.Equal(got, []string{request(t, otherFile)}) {
+			t.Fatalf("the holder is given %q", got)
+		}
+		stackSQL(t, ctx, w.op.stack, `DELETE FROM aweb.team_admission_requests WHERE agent_did_key = :'agent';`, "agent="+other)
+		holder.answerAll(ctx)
+		if got := certificates(t, key); len(got) != 0 {
+			t.Fatalf("the agent that gave up is a member: %v", got)
+		}
+	})
+
+	// A holder that was given the request just before it was taken back can
+	// still sign for it: the machine sees that one has asked, and goes on.
+	for _, c := range []struct {
+		name    string
+		binding string
+		// before is what the holder does before the request is taken back,
+		// and after what it does then with what it was given.
+		before, after func(t *testing.T, ask func() string)
+	}{
+		{"the holder was given it and has not answered yet", "3a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+			func(t *testing.T, ask func() string) {
+				if got := given(t); !slices.Equal(got, []string{ask()}) {
+					t.Errorf("the holder is given %q", got)
+				}
+			},
+			func(t *testing.T, ask func() string) {
+				if answer, err := w.answer(t, ctx, []byte(ask())); err != nil || answer.certificate == nil {
+					t.Errorf("the holder decides %+v, %v", answer, err)
+				}
+			}},
+		{"the holder was given it and has let the agent in", "4a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+			func(t *testing.T, _ func() string) { holder.answerAll(ctx) }, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			key, file := w.newAgent(t, c.binding)
+			noneAsked(t)
+			says(t, w.askHolder(t, key, file), 1, codeKeyHolderWaiting)
+			ask := func() string { return request(t, file) }
+			run := later(key, file, keyHolderUnseen, func() { c.before(t, ask) })
+			says(t, run, 1, codeKeyHolderWaiting)
+			if message, _ := run.refusal(t)["message"].(string); !strings.Contains(message, "Waiting for founder's computer") {
+				t.Fatalf("it says %q", message)
+			}
+			if c.after != nil {
+				c.after(t, ask)
+			}
+			// The start asks again: the same request, which the holder answers.
+			says(t, w.askHolder(t, key, file), 1, codeKeyHolderWaiting)
+			holder.answerAll(ctx)
+			certificate := admittedAs(t, w.askHolder(t, key, file))
+			if got := certificates(t, key); !slices.Equal(got, []string{certificate}) {
+				t.Fatalf("it is a member by %s, and the registry has %v", certificate, got)
+			}
+			for _, id := range certificates(t, key) {
+				if err := w.op.registry(t).RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, id, teamKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+
+	t.Run("whatever the machine's clock says", func(t *testing.T) {
+		key, file := w.newAgent(t, "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		effect, err := readSeatBindingEffect(file, "admit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Each is as far off as the service still takes, less what a slow call needs.
+		for _, off := range []time.Duration{-25 * time.Second, -10 * time.Second, 0, 10 * time.Second, 27 * time.Second} {
+			noneAsked(t)
+			asked := time.Now().Add(off)
+			var out teamAdmissionAsked
+			if err := askService(ctx, w.op.base, w.asks(t, effect, asked), &out); err != nil {
+				t.Fatalf("%s off, asked: %v", off, err)
+			}
+			seatEvidenceNow = func() time.Time { return time.Now().Add(off) }
+			named, err := withdrawAdmission(ctx, w.op.base, effect, w.teamKey, w.machineKey, asked)
+			seatEvidenceNow = time.Now
+			if err != nil || named != "" {
+				t.Fatalf("%s off: withdrawn with %q, %v", off, named, err)
+			}
+			if ended := stackSQL(t, ctx, w.op.stack, `SELECT ends_at < now() - interval '5 seconds' FROM aweb.team_admission_requests WHERE agent_did_key = :'agent';`, "agent="+key); ended != "t" {
+				t.Fatalf("%s off: the request that took the place has ended: %s", off, ended)
+			}
+			if got := given(t); len(got) != 0 {
+				t.Fatalf("%s off: the holder is given %q", off, got)
+			}
+		}
+	})
+
+	t.Run("a service that cannot be asked takes nothing back, and says so", func(t *testing.T) {
+		key, file := w.newAgent(t, "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		effect, err := readSeatBindingEffect(file, "admit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = withdrawAdmission(ctx, "http://localhost:1/api", effect, w.teamKey, w.machineKey, time.Now())
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != codeSeatBindingUnavailable {
+			t.Fatalf("%s: %v", key, err)
 		}
 	})
 }
