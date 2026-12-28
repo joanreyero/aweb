@@ -733,6 +733,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
         .filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id)))
         .map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
     },
+    wasShown: ({ kind, conversationID, messageID }) => deliveryStore.has(kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID)),
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" }),
   });
   return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), shown: (message: Parameters<SetAside["shown"]>[0]) => aside.shown(message), busy } } };

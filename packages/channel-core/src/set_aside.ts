@@ -30,6 +30,8 @@ export interface SetAsideOptions {
   attempt(message: HeldMessage): Promise<boolean>;
   /** A page of the reader's unread mail, as it would be held, newest first. */
   unread(cursor?: string): Promise<{ messages: HeldMessage[]; next?: string }>;
+  /** Whether the record says that the message was shown: asked for each that is held at the start. */
+  wasShown?(message: HeldMessage): boolean;
   /** One line for the agent. It throws while the agent cannot be told. */
   tell(line: string): Promise<void>;
   /** The client that lists what waits. */
@@ -95,8 +97,12 @@ export class SetAside {
     this.now = options.now ?? Date.now;
     for (const key of options.record.heldKeys()) {
       const message = parseKey(key);
-      if (message) this.put(message);
-      else options.record.release(key);
+      if (!message) {
+        options.record.release(key);
+        continue;
+      }
+      this.put(message);
+      if (options.wasShown?.(message)) this.shown(message);
     }
   }
 
@@ -301,8 +307,8 @@ export class SetAside {
     for (const sender of this.senders.values()) {
       more ||= sender.more;
       for (const { refused, kind, messageID, shown } of sender.messages.values()) {
-        if (shown) continue;
         if (messageID === "") { more = true; continue; }
+        if (shown) continue;
         count[refused ? "refused" : "waiting"] += 1;
         kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }

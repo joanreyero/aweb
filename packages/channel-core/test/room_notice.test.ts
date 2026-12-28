@@ -149,7 +149,7 @@ test.each([["a signature that is wrong", "signature"], ["a sender who cannot be 
   expect(f.client.post).toHaveBeenCalledTimes(1);
 });
 
-test("a room post that its event shows before the first round is not told as waiting", async () => {
+test.each(["", ", also after a restart"])("a room post that its event shows before the first round is not told as waiting%s", async (restart) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // The rounds come when the test says so.
   try {
     const f = await fixture(), store = f.options.deliveryStore;
@@ -163,9 +163,18 @@ test("a room post that its event shows before the first round is not told as wai
       status = "verified";
       yield f.event;
       await until(() => f.client.post.mock.calls.length === 1);
-      await vi.advanceTimersByTimeAsync(ROUND_MS);
+      if (!restart) await vi.advanceTimersByTimeAsync(ROUND_MS);
     }
-    await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb" } } as never, new Set(), events() as never, () => {});
+    const options = { ...f.options, roomReader: "", setAside: { command: "aweb" } };
+    await consumeAgentEvents(options as never, new Set(), events() as never, () => {});
+    if (restart) {
+      const next = await DeliveryStore.load(join(f.home, "delivered.json"));
+      async function* again() {
+        expect(next.heldKeys()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(ROUND_MS);
+      }
+      await consumeAgentEvents({ ...options, deliveryStore: next } as never, new Set(), again() as never, () => {});
+    }
     expect(f.presented.map(({ kind }) => kind)).toEqual(["room"]);
   } finally {
     vi.useRealTimers();

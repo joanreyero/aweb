@@ -340,26 +340,48 @@ test("one that its event showed is not told as waiting, and is kept until it is 
   expect(one.lines).toHaveLength(2);
 });
 
-test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that its event shows before the first round is not told as waiting", async (kind, more) => {
+test("the line says that there are more, also when the first that gave its place was shown", async () => {
+  const one = side(), chat = (sender: string, n: number): HeldMessage => ({ ...held(sender, n), kind: "chat", conversationID: sender });
+  for (let n = 0; n < HELD_OF_ONE_SENDER_MAX; n++) await one.aside.add(chat("ann", n));
+  for (let s = 0; s < HELD_MAX - HELD_OF_ONE_SENDER_MAX; s++) await one.aside.add(chat(`s${s}`, 0));
+  one.aside.shown(chat("ann", HELD_OF_ONE_SENDER_MAX - 1));
+  await one.aside.add(chat("late", 0)); // Ann's newest gives its place: it was shown.
+  await one.aside.add(chat("later", 0)); // And the one before it, which was not.
+  await one.aside.round();
+  expect(one.lines[0]).toContain(", and more than are counted here");
+});
+
+const shownBeforeTheRound = [["mail", "", {}], ["chat", "", { session_id: "s1", conversation_id: "s1" }], ["mail", ", also after a restart", {}], ["chat", ", also after a restart", { session_id: "s1", conversation_id: "s1" }]] as const;
+test.each(shownBeforeTheRound)("a %s that its event shows before the first round is not told as waiting%s", async (kind, restart, more) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // The rounds come when the test says so.
   try {
-    const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path);
+    const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json");
     const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise((resolve) => setImmediate(resolve)); };
     const event = (kind === "mail" ? { type: "mail_message", message_id: "m0" } : { type: "chat_message", message_id: "m0", session_id: "s1" }) as AgentEvent;
     const given: Array<{ kind: string; content: string }> = [];
     let status = "verification_stale", marked = 0;
-    async function* events() {
+    async function* events(store: DeliveryStore) {
       yield event;
       await until(() => store.heldKeys().length === 1);
       expect(store.heldKeys()).toHaveLength(1);
       status = "verified";
       yield event;
       await until(() => marked === 1);
+      if (!restart) await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    async function* again(store: DeliveryStore) {
+      expect(store.heldKeys()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(ROUND_MS);
     }
-    await consumeAgentEvents({ client: { get: async () => ({ messages: [row("m0", more)] }), post: async () => { marked += 1; return {}; } }, trust: { resolveTrustMetadata: async () => undefined, normalizeResolvedTrust: async () => ({ status, stored: false }) },
+    const run = async (store: DeliveryStore, events: AsyncGenerator<AgentEvent>) => consumeAgentEvents({ client: { get: async () => ({ messages: [row("m0", more)] }), post: async () => { marked += 1; return {}; } }, trust: { resolveTrustMetadata: async () => undefined, normalizeResolvedTrust: async () => ({ status, stored: false }) },
       pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store, self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: "aweb" },
-      onAwakening: async (awakening: { kind: string; content: string }) => { given.push(awakening); } } as never, new Set(), events(), () => {});
+      onAwakening: async (awakening: { kind: string; content: string }) => { given.push(awakening); } } as never, new Set(), events, () => {});
+    const store = await DeliveryStore.load(path);
+    await run(store, events(store));
+    if (restart) {
+      const next = await DeliveryStore.load(path);
+      await run(next, again(next));
+    }
     expect(given.map(({ kind }) => kind)).toEqual([kind]);
   } finally {
     vi.useRealTimers();

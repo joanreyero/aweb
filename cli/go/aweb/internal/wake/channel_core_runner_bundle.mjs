@@ -11183,8 +11183,12 @@ var SetAside = class {
     this.now = options.now ?? Date.now;
     for (const key of options.record.heldKeys()) {
       const message = parseKey(key);
-      if (message) this.put(message);
-      else options.record.release(key);
+      if (!message) {
+        options.record.release(key);
+        continue;
+      }
+      this.put(message);
+      if (options.wasShown?.(message)) this.shown(message);
     }
   }
   options;
@@ -11382,11 +11386,11 @@ var SetAside = class {
     for (const sender of this.senders.values()) {
       more ||= sender.more;
       for (const { refused, kind, messageID, shown } of sender.messages.values()) {
-        if (shown) continue;
         if (messageID === "") {
           more = true;
           continue;
         }
+        if (shown) continue;
         count[refused ? "refused" : "waiting"] += 1;
         kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }
@@ -12001,6 +12005,7 @@ function setMessagesAside(options, dispatched, log) {
       const page = await fetchUnreadPage(options.client, UNREAD_PAGE, cursor, log, options.self, options.signal);
       return { next: page.next, messages: page.messages.filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id))).map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
     },
+    wasShown: ({ kind, conversationID, messageID }) => deliveryStore.has(kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID)),
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" })
   });
   return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy } } };
