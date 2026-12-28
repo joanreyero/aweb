@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +34,11 @@ type passAgent struct {
 
 func newPassWorld(t *testing.T, serviceEnv ...string) passWorld {
 	t.Helper()
-	h := newHelperWorld(t, t.Context(), serviceEnv...)
+	return passWorldIn(t, newHelperWorld(t, t.Context(), serviceEnv...))
+}
+
+func passWorldIn(t *testing.T, h helperWorld) passWorld {
+	t.Helper()
 	o := newCoordinatorsOrg(t, "planner")
 	w := passWorld{helperWorld: h, t: t, org: o, agents: map[string]passAgent{}}
 	resolver := h.w.op.stack.TXTResolver()
@@ -437,6 +443,94 @@ func TestAPassThatComesBackOnTheService(t *testing.T) {
 	moved := w.passes("dev", next, "--to-thread", other)
 	if moved.LineIn != first || w.lastLine("dev", first, next) != "state: read\npassed: thread:"+other || w.owed("dev", other) != "message "+moved.MessageID {
 		t.Fatalf("passed to a thread of its own: %+v, owed there %q", moved, w.owed("dev", other))
+	}
+}
+
+// On the real service: a pass that is stopped between two of its mails, or
+// that gets no answer, says that the same command goes on. It never names a
+// mail by hand for the rest, which would lose the person's signature. The same
+// command then completes the pass, and sends nothing twice.
+func TestAPassThatIsStoppedOnTheService(t *testing.T) {
+	proxy := &idProxy{mount: "/api"}
+	origin := strings.Replace(eventsProxyServing(t, proxy.serve), "127.0.0.1", "localhost", 1)
+	w := passWorldIn(t, newHelperWorldBehind(t, t.Context(), func(listener string) { proxy.backend = strings.TrimSuffix(listener, "/api") }, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+origin))
+	first, top := w.opens("dev", "The count"), w.opens("dev", "Top")
+	refuses := func(p *idProxy) { p.refusal, p.refusalStatus = noRegistryAnswer, http.StatusServiceUnavailable }
+	under := func(parent string) []string {
+		return []string{"--new-thread", "--title", "The banner", "--parent", parent, "--task", "a-task"}
+	}
+	parentLine, taskLine := parentLinePrefix+top, taskLinePrefix+"a-task"
+	for name, c := range map[string]struct {
+		args []string
+		// after is how many mails go before the service refuses the next one. 0:
+		// it stores the first one, and then answers nothing about it.
+		after      int
+		code, says string
+		// holds is what the thread of the carrier has at the end.
+		holds []string
+	}{
+		"a new thread, after its parent line":     {under(top), 1, codePassHalfSent, "the task line, the mail", []string{parentLine, taskLine, "WORDS"}},
+		"a new thread, before the message":        {under(top), 2, codePassHalfSent, "known to be sent: the mail", []string{parentLine, taskLine, "WORDS"}},
+		"a new thread under none, after the mail": {under("none"), 1, codePassHalfSent, "the parent line, the task line", []string{"WORDS", parentLinePrefix + "none", taskLine}},
+		"a new thread, no answer":                 {under(top), 0, unknownOutcomeCode, "", []string{parentLine, taskLine, "WORDS"}},
+		"a thread, no answer":                     {[]string{"--to-thread", top}, 0, unknownOutcomeCode, "", nil},
+		"the coordinator, no answer":              {nil, 0, unknownOutcomeCode, "", []string{"WORDS"}},
+		"the coordinator, before the line":        {nil, 1, codePassLineNotSent, "agent:chief", []string{"WORDS"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			words := "What about " + name + "?"
+			message := w.says(first, words)
+			args, lines := append([]string{"pass", message}, c.args...), len(w.mails("dev", first))
+			went := 0
+			proxy.set(func(p *idProxy) {
+				if c.after == 0 {
+					p.lose = 1
+				}
+				p.hold = func() func() {
+					if went++; went == c.after {
+						proxy.set(refuses)
+					} else if c.after == 0 {
+						proxy.set(func(p *idProxy) { p.unanswered, p.failReads = true, true })
+					}
+					return func() {}
+				}
+			})
+			run := w.agents["dev"].thread(args...)
+			proxy.set(func(p *idProxy) {
+				p.lose, p.hold, p.unanswered, p.failReads, p.refusal, p.refusalStatus = 0, nil, false, false, "", 0
+			})
+			run.refused(t, c.code)
+			var failed cliErrorEnvelope
+			if err := json.Unmarshal(run.stdout, &failed); err != nil {
+				t.Fatal(err)
+			}
+			said := failed.Error.Message
+			if run.exit != exitParentCheckUnavailable || went != max(c.after, 1) || !strings.Contains(said, c.says) || !strings.Contains(said, passRunAgain) ||
+				strings.Contains(said, "aweb mail") || strings.Contains(said, "--message-id") || strings.Contains(strings.ToLower(said), "nothing was sent") {
+				t.Fatalf("exit %d after %d mails: %q", run.exit, went, said)
+			}
+
+			var done, again passAnswer
+			w.read(w.agents["dev"].thread(args...), &done)
+			w.read(w.agents["dev"].thread(args...), &again)
+			if again.Result != resultSentBefore || again.MessageID != done.MessageID || again.ConversationID != done.ConversationID || again.To != done.To {
+				t.Fatalf("the same command: %+v, then %+v", done, again)
+			}
+			if got := w.lastLine("dev", first, message); got != "state: read\npassed: "+done.To.String() || len(w.mails("dev", first)) != lines+1 {
+				t.Fatalf("the line of the first thread: %q", got)
+			}
+			var holds []string
+			carriers := 0
+			for _, mail := range w.mails("dev", done.ConversationID) {
+				holds = append(holds, strings.Replace(mail.Body, words, "WORDS", 1))
+				if act := mail.ThreadAct(); act != nil && act.Act == awid.ThreadPass && act.Message == message {
+					carriers++
+				}
+			}
+			if carriers != 1 || c.holds != nil && !slices.Equal(holds, c.holds) {
+				t.Fatalf("%d mails carry the message, and the thread holds %q", carriers, holds)
+			}
+		})
 	}
 }
 

@@ -1408,7 +1408,8 @@ person's order is a rule of the organisation, and not of the client.
 
 **One place for one message.** The ID of the carrier is computed from the ID of the mail that
 brought the message to the agent, and the ID of the line from the carrier's. So the same command again
-sends nothing twice (`sent_before`), and sends the line when only that failed (`pass_line_not_sent`).
+sends nothing twice (`sent_before`), and sends what a command that was stopped left out: the message
+itself, the parent or Task line of its new thread, or the line that says where it went.
 Another place is refused, and the refusal says where the message is and who can change that.
 
 **A message is the agent's again** in two cases, and the agent can then answer it or give it another
@@ -1448,6 +1449,8 @@ message and is newer than the carrier: the agent took the message back since.
 | `thread_archived` | the person archived the thread, in each organisation: nothing that comes after is owed there. `thread_moved` is refused where threads close by themselves | `--new-thread` under the same parent |
 | `already_passed` | the message has another place. `to`, `message_id` and `conversation_id` name it in `--json` | the answer in that thread, or the agent that has it gives it back |
 | `message_id_conflict` | another agent sent a mail under the ID that the carrier would have | the answer in its thread |
+| `act_not_signed_in_a_run` | the session of a permanent agent passes it: its custody signs no act | the answer in its thread |
+| `pass_half_sent`, `pass_line_not_sent`, `unknown_outcome` | a part of it went and the rest did not, or whether it went cannot be told now (exit 75) | the same command again, and no mail by hand: that has no signature of the person |
 | `pass_sender_unknown`, `agents_check_unavailable` | who wrote it, which agents take it, or whether the one that has it ended, cannot be read now (exit 75) | the same command again |
 
 The client knows a lead by its soul: it has `threads: { topLevel: false }`. A soul can have that and
@@ -1873,8 +1876,8 @@ signed nor kept). The client still refuses `state: read` by hand to anyone
 but the stream bridge (`read_line_by_hand`). A mail the client does not sign
 itself (a grant seat's, which its custody host signs) carries no field, and
 no `thread_act` either: in a grant seat `mail ask`, `answered`, `withdraw`,
-`resolve` and `reopen` are refused (`act_not_signed_in_a_run`) before anything
-is sent.
+`resolve`, `reopen` and `thread pass` are refused (`act_not_signed_in_a_run`)
+before anything is sent.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary

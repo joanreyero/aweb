@@ -242,8 +242,11 @@ func TestAPermanentRunAsksItsPerson(t *testing.T) {
 	p.resident, _, _ = registeredMemberUnder(t, ctx, w, "resident", "agent", &idHolder{id: identity.StableID, didKey: identity.DID, key: key, chain: chain})
 	startCustodyCompanion(t, ctx, buildCustodyCompanion(t, ctx), p.resident, w.teamID, p.socket, p.env)
 	p.mint(seatPath(t))
+	command := func(home standinghome.Home, args ...string) commandRun {
+		return runCommandLine(t, w.stack.TXTResolver(), home.Root, args...)
+	}
 	mail := func(home standinghome.Home, args ...string) commandRun {
-		return runCommandLine(t, w.stack.TXTResolver(), home.Root, append([]string{"mail"}, args...)...)
+		return command(home, append([]string{"mail"}, args...)...)
 	}
 
 	address := w.domain + "/person"
@@ -263,6 +266,12 @@ func TestAPermanentRunAsksItsPerson(t *testing.T) {
 		if run.exit == 0 || json.Unmarshal(run.stdout, &said) != nil || !strings.HasPrefix(said.Error.Message, "A permanent agent "+c.says) {
 			t.Errorf("%v: exit %d: %s", c.args, run.exit, run.stdout)
 		}
+	}
+	id := newMessageID(t)
+	pass := command(p.grant, "thread", "pass", id, "--to", "chief")
+	pass.refused(t, "act_not_signed_in_a_run")
+	if !strings.Contains(string(pass.stdout), "aweb mail reply "+id+" --body") {
+		t.Errorf("a pass in a run: %s", pass.stdout)
 	}
 	if got := mail(person, "inbox").inbox(t); len(got.Messages) != 0 {
 		t.Fatalf("a refused act was sent: %+v", got.Messages)

@@ -36,6 +36,7 @@ const (
 	codePassNotYourThread  = "pass_not_your_thread"
 	codeAlreadyPassed      = "already_passed"
 	codePassLineNotSent    = "pass_line_not_sent"
+	codePassHalfSent       = "pass_half_sent"
 	passedLinePrefix       = "passed: "
 	passedKindThread       = "thread"
 	passedKindAgent        = "agent"
@@ -260,7 +261,7 @@ type passer struct {
 func passOn(cmd *cobra.Command, messageID string, f passFlags) (passAnswer, error) {
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
 	ctx := commandContext(cmd)
-	c, who, err := agentsPerson(ctx, cmd, personMail{what: "the message", parent: f.parent})
+	c, who, err := agentsPerson(ctx, cmd, personMail{act: &awid.ThreadAct{Act: awid.ThreadPass, Message: messageID}, what: "the message", parent: f.parent})
 	if err != nil {
 		return fail(err)
 	}
@@ -553,12 +554,19 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
 	carrierID := lineMessageID(message.next, passMessageIDName)
 	answer := passAnswer{Passed: message.original.MessageID}
+	missing := false
 	if stored := message.carrier; stored != nil {
 		answer.To = p.placeOf(*stored)
 		if !place.is(*stored, answer.To, message, f) {
 			return fail(alreadyPassed(message, answer.To))
 		}
 		answer.MessageID, answer.ConversationID, answer.Result = stored.MessageID, stored.ConversationID, resultSentBefore
+		if f.newThread {
+			var err error
+			if missing, err = p.missesLines(ctx, carrierID, f); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	title := message.given.Subject
 	var first personThread
@@ -571,7 +579,15 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		}
 		title = threadTitle(first.rows, threadLines(p.person, first.state.partyPair(), p.c.identity()))
 	}
-	if message.carrier == nil {
+	switch {
+	case missing:
+		// The new thread opened with the message, and then the command stopped.
+		// Its mails have the same IDs now, so only the lines go.
+		var err error
+		if answer, err = p.toThread(ctx, message, place, f, &message.carrier.ThreadAct().ThreadAct, message.carrier.Body, carrierID); err != nil {
+			return fail(err)
+		}
+	case message.carrier == nil:
 		act, body, err := awid.PassOf(message.original, awid.PassSays{Note: f.note, Asked: askedOf(message, first.rows, p.c.identity()), Back: f.back})
 		if err != nil {
 			return fail(refuse(codePassNotThePersons, "message %s cannot be passed on: %v; nothing was sent", message.given.MessageID, err))
@@ -591,11 +607,22 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 	if message.mine {
 		if err := p.sayWhere(ctx, line, message, answer.To, lineMessageID(carrierID, passedLineMessageID)); err != nil {
 			return fail(&refusal{code: codePassLineNotSent, exit: exitParentCheckUnavailable, fields: map[string]any{"to": answer.To, "message_id": answer.MessageID, "conversation_id": answer.ConversationID},
-				message: fmt.Sprintf("the message went to %s (message %s), but the line that says so in thread %s did not (%s); %s", answer.To, answer.MessageID, message.thread(), oneLineError(err), passRunAgain)})
+				message: fmt.Sprintf("the message went to %s (message %s), but the line that says so in thread %s did not (%s); %s", answer.To, answer.MessageID, message.thread(), passStopped(err), passRunAgain)})
 		}
 		answer.LineIn = message.thread()
 	}
 	return answer, nil
+}
+
+// missesLines tells whether a line of the new thread that carrierID went into,
+// its parent or its Task, is not there.
+func (p passer) missesLines(ctx context.Context, carrierID string, f passFlags) (bool, error) {
+	for _, line := range threadLinesOf(f.parent, f.taskSlug, carrierID, true) {
+		if row, err := p.mailByID(ctx, line.messageID); err != nil || row == nil {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // alreadyPassed refuses a second place for message, which is at to, and says who
@@ -677,6 +704,28 @@ func passedSubject(title string) string {
 	return passedSubjectPrefix + title
 }
 
+// passStopped is what stopped a pass of which a mail went, in one line, with
+// nothing of an error that says that nothing was sent (halfSentCause).
+func passStopped(err error) string { return oneLineError(errors.New(halfSentCause(err))) }
+
+// passSendError is err, of a send of a pass, as the command reports it. What
+// did not go, or may not have gone, goes by the same command again, since each
+// of its mails has the same ID then. The errors of other mails name a mail by
+// hand for it, which would lose the person's signature.
+func passSendError(err error) error {
+	var half *halfSentError
+	if errors.As(err, &half) {
+		return &refusal{code: codePassHalfSent, exit: exitParentCheckUnavailable, fields: map[string]any{"conversation_id": half.conversationID},
+			message: fmt.Sprintf("%s; not sent, or not known to be sent: %s (%s); %s", firstNonEmpty(half.went, "thread "+half.conversationID), half.what(), passStopped(half.err), passRunAgain)}
+	}
+	err = chosenSendError(err)
+	var told *refusal
+	if errors.As(err, &told) && told.code == unknownOutcomeCode {
+		return &refusal{code: told.code, exit: told.exit, outcome: told.outcome, message: "whether the message was passed on cannot be told now; " + passRunAgain}
+	}
+	return err
+}
+
 // toAgent sends the message to an agent, in a new thread between the two.
 func (p passer) toAgent(ctx context.Context, message passedMail, place passPlace, subject string, act *awid.ThreadAct, body, messageID string) (passAnswer, error) {
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
@@ -716,7 +765,7 @@ func (p passer) toAgent(ctx context.Context, message passedMail, place passPlace
 	}
 	resp, err := send(ctx, req)
 	if err != nil {
-		return fail(networkError(chosenSendError(err), place.agent))
+		return fail(networkError(passSendError(err), place.agent))
 	}
 	if err := newThreadAnswered(req, resp); err != nil {
 		return fail(err)
@@ -734,7 +783,7 @@ func (p passer) toSender(ctx context.Context, message passedMail, act *awid.Thre
 	chooseMessageID(req, messageID)
 	resp, err := p.c.SendMessageByIdentity(ctx, req)
 	if err != nil {
-		return passAnswer{}, networkError(chosenSendError(err), message.given.FromAlias)
+		return passAnswer{}, networkError(passSendError(err), message.given.FromAlias)
 	}
 	return p.carried(message, resp, waitOn{Kind: passedKindAgent, ID: message.given.FromAlias}), nil
 }
@@ -755,7 +804,7 @@ func (p passer) toThread(ctx context.Context, message passedMail, place passPlac
 		return passAnswer{}, refuse(codePassNotYourThread, "you are not in thread %s. Pass the message to the agent whose thread it is: --to <agent>; nothing was sent", place.thread)
 	}
 	if err != nil {
-		return passAnswer{}, err
+		return passAnswer{}, passSendError(err)
 	}
 	return p.carried(message, &awid.SendMessageResponse{MessageID: sent.MessageID, ConversationID: sent.ConversationID, Result: sent.Result},
 		waitOn{Kind: passedKindThread, ID: sent.ConversationID}), nil

@@ -88,6 +88,10 @@ func (mail personMail) refuseActInARun(ctx context.Context, c messaging) error {
 		return refuseActInARun(c, "send news with this command", func() string {
 			return "Send it as an ordinary mail: aweb mail send --conversation-id " + mail.conversationID + ` --body "..."`
 		})
+	case mail.act.Act == awid.ThreadPass:
+		return refuseActInARun(c, "pass a message of the person on", func() string {
+			return "Answer it where it is, and say there where the work goes on: aweb mail reply " + mail.act.Message + ` --body "..."`
+		})
 	}
 	return refuseActInARun(c, "send a question with choices", func() string {
 		return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
