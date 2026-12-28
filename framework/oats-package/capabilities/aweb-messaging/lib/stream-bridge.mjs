@@ -2408,10 +2408,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const channelRead = new Promise((done) => {
         const child = channel;
         if (!child) return done();
-        child.stdin.end();
-        stopChild(child);
-        const limit = setTimer(() => { say(`the mail stream did not end in ${STOP_GRACE_MS / 1000} s: the bridge ends without it`); done(); }, STOP_GRACE_MS);
+        // One timer kills it and says so: with two (stopChild), a fast end after the kill leaves it unsaid.
+        const limit = setTimer(() => { say(`the mail stream did not end in ${STOP_GRACE_MS / 1000} s: the bridge ends without it`); child.kill("SIGKILL"); done(); }, STOP_GRACE_MS);
         child.once("close", () => { clearTimer(limit); done(); });
+        child.stdin.end();
+        child.kill("SIGTERM");
       });
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
       // The last draft is handed over, and the mails already given to the client are sent (a second
