@@ -488,8 +488,8 @@ class WhatOnlyOurLineHas(World):
         task = self.task()
         names = "\n".join(f"- `{name}`" for name in (*OWN_FILES, *PARTS))
         self.assertIn(
-            "**What only our line has, and the merge loses** (14 files): `--keep-ours` puts the files back and names each "
-            f"part that you put back (your part, 2).\n\n{names}\n",
+            "**What only our line has, and the merge loses** (14 files): `--keep-ours` puts back what theirs removed, and "
+            f"stops for each other one (your part, 2).\n\n{names}\n",
             task,
         )
         self.assertIn("`git merge --no-ff --no-commit " + self.git("rev-parse", "theirs"), task)  # fmt: skip
@@ -497,8 +497,25 @@ class WhatOnlyOurLineHas(World):
     def test_a_merge_that_loses_nothing_says_nothing(self):
         self.assertNotIn("What only our line has", self.task())
 
-    def test_a_loss_that_is_on_our_line_already_is_a_fault(self):
-        """Also when our line holds theirs: the merge that lost it can be the one that landed last."""
+    def test_the_lead_is_told_that_theirs_has_a_file_of_its_own(self):
+        self.theirs({"AGENTS.md": "their own\n"})
+        self.assertIn(
+            "(1 file): `--keep-ours` puts back what theirs removed, and stops for each other one (your part, 2)."
+            "\n\n- `AGENTS.md (theirs has one too)`\n",
+            self.task(),
+        )
+
+    def test_a_loss_on_our_line_is_a_fault_that_stops_no_merge(self):
+        self.ours({"scripts/service-accepts": None})
+        for says in (
+            "has not scripts/service-accepts. ",
+            "the name " + LEAD + " is used",
+        ):
+            self.assertIn(says, self.run_it(code=1))
+            self.assertEqual(self.leads(), [LEAD])
+
+    def test_a_loss_is_a_fault_when_our_line_holds_theirs_too(self):
+        """The merge that lost it can be the one that landed last."""
         self.git("checkout", "-q", "ours")
         self.git("merge", "-q", "-m", "all of theirs", "theirs")
         part = OWN_PARTS[1]
@@ -531,8 +548,8 @@ class AMergeOfUpstreamsRealCommit(World):
     def at(self, *words, cwd=None):
         return self.git(*words, cwd=cwd or self.line)
 
-    def merge(self, code=0):
-        words = ["git", "merge", "--no-ff", "--no-commit", REMOVES]
+    def merge(self, code=0, theirs=REMOVES):
+        words = ["git", "merge", "--no-ff", "--no-commit", theirs]
         done = subprocess.run(words, cwd=self.line, env=self.env, capture_output=True)
         self.assertEqual(done.returncode, code, done)
 
@@ -568,7 +585,7 @@ class AMergeOfUpstreamsRealCommit(World):
             [f"fork-daily-merge: put back as our line has it: {p}" for p in OWN_FILES],
         )
         self.assertIn(
-            f"TO DO: the merge lost what only our line has: {', '.join(PARTS)}. Commit nothing.",
+            f"TO DO: commit nothing yet. The merge lost a part of ours: {', '.join(PARTS)}. Put each back",
             wrong,
         )
         self.assertEqual(self.there(), list(OWN_FILES))
@@ -594,7 +611,7 @@ class AMergeOfUpstreamsRealCommit(World):
                 (self.line / lost.path).write_text(without(lost, ours))
                 self.at("add", lost.path)
                 _, wrong = self.keep_ours(1)
-                self.assertIn(f"only our line has: {name}. Commit nothing.", wrong)
+                self.assertIn(f"lost a part of ours: {name}. Put each", wrong)
 
     def test_a_part_that_changed_inside_stops_it(self):
         self.merge()
@@ -617,6 +634,53 @@ class AMergeOfUpstreamsRealCommit(World):
         self.assertEqual(self.at("ls-files", "--unmerged"), "")
         self.assertEqual(self.at("diff", "HEAD", "--name-only", "--", *OWN_FILES), "")
 
+    def test_a_file_of_theirs_under_a_name_of_ours_waits_for_a_choice(self):
+        """After the merge of the removal, theirs adds its own: a file, and a folder in the place of a link of ours."""
+        self.merge()
+        self.keep_ours(1)
+        self.put_back(*OWN_PARTS)
+        self.keep_ours(0)
+        self.at("commit", "-q", "-m", "the first merge")
+        self.at("checkout", "-q", "-b", "theirs", REMOVES)
+        link, below = ".claude/skills/review-guidelines", "/SKILL.md"
+        for path in ("AGENTS.md", link + below):
+            (self.line / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.line / path).write_text("their own\n")
+        self.at("add", "--sparse", "AGENTS.md", link)
+        self.at("commit", "-q", "-m", "their own")
+        self.at("checkout", "-q", "daily")
+        self.merge(code=1, theirs="theirs")
+        for _ in range(2):  # a second run chooses nothing either
+            said, wrong = self.keep_ours(1)
+            self.assertIn(
+                f"under a name of ours: AGENTS.md, {link}. Read theirs", wrong
+            )
+            self.assertEqual(said, "")
+            self.assertIn("their own", (self.line / "AGENTS.md").read_text())
+
+        self.at("rm", "-q", "-f", "--sparse", link + below, link + "~HEAD")
+        self.at("checkout", "HEAD", "--", "AGENTS.md", link)
+        self.keep_ours(0)
+        self.assertEqual(self.there(), list(OWN_FILES))
+
+    def test_a_change_of_theirs_that_git_takes_with_no_clash_waits_too(self):
+        self.at("checkout", "-q", "-b", "theirs", LINE)
+        (self.line / "AGENTS.md").write_text("changed by theirs\n")
+        self.at("commit", "-q", "-a", "-m", "a change of theirs")
+        self.at("checkout", "-q", "daily")
+        self.merge(theirs="theirs")
+        said, wrong = self.keep_ours(1)
+        self.assertEqual(said, "")
+        self.assertIn("under a name of ours: AGENTS.md. Read theirs", wrong)
+        self.at("checkout", "HEAD", "--", "AGENTS.md")
+        self.at("commit", "-q", "-m", "ours, by choice")
+        # Chosen one time: the next merge asks only when theirs changes it again.
+        self.at("checkout", "-q", "theirs")
+        self.at("commit", "-q", "--allow-empty", "-m", "another change")
+        self.at("checkout", "-q", "daily")
+        self.merge(theirs="theirs")
+        self.keep_ours(0)
+
     def test_with_no_merge_it_does_nothing(self):
         for made in (lambda: None, lambda: self.at("merge", "-q", REMOVES)):
             made()  # with no `--no-ff`, git makes no merge: it moves our line onto theirs
@@ -629,7 +693,7 @@ class AMergeOfUpstreamsRealCommit(World):
         self.at("commit", "-q", "--allow-empty", "-m", "one more of ours")
         self.at("checkout", "-q", "wrong")
         self.at("merge", "-q", "--no-commit", "daily")
-        self.assertIn("our line (HEAD) has not AGENTS.md, ", self.keep_ours(1)[1])
+        self.assertIn("FAULT: HEAD has not AGENTS.md, ", self.keep_ours(1)[1])
 
 
 class TheLists(unittest.TestCase):

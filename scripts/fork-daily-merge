@@ -16,24 +16,30 @@ It merges, pushes and comments nothing: a lead and a reviewer read each merge. T
 began (noon to noon), so a night that crosses midnight starts one lead.
 
 What only our line has: OWN_FILES and OWN_PARTS. Upstream took our line in whole and then removed these, so a merge of
-theirs removes them from ours too, and git shows no clash. Each run looks that our line has them all, and is a fault when
-it has not. The lead's task names what the trial merge loses. In its own merge the lead runs `--keep-ours`, before the
-commit (the merge removes this file too, so it comes from HEAD):
+theirs removes them from ours too, and git shows no clash. The lead's task names what the trial merge loses. In its own
+merge the lead runs `--keep-ours`, before the commit (the merge removes this file too, so it comes from HEAD):
 
-  - a file that is lost or changed: it is ours whole, so the script puts it back as our line has it, and says so
-  - a part of a file that is theirs too: the script names each lost one and ends with 1, because a person or an agent must
-    read how the two fit. The lead puts it back and runs the script again; at 0 all are there, and the merge can be
-    committed. A change that one of them needs is a commit after the merge
+  - a file that theirs removed: it is ours whole, so the script puts it back as our line has it, and says so
+  - a file that theirs has too, added or changed since the last common commit: the script names it and ends with 1. The
+    lead reads theirs and chooses. This merge holds ours; to take theirs is a commit after it, with the name off the list
+  - a part of ours that is lost in a file of both: the script names it and ends with 1. The lead puts it back
+
+The lead runs it again until it ends with 0: then the merge has all of ours, and can be committed. A change that one of
+these needs is a commit after the merge.
+
+Each run at night also looks that our line has them all. When one is gone, the run does its work as always, and ends as a
+fault that names it. When our line gave it up on purpose, that ends with the first version of this script whose list has it
+no more.
 
 It writes one line for each step to standard output. With exit code 1 or 3 it writes one line to standard error: `TO DO:`
-when a pull request waits for a merge or a close, or a part of ours must be put back, else `FAULT:`.
+when a pull request waits for a merge or a close, or the lead must put back or choose, else `FAULT:`.
 
 Exit codes:
 
   0  it started the lead, or there was nothing to do. With --keep-ours: all that only our line has is there
   1  a fault that a person must see: git or GitHub failed, a daily pull request is open too long, or our line has lost a
      thing that only it has. The next run starts again from the state of the two lines, so one 1 can be a short fault of
-     the network. With --keep-ours: the merge lost a part of ours, or no merge waits for its commit
+     the network. With --keep-ours: the lead must put back or choose, or no merge waits for its commit
   2  wrong use
   3  this run saw the start of the lead fail. The unit alerts at the FIRST 3: the failed start can have left a home that
      holds the name, with nobody in it, and then the later runs of that night are 0
@@ -318,7 +324,7 @@ class Trial:
             if hits:
                 found.append((look.name, look.why, hits))
         if self.lost:
-            why = "`--keep-ours` puts the files back and names each part that you put back (your part, 2)"
+            why = "`--keep-ours` puts back what theirs removed, and stops for each other one (your part, 2)"
             found.insert(0, ("What only our line has, and the merge loses", why, self.lost))  # fmt: skip
         if self.gone:
             why = "a green full run does not miss them"
@@ -351,7 +357,7 @@ class Git:
         return self.git("show", f"{commit}:{path}", codes=(0, 128)).stdout
 
     def own(self, line):
-        """The texts of each part that only our line has. A fault when `line` has not all of them and all the files."""
+        """What only our line has: the texts of each part, as `line` has them, and the names of all that it has not."""
         words = ("ls-tree", "-r", "-z", "--name-only", "--full-tree", line, "--")
         has = self.git(*words, *OWN_FILES).stdout.split("\0")
         missing, texts = [path for path in OWN_FILES if path not in has], {}
@@ -362,22 +368,30 @@ class Git:
                 texts[part] = [match[0] for match in found]
             else:
                 missing.append(f"{part.path} ({part.name})")
-        if missing:
-            raise Fault(
-                f"our line ({line}) has not {', '.join(missing)}. Only our line has these, so a merge of theirs can have "
-                "removed them: put them back, or take them off the lists of this script"
-            )
-        return texts
+        return texts, missing
 
-    def lost(self, line, merged, changed):
-        """What only our line has and `merged` (a tree, or "" for the index) has not in the form of `line`: its files, of
-        those that `changed` names, and its parts."""
+    def lost(self, ours, theirs, merged, changed):
+        """What only our line has, and a merge has not in our form: the files that theirs removed, the files that theirs
+        has too, and the parts. `merged` is its tree, or "" for the index; `changed` names what is not as in ours."""
+        base = self.out("merge-base", ours, theirs)
+        # Below a name too: ours is a link to a folder, and theirs can be that folder.
+        new = self.changed(base, theirs, "--no-renames", "--diff-filter=d")
+        both = {
+            path
+            for path in OWN_FILES
+            if any(f"{name}/".startswith(f"{path}/") for name in new)
+        }
+        files = [path for path in OWN_FILES if path in changed]
         parts = [
             f"{part.path} ({part.name})"
-            for part, texts in self.own(line).items()
+            for part, texts in self.own(ours)[0].items()
             if any(text not in self.text(merged, part.path) for text in texts)
         ]
-        return [path for path in OWN_FILES if path in changed], parts
+        return (
+            [path for path in files if path not in both],
+            [path for path in files if path in both],
+            parts,
+        )
 
 
 class Clone(Git):
@@ -419,7 +433,7 @@ class Clone(Git):
         base = self.out("merge-base", ours, theirs)
         brings = self.changed(ours, tree)
         gone = self.changed(ours, tree, "--find-renames", "--diff-filter=D")
-        files, parts = self.lost(ours, tree, brings | set(clashes))
+        files, both, parts = self.lost(ours, theirs, tree, brings | set(clashes))
         return Trial(
             ours=ours,
             theirs=theirs,
@@ -429,7 +443,7 @@ class Clone(Git):
             brings=sorted(brings),
             both=sorted(brings & self.changed(base, ours)),
             gone=sorted(path for path in gone if is_test(path)),
-            lost=files + parts,
+            lost=[*files, *(f"{path} (theirs has one too)" for path in both), *parts],
         )
 
 
@@ -455,7 +469,16 @@ def step(o):
     ours, theirs = clone.tip("origin", o.ours), clone.tip("upstream", o.theirs)
     say(f"ours {ours} ({o.ours})")
     say(f"theirs {theirs} ({o.theirs})")
-    clone.own(ours)
+    bring(o, clone, ours, theirs)
+    _, missing = clone.own(ours)
+    if missing:  # at the end: it stops no merge
+        raise Fault(
+            f"our line has not {', '.join(missing)}. Only our line has these, so a merge of theirs can have removed them: "
+            "put them back. When our line gave them up, take them off the lists of `scripts/fork-daily-merge`"
+        )
+
+
+def bring(o, clone, ours, theirs):
     if clone.holds(ours, theirs):
         return say("nothing to do: our line holds theirs")
     pulls = open_pulls(o.repo, o.ours)
@@ -489,24 +512,39 @@ def step(o):
 
 
 def keep_ours():
-    """In a merge of theirs into our line that has no commit yet: puts back the files that only our line has, and stops
-    for a part that the merge lost."""
+    """In a merge of theirs into our line that has no commit yet: puts back what theirs removed of the files that only our
+    line has, and stops for a file that theirs has too and for a part that is lost."""
     git = Git()
     head = ("rev-parse", "--quiet", "--verify", "MERGE_HEAD")
     if git.git(*head, codes=(0, 1)).returncode:
         raise Fault(
             "no merge waits for its commit here. On our line, run `git merge --no-ff --no-commit <theirs>`, then this again"
         )
-    files, parts = git.lost("HEAD", "", git.changed("--cached", "HEAD"))
+    _, missing = git.own("HEAD")
+    if missing:
+        raise Fault(
+            f"HEAD has not {', '.join(missing)}, which only our line has. Is HEAD our line, and theirs what comes in?"
+        )
+    changed = git.changed("--cached", "HEAD")
+    files, both, parts = git.lost("HEAD", "MERGE_HEAD", "", changed)
     if files:
         git.git("checkout", "HEAD", "--", *(f":/{path}" for path in files))
     for path in files:
         say(f"put back as our line has it: {path}")
-    if parts:
-        raise ToDo(
-            f"the merge lost what only our line has: {', '.join(parts)}. Commit nothing. Put each back as our line has it "
-            "(`git show HEAD:<file>`), `git add` the file, and run this again"
+    todo = []
+    if both:
+        todo.append(
+            f"Theirs has a file of its own under a name of ours: {', '.join(both)}. Read theirs (`git show "
+            "MERGE_HEAD:<file>`) and choose. This merge holds ours (`git checkout HEAD -- <file>`). To take theirs, do it in "
+            "a commit after the merge, and take the name off OWN_FILES there."
         )
+    if parts:
+        todo.append(
+            f"The merge lost a part of ours: {', '.join(parts)}. Put each back as our line has it (`git show "
+            "HEAD:<file>`), and `git add` the file."
+        )
+    if todo:
+        raise ToDo(f"commit nothing yet. {' '.join(todo)} Then run this again")
     say(f"all {len(OWN_FILES) + len(OWN_PARTS)} that only our line has are there")
 
 

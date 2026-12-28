@@ -72,10 +72,11 @@ git merge --no-ff --no-commit <their commit>
 git show HEAD:scripts/fork-daily-merge | python3 - --keep-ours
 ```
 
-It puts back the 11 files that are ours whole, and stops with 1 for each of the 3
-parts in files that are theirs too (`Makefile`, `docs/contributing.md`,
-`scripts/check_vector_provenance.py`): put the part back by hand, `git add` it and
-run it again until it ends with 0. The lists are `OWN_FILES` and `OWN_PARTS` in the
+It puts back each of our 11 files that theirs removed. It stops with 1, and names
+it, for a file that theirs added or changed under one of the 11 names (read theirs
+and choose), and for each of the 3 parts of ours that is lost in a file of both
+(`Makefile`, `docs/contributing.md`, `scripts/check_vector_provenance.py`; put it
+back by hand). Run it again until it ends with 0. The lists are `OWN_FILES` and `OWN_PARTS` in the
 script. A new file that only our line has goes on them in the same pull request.
 
 ## Which agents the service still accepts
