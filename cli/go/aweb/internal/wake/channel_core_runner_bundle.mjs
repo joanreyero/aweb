@@ -11204,8 +11204,12 @@ var SetAside = class {
     this.now = options.now ?? Date.now;
     for (const key of options.record.heldKeys()) {
       const message = parseKey(key);
-      if (message) this.put(message);
-      else options.record.release(key);
+      if (!message) {
+        options.record.release(key);
+        continue;
+      }
+      this.put(message);
+      if (options.wasShown?.(message)) this.shown(message);
     }
   }
   options;
@@ -11228,6 +11232,14 @@ var SetAside = class {
     if (tried && (messageKey(tried) === messageKey(message) || tried.messageID === "" && tried.kind === message.kind && tried.conversationID === message.conversationID && tried.sender === message.sender)) this.trying.heldAgain = true;
     if (this.put(message)) this.changes += 1;
     await this.save();
+  }
+  /** The agent was given the message: it is not told any more that it waits. */
+  shown(message) {
+    const id = messageKey(message);
+    for (const { messages } of this.senders.values()) {
+      const there = messages.get(id);
+      if (there) messages.set(id, { ...there, shown: true });
+    }
   }
   /** The agent is told, and some of what waits is tried again. */
   async round() {
@@ -11394,11 +11406,12 @@ var SetAside = class {
     let more = this.beyond;
     for (const sender of this.senders.values()) {
       more ||= sender.more;
-      for (const { refused, kind, messageID } of sender.messages.values()) {
+      for (const { refused, kind, messageID, shown } of sender.messages.values()) {
         if (messageID === "") {
           more = true;
           continue;
         }
+        if (shown) continue;
         count[refused ? "refused" : "waiting"] += 1;
         kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }
@@ -12014,16 +12027,17 @@ function setMessagesAside(options, dispatched, log) {
     async attempt({ kind, conversationID, messageID, sender }) {
       const again = { busy: false, sender };
       const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID } : { type: "chat_message", ...messageID ? { message_id: messageID } : {}, session_id: conversationID, conversation_id: conversationID };
-      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
     async unread(cursor) {
       const page = await fetchUnreadPage(options.client, UNREAD_PAGE, cursor, log, options.self, options.signal);
       return { next: page.next, messages: page.messages.filter((msg) => !dispatched.has(dispatchKey("mail", msg.conversation_id, msg.message_id)) && !deliveryStore.has(dispatchKey("mail", msg.conversation_id, msg.message_id))).map((msg) => ({ kind: "mail", conversationID: msg.conversation_id || "", messageID: msg.message_id, sender: senderKey(msg), refused: false })) };
     },
+    wasShown: ({ kind, conversationID, messageID }) => deliveryStore.has(kind === "room" ? roomKey(options, messageID) : dispatchKey(kind, conversationID, messageID)),
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" })
   });
-  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), busy } } };
+  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy } } };
 }
 function announceMailEvent(options, dispatched, event) {
   if (!options.onMailEvent || event.type !== "mail_message") return;
@@ -12390,6 +12404,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     }));
     emitTrace(options, "notification_accepted", messageEvent, "mail");
     await persistDeliveryMark(options, dispatched, key, messageEvent, "mail");
+    aside?.shown({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id });
     if (options.mailAcknowledgment !== "manual") {
       emitTrace(options, "ack_started", messageEvent, "mail");
       await ackMessage(options.client, msg.message_id);
@@ -12449,6 +12464,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) }
   });
   await persistDeliveryMark(options, dispatched, key, event, "room");
+  options.aside?.shown({ kind: "room", conversationID: roomID, messageID });
   await ackRoomNotice(options.client, post.message_id);
 }
 async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
@@ -12556,6 +12572,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     }));
     emitTrace(options, "notification_accepted", messageEvent, lane);
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
+    aside?.shown({ kind: "chat", conversationID: sessionID, messageID: msg.message_id });
     presentedMessageIds.push(msg.message_id);
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
