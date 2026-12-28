@@ -924,12 +924,13 @@ Its limits:
   of one process: then the message is given a second time.
 - **Rules that changed.** A renewal of the running agent
   ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
-  leaves a notice in the home. The bridge puts it at the top of the agent's
-  next turn, whatever starts that turn, before and outside the mail's tag:
+  leaves a notice in the home. The bridge puts it at the top of the next turn
+  that it gives, before and outside the mail's tag:
   `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
-  turn for it. The notice was given when that turn has a result; after an
-  error, the next turn has it again, and after a stop, the next start. A turn
-  marks only the notice that it had: when Claude takes a message late, a newer
+  turn for it, and a turn that Claude starts by itself ("Claude's own turns",
+  above) does not have it. The notice was given when the turn that had it has a
+  result; after an error, the next turn has it again, and after a stop, the next
+  start. A turn marks only the notice that it had: when Claude takes a message late, a newer
   notice that the message after it has stays until that one's turn has a result.
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
@@ -938,17 +939,26 @@ Its limits:
   notice is taken after that wait, and stands before the mail; the card stands
   after it.
 - **The coordinators' channel.** The new lines of the channel
-  (`docs/coordinators.md` in the aweb repository) stand at the top of a
-  coordinator's next turn, whatever starts that turn, after a rules notice and
-  before the mail. A coordinator is an agent that may post in the channel and
-  whose soul the team's `warm-coordinator` names, or that holds something that it
-  took. The frame is
+  (`docs/coordinators.md` in the aweb repository) stand at the top of the next
+  turn that the bridge gives a coordinator, after a rules notice and before the
+  mail. A turn that Claude starts by itself has none. A coordinator is an agent
+  that may post in the channel and whose soul the team's `warm-coordinator`
+  names, or that holds something that it took. The frame is
   `<channel source="aweb" type="channel" notice="coordinators_lines">`. An
-  update or a decision starts no turn. A question starts one, with
-  `notice="coordinators_question"`, when no turn runs and none waits; else it
+  update or a decision starts no turn when it is posted. A question starts one,
+  with `notice="coordinators_question"`, when no turn runs and none waits; else it
   stands at the top of the turn that comes next. So all the questions that come
   while a turn runs cost one turn, and one question costs one at most in a run
   of the bridge.
+  - Lines that wait get a turn of their own, in the frame `coordinators_lines`
+    with nothing after it, when the agent had no turn for 55 minutes. The bridge
+    counts from the end of the last turn, Claude's own turns and those that ended
+    in an error too, and from its own start. It looks when the 55 minutes are over,
+    and again after each 55 minutes more: with no unread line there is no turn. So
+    there is at most one such turn in 55 minutes, also when it fails. A background
+    command of the agent does not hold it back; a turn that runs or waits does, and
+    then has the lines. The time is under one hour, so that a prompt cache that
+    lives for one hour is still warm.
   - The seat's client says whether the agent is a coordinator now, which lines it
     gets and how many (`aweb coordinators unread --json`), and keeps how far the
     agent read. The lines are read when the turn that had them ended with a

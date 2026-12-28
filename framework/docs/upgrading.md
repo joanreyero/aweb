@@ -297,9 +297,9 @@ nothing new does nothing.
   home, `.oats/live/notices/`: each part of the rules that no longer holds,
   each that changed (it was, it is now), each new one, and each skill that is
   new, changed or gone, with its path. The bridge puts it at the top of the
-  next turn ([The stream form](aweb-messaging.md#the-stream-form)). It wakes no
-  agent. A change of more than about 8,000 tokens names its parts only, and
-  tells the agent to read them in its home.
+  next turn that it gives ([The stream form](aweb-messaging.md#the-stream-form)).
+  It wakes no agent. A change of more than about 8,000 tokens names its parts
+  only, and tells the agent to read them in its home.
 - **Only the kernel's own text is told.** The kernel keeps what it last rendered
   (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
   and the skills as they are now: the agent can write there, and a text that it

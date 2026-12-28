@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CoordinatorLines } from "../oats-package/capabilities/aweb-messaging/lib/coordinator-lines.mjs";
+import { CoordinatorLines, LINES_REST_MS } from "../oats-package/capabilities/aweb-messaging/lib/coordinator-lines.mjs";
 
 const RETRY = [5_000, 60_000];
 const QUESTION = { at: "2026-12-27T21:40:00Z", agent: "planner-2", kind: "question", text: "Is it up?" };
@@ -95,6 +95,51 @@ test("a question starts one turn at most, and a new one starts another", async (
   lines.read();
   await answered([QUESTION, { ...QUESTION, agent: "planner-3" }]);
   assert.equal(lines.asks(), true);
+});
+
+test("lines wait for the next turn until 55 minutes passed since the last one ended, or since the start, and then have one of their own", async (t) => {
+  const { lines, clock, answered, post } = await rested(t);
+  assert.equal(LINES_REST_MS, 55 * 60_000);
+  clock.now = LINES_REST_MS;
+  assert.equal(lines.rested(), false, "no line");
+  post();
+  lines.read();
+  await answered([UPDATE]);
+  clock.now += LINES_REST_MS - 1;
+  assert.equal(lines.rested(), false, "it looked at 55 minutes, and looks again 55 minutes later");
+  clock.now += 1;
+  assert.deepEqual([lines.rested(), lines.rested()], [true, false], "one turn, also when it never comes");
+  clock.now += 600_000;
+  lines.ended();
+  clock.now += LINES_REST_MS - 1;
+  assert.equal(lines.rested(), false, "a turn ended, with a result or not: the time begins again");
+  clock.now += 1;
+  assert.equal(lines.rested(), true);
+});
+
+test("many lines over a day start one turn in 55 minutes at most, and each line has its turn within 55 minutes; a restart starts none before its first 55", async (t) => {
+  const MINUTE = 60_000, DAY = 24 * 60 * MINUTE, RESTART = 710 * MINUTE;
+  let c = await rested(t), unread = [], start = 0;
+  const turns = [];
+  for (let time = 0; time < DAY; time += 5_000) {
+    if (time === RESTART) { assert.ok(unread.length, "lines wait"); c = channel(t); start = time; }
+    if (time % (7 * MINUTE) === 0) { unread.push(time); c.post(); }
+    c.clock.now = time - start;
+    if (c.lines.read()) await c.answered(unread.map((when) => ({ ...UPDATE, text: String(when) })));
+    if (!c.lines.rested()) continue;
+    turns.push({ time, waited: time - unread[0] });
+    c.lines.given(c.lines.take());
+    unread = [];
+    await c.answered(unread);
+    c.lines.ended();
+  }
+  for (const [i, { time, waited }] of turns.entries()) {
+    const before = turns[i - 1]?.time ?? 0, restarted = before < RESTART && time >= RESTART;
+    assert.ok(time - (restarted ? RESTART : before) >= LINES_REST_MS, `${before}, ${time}`);
+    assert.ok(waited <= (restarted ? 2 : 1) * LINES_REST_MS, `${time}: ${waited}`);
+  }
+  // 12 before the restart, and 13 after it.
+  assert.equal(turns.length, 25);
 });
 
 test("a run that fails is tried again after a time that grows, its fault is said one time, and the mark is not lost", async (t) => {
