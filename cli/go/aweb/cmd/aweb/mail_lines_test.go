@@ -51,7 +51,7 @@ func everyLine(conversation string) []string {
 		"title: A better title",
 		"moved: " + conversation,
 		"agent: scratch-two | Review of the fix",
-		"task: task-d13-21",
+		"task: task-example-1",
 		"dropped: The person chose another fix.",
 	}
 }
@@ -66,7 +66,7 @@ func TestThreadLineKey(t *testing.T) {
 		"title: A better title":                    "title",
 		"moved: " + testParentUUID2:                "moved",
 		"agent: scratch-b | Review":                "agent",
-		"task: task-d13-21":                        "task",
+		"task: task-example-1":                     "task",
 		"dropped: Another fix was chosen.":         "dropped",
 		"view:\ngoal: Ship it":                     "view",
 		"view:\r\nThe body.":                       "view",
@@ -100,8 +100,7 @@ func TestThreadLineKey(t *testing.T) {
 
 // A mail counts as a line only when it is verified, its signature binds its
 // body, and it is the thread's agent's line to the person, or the person's
-// rename (Task task-hermione-100). Every other mail is a message, also one
-// that starts with a key.
+// rename. Every other mail is a message, also one that starts with a key.
 func TestLineCounts(t *testing.T) {
 	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
 	other := threadIdentity{"did:key:other", "did:aw:other"}
@@ -846,8 +845,7 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 // The rename is a line in the text and the unread count, and an act: it does
 // not close the question, from either side, and it is not words that the
 // agent can close the question by. Under question v2 the person's next real
-// mail does not close it either: the agent closes it by those words (Task
-// task-d13-21).
+// mail does not close it either: the agent closes it by those words.
 func TestPersonRenameWhileAQuestionIsOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()

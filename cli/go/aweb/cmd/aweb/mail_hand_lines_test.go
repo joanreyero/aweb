@@ -20,10 +20,10 @@ import (
 func TestHandLineRefusal(t *testing.T) {
 	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
 	refused := []struct{ body, code, way string }{
-		{"task: task-d13-28", codeTaskLineByHand, "--conversation-id " + thread + " --task <slug|none>"},
+		{"task: task-example-1", codeTaskLineByHand, "--conversation-id " + thread + " --task <slug|none>"},
 		{"task: none", codeTaskLineByHand, "--task"},
 		{"task: Not A Slug", codeTaskLineByHand, "--task"},
-		{"  \n\ttask: task-d13-28\nmore", codeTaskLineByHand, "--task"},
+		{"  \n\ttask: task-example-1\nmore", codeTaskLineByHand, "--task"},
 		{"task: x\r\n", codeTaskLineByHand, "--task"},
 		{"parent: " + thread, codeParentLineByHand, "--parent"},
 		{"parent: none", codeParentLineByHand, "--conversation-id " + thread + " --parent <conversation_id|none>"},
@@ -34,11 +34,11 @@ func TestHandLineRefusal(t *testing.T) {
 		{"state: read", codeReadLineByHand, "the stream bridge sends"},
 		{"state: read\nmore", codeReadLineByHand, "the stream bridge sends"},
 		{"agent: weasley-fix | The fix of the count", codeAgentLineByHand, `aweb spawn --for-thread <conversation_id> --doing "<what it does>"`},
-		{"agent: weasley-fix | The fix of the count\ntask: task-d13-28", codeAgentLineByHand, "a thread's own agent is never an agent line of it"},
+		{"agent: weasley-fix | The fix of the count\ntask: task-example-1", codeAgentLineByHand, "a thread's own agent is never an agent line of it"},
 		{"  \n\tagent: weasley-fix | The fix", codeAgentLineByHand, "--doing"},
 		{"\r\nagent: weasley-fix | The fix\r\n", codeAgentLineByHand, "--doing"},
 		{"starting: luna-threads | Threads in aweb", codeStartingLineByHand, `aweb spawn --for-thread <conversation_id> --thread-title "<title>"`},
-		{"starting: luna-threads | Threads in aweb\ntask: task-d13-28", codeStartingLineByHand, "--thread-title"},
+		{"starting: luna-threads | Threads in aweb\ntask: task-example-1", codeStartingLineByHand, "--thread-title"},
 		{" \t\nstarting: luna-threads | Threads", codeStartingLineByHand, "--thread-title"},
 		{"\r\n starting: luna-threads | Threads\r\n", codeStartingLineByHand, "--thread-title"},
 	}
@@ -156,7 +156,7 @@ func TestHandLineCheck(t *testing.T) {
 // one line through, word for word, and only an agent or a starting line. No
 // other body, and no context without it, gets through.
 func TestSpawnThreadLine(t *testing.T) {
-	agentLine := formatAgentLine("weasley-fix", "The fix of the count", "task-d13-28")
+	agentLine := formatAgentLine("weasley-fix", "The fix of the count", "task-example-1")
 	startingLine := formatStartingLine("luna-threads", "Threads in aweb")
 	for _, line := range []string{agentLine, startingLine} {
 		ctx := withSpawnThreadLine(context.Background(), line)
@@ -167,7 +167,7 @@ func TestSpawnThreadLine(t *testing.T) {
 		if err := checkHandLine(ctx, messaging{}, line, unknownConversation); err != nil {
 			t.Errorf("spawn's own %q: %v", line, err)
 		}
-		for _, other := range []string{line + " again", " " + line, "agent: someone-else | The fix", "starting: someone-else | Threads", "task: task-d13-28", "state: read"} {
+		for _, other := range []string{line + " again", " " + line, "agent: someone-else | The fix", "starting: someone-else | Threads", "task: task-example-1", "state: read"} {
 			if spawnThreadLine(ctx, other) {
 				t.Errorf("the permit of %q lets %q through", line, other)
 			}
@@ -177,7 +177,7 @@ func TestSpawnThreadLine(t *testing.T) {
 		}
 	}
 	// A permit for a line that is not spawn's lets nothing through.
-	for _, line := range []string{"task: task-d13-28", "parent: none", "state: working", "state: read", "Hello."} {
+	for _, line := range []string{"task: task-example-1", "parent: none", "state: working", "state: read", "Hello."} {
 		if spawnThreadLine(withSpawnThreadLine(context.Background(), line), line) {
 			t.Errorf("a permit lets %q through", line)
 		}
@@ -204,7 +204,7 @@ func TestBridgeSendEnvMatchesTheBridge(t *testing.T) {
 }
 
 func TestTaskFlag(t *testing.T) {
-	for raw, want := range map[string]string{"task-d13-28": "task-d13-28", " none ": "none", "a": "a", strings.Repeat("a", 64): strings.Repeat("a", 64)} {
+	for raw, want := range map[string]string{"task-example-1": "task-example-1", " none ": "none", "a": "a", strings.Repeat("a", 64): strings.Repeat("a", 64)} {
 		if got, err := taskFlag(raw); err != nil || got != want {
 			t.Errorf("%q: %q, %v; want %q", raw, got, err, want)
 		}
@@ -262,15 +262,15 @@ func TestSendMailWithLines(t *testing.T) {
 		lines        []string
 		answer       string
 	}{
-		{"new thread, parent and task", newThread(), parent, "task-d13-28", false, []string{"parent: " + parent, "task: task-d13-28", "Hello"}, []string{"parent", "task"}, "m3"},
-		{"new thread, task alone", newThread(), "", "task-d13-28", false, []string{"Hello", "task: task-d13-28"}, []string{"task"}, "m1"},
+		{"new thread, parent and task", newThread(), parent, "task-example-1", false, []string{"parent: " + parent, "task: task-example-1", "Hello"}, []string{"parent", "task"}, "m3"},
+		{"new thread, task alone", newThread(), "", "task-example-1", false, []string{"Hello", "task: task-example-1"}, []string{"task"}, "m1"},
 		{"new thread, parent none and task", newThread(), "none", "none", false, []string{"Hello", "parent: none", "task: none"}, []string{"parent", "task"}, "m1"},
 		{"new thread, parent alone (as before)", newThread(), parent, "", false, []string{"parent: " + parent, "Hello"}, []string{"parent"}, "m2"},
-		{"thread, task and body", inThread(), "", "task-d13-28", false, []string{"task: task-d13-28", "Hello"}, []string{"task"}, "m2"},
-		{"thread, parent, task and body", inThread(), parent, "task-d13-28", false, []string{"parent: " + parent, "task: task-d13-28", "Hello"}, []string{"parent", "task"}, "m3"},
+		{"thread, task and body", inThread(), "", "task-example-1", false, []string{"task: task-example-1", "Hello"}, []string{"task"}, "m2"},
+		{"thread, parent, task and body", inThread(), parent, "task-example-1", false, []string{"parent: " + parent, "task: task-example-1", "Hello"}, []string{"parent", "task"}, "m3"},
 		{"thread, parent and body (as before)", inThread(), parent, "", false, []string{"Hello", "parent: " + parent}, []string{"parent"}, "m1"},
-		{"thread, task alone", inThread(), "", "task-d13-28", true, []string{"task: task-d13-28"}, []string{"task"}, "m1"},
-		{"thread, parent and task alone", inThread(), parent, "task-d13-28", true, []string{"parent: " + parent, "task: task-d13-28"}, []string{"parent", "task"}, "m2"},
+		{"thread, task alone", inThread(), "", "task-example-1", true, []string{"task: task-example-1"}, []string{"task"}, "m1"},
+		{"thread, parent and task alone", inThread(), parent, "task-example-1", true, []string{"parent: " + parent, "task: task-example-1"}, []string{"parent", "task"}, "m2"},
 		{"thread, parent alone (as before)", &awid.SendMessageRequest{Body: "parent: " + parent, ConversationID: child, ToStableID: "did:aw:person"}, parent, "", true, []string{"parent: " + parent}, []string{"parent"}, "m1"},
 		{"no line", inThread(), "", "", false, []string{"Hello"}, nil, "m1"},
 	} {
@@ -316,7 +316,7 @@ func TestSendMailWithLines(t *testing.T) {
 	var log []sent
 	req := inThread()
 	chooseMessageID(req, chosen)
-	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-d13-28", false, sendAgain{}); err != nil {
+	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-example-1", false, sendAgain{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(log) != 3 || log[0].id != parentLineMessageID(chosen) || log[1].id != taskLineMessageID(chosen) || log[2].id != chosen {
@@ -325,10 +325,10 @@ func TestSendMailWithLines(t *testing.T) {
 	log = nil
 	req = inThread()
 	chooseMessageID(req, chosen)
-	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-d13-28", true, sendAgain{}); err != nil {
+	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-example-1", true, sendAgain{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(log) != 2 || log[0].id != parentLineMessageID(chosen) || log[1].id != chosen || log[1].body != "task: task-d13-28" {
+	if len(log) != 2 || log[0].id != parentLineMessageID(chosen) || log[1].id != chosen || log[1].body != "task: task-example-1" {
 		t.Fatalf("bodyless IDs %+v", log)
 	}
 }

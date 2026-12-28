@@ -2771,7 +2771,7 @@ test("the gate reads the thread's state: resolved, an open question or a wait on
   // What the line waits for is said again in its second line, only in the client's forms.
   const waitingOn = (on, note = "for the review") => of(threadAnswer({ state: { word: "waiting", ...(note ? { note } : {}), message_id: "w", on } })).waiting;
   assert.equal(waitingOn({ kind: "agent", id: "reviewer-1" }), "state: waiting for the review\non: agent:reviewer-1");
-  assert.equal(waitingOn({ kind: "task", id: "task-d13-28" }, ""), "state: waiting\non: task:task-d13-28", "no note");
+  assert.equal(waitingOn({ kind: "task", id: "task-example-1" }, ""), "state: waiting\non: task:task-example-1", "no note");
   assert.equal(waitingOn({ kind: "thread", id: THREAD }), `state: waiting for the review\non: thread:${THREAD}`);
   for (const on of [null, undefined, "agent:reviewer", [], { kind: "person", id: "alice" }, { kind: "agent", id: "Reviewer" }, { kind: "agent", id: "reviewer\nmore" }, { kind: "agent" }, { kind: "agent", id: 7 }, { kind: "thread", id: "AAAAAAAA-0000-4000-8000-00000000000A" }, { kind: "__proto__", id: "x" }, { kind: "constructor", id: "x" }]) {
     assert.equal(waitingOn(on), null, `a wait on ${JSON.stringify(on)} names nothing: it is not said again`);
