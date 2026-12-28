@@ -1,9 +1,9 @@
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { consumeAgentEvents, DeliveryStore, PinStore, type AgentEvent } from "../src/index.js";
-import { HELD_MAX, HELD_OF_ONE_SENDER_MAX, SetAside, type HeldMessage } from "../src/set_aside.js";
+import { HELD_MAX, HELD_OF_ONE_SENDER_MAX, ROUND_MS, SetAside, type HeldMessage } from "../src/set_aside.js";
 
 // Messages that are not shown wait beside the queue, and are tried again.
 
@@ -335,6 +335,73 @@ test("deliveries do not push out what is held", async () => {
   expect(again.has("mail:c:0")).toBe(false);
   expect(again.has("mail:c:5000")).toBe(true);
 }, 60_000);
+
+test("one that its event showed is not told as waiting, and is kept until it is tried", async () => {
+  const one = side();
+  await one.aside.add(held("ann", 0));
+  await one.aside.add({ ...held("bea", 0), kind: "chat" });
+  one.aside.shown(held("ann", 0));
+  await one.aside.round();
+  expect(one.lines).toEqual(["[aweb] Messages wait that were not shown: 1 whose sender cannot be checked now (tried again by itself). To list them: aweb chat pending"]);
+  one.aside.shown({ ...held("bea", 0), kind: "chat" });
+  expect(one.record.size).toBe(2);
+  one.well.add("ann").add("bea");
+  one.later(10_000); await one.aside.round();
+  expect(one.tried).toEqual(["ann-0", "bea-0"]);
+  expect(one.record.size).toBe(0);
+  // Nothing waited any more, so what waits an hour later is a new start.
+  one.later(60 * 60_000);
+  await one.aside.add(held("ann", 1)); await one.aside.round();
+  expect(one.lines).toHaveLength(2);
+});
+
+test("the line says that there are more, also when the first that gave its place was shown", async () => {
+  const one = side(), chat = (sender: string, n: number): HeldMessage => ({ ...held(sender, n), kind: "chat", conversationID: sender });
+  for (let n = 0; n < HELD_OF_ONE_SENDER_MAX; n++) await one.aside.add(chat("ann", n));
+  for (let s = 0; s < HELD_MAX - HELD_OF_ONE_SENDER_MAX; s++) await one.aside.add(chat(`s${s}`, 0));
+  one.aside.shown(chat("ann", HELD_OF_ONE_SENDER_MAX - 1));
+  await one.aside.add(chat("late", 0)); // Ann's newest gives its place: it was shown.
+  await one.aside.add(chat("later", 0)); // And the one before it, which was not.
+  await one.aside.round();
+  expect(one.lines[0]).toContain(", and more than are counted here");
+});
+
+const shownBeforeTheRound = [["mail", "", {}], ["chat", "", { session_id: "s1", conversation_id: "s1" }], ["mail", ", also after a restart", {}], ["chat", ", also after a restart", { session_id: "s1", conversation_id: "s1" }]] as const;
+test.each(shownBeforeTheRound)("a %s that its event shows before the first round is not told as waiting%s", async (kind, restart, more) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // The rounds come when the test says so.
+  try {
+    const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json");
+    const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise((resolve) => setImmediate(resolve)); };
+    const event = (kind === "mail" ? { type: "mail_message", message_id: "m0" } : { type: "chat_message", message_id: "m0", session_id: "s1" }) as AgentEvent;
+    const given: Array<{ kind: string; content: string }> = [];
+    let status = "verification_stale", marked = 0;
+    async function* events(store: DeliveryStore) {
+      yield event;
+      await until(() => store.heldKeys().length === 1);
+      expect(store.heldKeys()).toHaveLength(1);
+      status = "verified";
+      yield event;
+      await until(() => marked === 1);
+      if (!restart) await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    async function* again(store: DeliveryStore) {
+      expect(store.heldKeys()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    const run = async (store: DeliveryStore, events: AsyncGenerator<AgentEvent>) => consumeAgentEvents({ client: { get: async () => ({ messages: [row("m0", more)] }), post: async () => { marked += 1; return {}; } }, trust: { resolveTrustMetadata: async () => undefined, normalizeResolvedTrust: async () => ({ status, stored: false }) },
+      pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store, self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: (words) => `aweb ${words}` },
+      onAwakening: async (awakening: { kind: string; content: string }) => { given.push(awakening); } } as never, new Set(), events, () => {});
+    const store = await DeliveryStore.load(path);
+    await run(store, events(store));
+    if (restart) {
+      const next = await DeliveryStore.load(path);
+      await run(next, again(next));
+    }
+    expect(given.map(({ kind }) => kind)).toEqual([kind]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("what is marked while the record is being saved is not dropped by that save", async () => {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path);
