@@ -167,12 +167,11 @@ export function chooseTeam(asked) {
 /** chooseTeam over `teams` (a resolution's). */
 export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
 
-/** How an organisation start's team admits the agent: by the person's founder home on this machine, by its
- *  hosted service's invitation, or by the key holder on its founder's computer. A founder home here admits
- *  locally, also for an own-domain team, so a start there needs no holder that answers (docs/aweb-messaging.md).
- *  To ask the holder there too is a step of its own; the tests that wait for it are skipped with that reason. */
+/** How an organisation start's team admits the new agent: an own-domain team by its key holder, also for a person
+ *  whose founder home is on this machine, and a hosted team by its service's invitation (docs/aweb-messaging.md).
+ *  The setting `team_founder_home` is for explicit host configuration, and for the record of an agent that a
+ *  founder home admitted, which its retire reads. */
 export function admissionSettings(person, state) {
-  if (person.founder_home) return { team_founder_home: person.founder_home };
   if (!person.hosted_team) return { team_key_holder: true };
   const invitations = join(state, "invitations");
   mkdirSync(invitations, { recursive: true, mode: 0o700 });

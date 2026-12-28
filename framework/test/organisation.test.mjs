@@ -24,18 +24,7 @@ import { keepHomeOut, keysAtStart, trackedKeys } from "../lib/keys-in-git.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
-test("organisation start admits from the founder home on this machine, and else asks an own-domain team's key holder", (t) => {
-  const state = mkdtempSync(join(tmpdir(), "admission-"));
-  t.after(() => rmSync(state, { recursive: true, force: true }));
-  const founder = { founder_home: join(state, "founding") };
-  assert.deepEqual(admissionSettings(founder, state), { team_founder_home: join(state, "founding") });
-  assert.deepEqual(admissionSettings({ ...founder, hosted_team: true }, state), { team_founder_home: join(state, "founding") });
-  assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
-  assert.equal(existsSync(join(state, "invitations")), false);
-});
-
-// Out until a founder's start on this machine asks the key holder too.
-test("organisation start selects delegated admission for an own-domain team", { skip: "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
+test("organisation start selects delegated admission for an own-domain team", (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
@@ -47,7 +36,7 @@ test("organisation start selects delegated admission for an own-domain team", { 
 test("organisation start selects the invitation route for a hosted team", (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
-  const route = admissionSettings({ hosted_team: true }, state);
+  const route = admissionSettings({ hosted_team: true, founder_home: join(state, "founding") }, state);
   assert.deepEqual(Object.keys(route), ["hosted_invitation_file"]);
   assert.ok(route.hosted_invitation_file.startsWith(join(state, "invitations") + "/"));
   assert.equal(existsSync(route.hosted_invitation_file), false);

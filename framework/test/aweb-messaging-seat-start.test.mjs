@@ -1192,21 +1192,7 @@ test("a key holder that does not answer in time ends the start, saying whose com
   assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
 });
 
-test("an own-domain founder's organisation start admits from the founder home on its machine", async (t) => {
-  // The rule is admissionSettings (lib/seat-settings.mjs).
-  await t.test("the founder home admits the new seat, and it connects", (t) => {
-    const w = world(t, { organisationFounder: true, personRead: true });
-    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
-    assert.deepEqual(w.calls.map(subcommand), ORDER);
-    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--founder-home"));
-    assert.ok(w.calls.every((argv) => !argv.includes("--key-holder")));
-    assert.equal(w.frames.at(-1).steps.connect.state, "done");
-  });
-});
-
-// Out until a founder's start on this machine asks the key holder too.
-const HOLDER_ADMISSION = "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
-test("an own-domain founder's first organisation start needs a reachable holder", { skip: HOLDER_ADMISSION }, async (t) => {
+test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
   await t.test("a holder's answer lets the new seat connect", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
