@@ -1,0 +1,1 @@
+- `aweb id team add-member --key-holder` that ends with `key_holder_unseen` takes its request back first, so a key holder that is started later does not let in an agent whose start gave up. A start that no key holder let in leaves no home, and one whose home is kept says when `aweb retire` can clear it.

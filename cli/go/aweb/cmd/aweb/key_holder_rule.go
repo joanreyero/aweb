@@ -26,6 +26,9 @@ const (
 	// teamAdmissionRequestLife is how long after it was made a request may
 	// be admitted.
 	teamAdmissionRequestLife = 60 * time.Second
+	// teamAdmissionRequestSkew is how far from the service's time a request may
+	// be made (docs/aweb-sot.md); it refuses another as clock_wrong.
+	teamAdmissionRequestSkew = 30 * time.Second
 	// maxTeamAdmissionRequestBytes bounds a signed request.
 	maxTeamAdmissionRequestBytes = seatBindingHandoffAdmitMaxBytes
 )
@@ -54,7 +57,12 @@ type teamAdmissionRequest struct {
 // signTeamAdmissionRequest is machine's request, made at now, that the holder
 // of effect's team's key admit effect's agent.
 func signTeamAdmissionRequest(effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, now time.Time) ([]byte, error) {
-	request, err := teamAdmissionRequestText(effect, teamDIDKey, now.UTC().Format(time.RFC3339), now.Add(teamAdmissionRequestLife).UTC().Format(time.RFC3339))
+	return signTeamAdmissionRequestFor(effect, teamDIDKey, machine, now, teamAdmissionRequestLife)
+}
+
+// signTeamAdmissionRequestFor is that request, made at made, for a life of its own.
+func signTeamAdmissionRequestFor(effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, made time.Time, life time.Duration) ([]byte, error) {
+	request, err := teamAdmissionRequestText(effect, teamDIDKey, made.UTC().Format(time.RFC3339), made.Add(life).UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}

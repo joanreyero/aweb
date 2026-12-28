@@ -17,6 +17,7 @@ import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { admissionSettings } from "../lib/seat-settings.mjs";
+import { ASK_ENDS_MS } from "../oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs";
 import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -1176,7 +1177,13 @@ test("a key holder that does not answer in time ends the start, saying whose com
   w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada's computer to let this agent into crew" } } });
   const c = clocked();
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
-  assert.deepEqual([answer.ok, answer.code, answer.message, answer.refusal], [false, "key_holder_waiting", ...Array(2).fill("waiting for Ada's computer to let this agent into crew")]);
+  // It names what settles the home that is kept then, and when: a retire asks the registry from ASK_ENDS_MS on.
+  assert.deepEqual([answer.ok, answer.code, answer.message, answer.refusal], [false, "key_holder_waiting", ...Array(2).fill(
+    `waiting for Ada's computer to let this agent into crew If this start's home is kept, run \`aweb retire dev-1\` in ${ASK_ENDS_MS / 60_000} minutes: the team's registry can then say whether the agent became a member, and the home goes.`)]);
+  // No `aweb retire` ends a program's seat: aweb program add names its own command.
+  const program = world(t, { keyHolder: true });
+  program.answers.admit = w.answers.admit;
+  assert.equal(startSeat({ env: program.env, run: program.run, publish: program.publish, program: { created() {} }, ...clocked() }).message, "waiting for Ada's computer to let this agent into crew");
   const waiting = w.calls.filter((a) => a.includes("add-member"));
   assert.ok(waiting.length > 1);
   assert.ok(waiting.every((argv) => argv.includes("--key-holder") && !argv.includes("--founder-home")));
@@ -1186,27 +1193,14 @@ test("a key holder that does not answer in time ends the start, saying whose com
 
   const refused = world(t, { keyHolder: true });
   refused.answers.admit = () => ({ status: 2, json: { error: { code: "not_in_team", message: "no" } } });
-  assert.equal(startSeat({ env: refused.env, run: refused.run, publish: refused.publish }).code, "not_in_team");
+  const no = startSeat({ env: refused.env, run: refused.run, publish: refused.publish });
+  assert.deepEqual([no.code, no.message, no.refusal], ["not_in_team", "no", "no"]);
   const admits = refused.calls.filter((a) => a.includes("add-member"));
   assert.equal(admits.length, 1);
   assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
 });
 
-test("an own-domain founder's organisation start admits from the founder home on its machine", async (t) => {
-  // The rule is admissionSettings (lib/seat-settings.mjs).
-  await t.test("the founder home admits the new seat, and it connects", (t) => {
-    const w = world(t, { organisationFounder: true, personRead: true });
-    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
-    assert.deepEqual(w.calls.map(subcommand), ORDER);
-    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--founder-home"));
-    assert.ok(w.calls.every((argv) => !argv.includes("--key-holder")));
-    assert.equal(w.frames.at(-1).steps.connect.state, "done");
-  });
-});
-
-// Out until a founder's start on this machine asks the key holder too.
-const HOLDER_ADMISSION = "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
-test("an own-domain founder's first organisation start needs a reachable holder", { skip: HOLDER_ADMISSION }, async (t) => {
+test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
   await t.test("a holder's answer lets the new seat connect", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));

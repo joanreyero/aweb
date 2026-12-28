@@ -40,6 +40,8 @@ type programWorld struct {
 	env          []string
 	// proxy stands before the team's service.
 	proxy *idProxy
+	// stopHolder stops the team's key holder, which runs until then.
+	stopHolder func()
 }
 
 // programSeatAnswer is what `aweb program add --json` answers of a seat.
@@ -82,6 +84,8 @@ func newProgramWorld(t *testing.T, ctx context.Context, env ...string) programWo
 	if _, err := setTeamServer(ctx, orgcreate.MainTeam, founder.domain, founder.stack.ServerURL, resolver, authority); err != nil {
 		t.Fatal(err)
 	}
+	// A program's seat is let in as an agent is: by the team's key holder.
+	stopHolder := holdTeamKeys(t, ctx, resolver)
 
 	// The client proves its framework's digest, which takes no link, so it
 	// gets a launcher that hands each command to the fixture's real pair.
@@ -107,7 +111,7 @@ func newProgramWorld(t *testing.T, ctx context.Context, env ...string) programWo
 	callers := slices.DeleteFunc(callerEnvironment(), func(entry string) bool {
 		return strings.HasPrefix(entry, "OATS_") || strings.HasPrefix(entry, "PI_AGENT_")
 	})
-	w := programWorld{ctx: ctx, founder: founder, person: selection.ID, team: team, client: client, pair: pair, proxy: proxy,
+	w := programWorld{ctx: ctx, founder: founder, person: selection.ID, team: team, client: client, pair: pair, proxy: proxy, stopHolder: stopHolder,
 		env: append(callers, clientZoneEnv+"="+founder.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework))}
 	w.asPerson(t, "team", "connect", "--team", team, "--service", founder.stack.ServerURL).ok(t, &struct{}{})
 	return w
@@ -238,7 +242,7 @@ func TestAProgramsSeatSendsToItsPersonAndEnds(t *testing.T) {
 	defer cancel()
 	w := newProgramWorld(t, ctx)
 	// An agent of the same person on the same machine.
-	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeKeyHolder)
 	if !agent.Result.OK {
 		t.Fatalf("the agent's seat: %+v", agent)
 	}
@@ -592,15 +596,16 @@ func entriesOf(t *testing.T, dir string) []string {
 func (w programWorld) killAt(t *testing.T, step string, done bool, args ...string) {
 	t.Helper()
 	// The aweb that the framework runs: at that step it does the step or not,
-	// says so, and waits to be killed.
-	beside := filepath.Join(w.pair, "aweb")
-	put := func(script string) {
+	// says so, and waits to be killed. Its own bytes stay as they are, since a
+	// seat is bound to the client that it was made with.
+	beside, at := filepath.Join(w.pair, "aweb"), filepath.Join(w.pair, "kill-at")
+	put := func(path, script string) {
 		t.Helper()
-		next := beside + ".next"
+		next := path + ".next"
 		if err := os.WriteFile(next, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Rename(next, beside); err != nil {
+		if err := os.Rename(next, path); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -608,7 +613,8 @@ func (w programWorld) killAt(t *testing.T, step string, done bool, args ...strin
 	if done {
 		run = "'" + w.client + "' \"$@\" >/dev/null\n  "
 	}
-	put("#!/bin/sh\ncase \" $* \" in *' " + step + " '*)\n  " + run + ": > '" + reached + "'\n  exec sleep 60 ;;\nesac\nexec '" + w.client + "' \"$@\"\n")
+	put(at, "case \" $* \" in *' "+step+" '*)\n  "+run+": > '"+reached+"'\n  exec sleep 60 ;;\nesac\n")
+	put(beside, "#!/bin/sh\n. '"+at+"'\nexec '"+w.client+"' \"$@\"\n")
 	cmd := w.command(args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -631,16 +637,18 @@ func (w programWorld) killAt(t *testing.T, step string, done bool, args ...strin
 	if err := <-ended; err == nil {
 		t.Fatalf("the killed aweb %v ended well", args)
 	}
-	put("#!/bin/sh\nexec '" + w.client + "' \"$@\"\n")
+	put(at, "")
 }
 
 // A run of `aweb program add` that is killed at any of its steps leaves a seat
 // that sends nothing. The next add undoes it and makes the seat, so the name
-// has one member and one key. Here the step has not run when the add dies.
+// has one member and one key. Here the step has not run when the add dies: a
+// key holder that was not asked yet is not asked, and what was made is undone.
 func TestAProgramAddKilledBeforeAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, false) }
 
 // The same when the step has run, and the add dies before it knows what came
-// of it.
+// of it. A key holder that was asked answers in its next round: until then the
+// next add makes nothing, and names the plain command that ends the seat.
 func TestAProgramAddKilledAfterAStepIsUndoneByTheNext(t *testing.T) { killedProgramAdds(t, true) }
 
 // killedProgramLimits lets a test make and end more seats in a minute than a
@@ -649,10 +657,10 @@ const killedProgramLimits = "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head
 	"team_get=1000,team_list=1000,team_member_get=1000,certificate_list=1000,certificate_fetch=1000,certificate_status=1000,id_certificate_status=1000"
 
 func killedProgramAdds(t *testing.T, done bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w := newProgramWorld(t, ctx, killedProgramLimits)
-	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeKeyHolder)
 	if !agent.Result.OK {
 		t.Fatalf("the agent's seat: %+v", agent)
 	}
@@ -669,8 +677,16 @@ func killedProgramAdds(t *testing.T, done bool) {
 					t.Errorf("a send of a half-made seat: %s: %s", code, message)
 				}
 			}
-			var added programSeatAnswer
-			w.program(t, &added, "add", "reminders")
+			next := w.aweb(t, "program", "add", "reminders", "--json")
+			for until := time.Now().Add(30 * time.Second); done && step == "id team add-member" && next.exit != 0 && time.Now().Before(until); next = w.aweb(t, "program", "add", "reminders", "--json") {
+				if code, message := next.refused(t); code != "E_PROGRAM_HALF_MADE" || !strings.Contains(message, "Waiting for founder's computer") || !strings.HasSuffix(message, "Run aweb program remove reminders") {
+					t.Fatalf("an add before the key holder answered: %s: %s", code, message)
+				}
+				time.Sleep(time.Second)
+			}
+			var answer struct{ Result programSeatAnswer }
+			next.ok(t, &answer)
+			added := answer.Result
 			if added.Status != "added" {
 				t.Fatalf("the next add: %+v", added)
 			}
@@ -687,6 +703,49 @@ func killedProgramAdds(t *testing.T, done bool) {
 	}
 }
 
+// An add that no key holder answers makes no program. Where none has ever
+// asked, nothing of it is left. Where one has, and is stopped, its answer can
+// still come: the folder is kept, and `aweb program remove` clears it once the
+// request has ended, with the key holder still stopped.
+func TestAProgramAddThatNoKeyHolderAnswersIsClearedByAPlainRemove(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newProgramWorld(t, ctx)
+	home := filepath.Join(w.founder.directory, "programs", "reminders")
+	w.stopHolder()
+	stackSQL(t, ctx, w.founder.stack, `UPDATE aweb.teams SET key_holder_name = NULL;`)
+	if code, message := w.aweb(t, "program", "add", "reminders", "--json").refused(t); code != "E_PROGRAM_ADD_FAILED" ||
+		!strings.Contains(message, "nothing of it is left: No key holder has ever asked for the requests of main") {
+		t.Fatalf("an add with no key holder: %s: %s", code, message)
+	}
+	requireNoFile(t, home)
+
+	stackSQL(t, ctx, w.founder.stack, `UPDATE aweb.teams SET key_holder_name = 'founder';`)
+	w.killAt(t, "id team add-member", true, "program", "add", "reminders", "--json")
+	if code, message := w.aweb(t, "program", "remove", "reminders", "--json").refused(t); code != "E_PROGRAM_REMOVE_FAILED" ||
+		!strings.Contains(message, "Waiting for founder's computer") || !strings.HasSuffix(message, "Run aweb program remove reminders again: it goes on") {
+		t.Fatalf("a remove while the request can still be answered: %s: %s", code, message)
+	}
+	// The files are as old as they are a quarter of an hour later.
+	before := time.Now().Add(-15 * time.Minute)
+	for _, path := range []string{filepath.Join(home, ".aweb-seat-binding-v1"), home} {
+		for _, name := range append(entriesOf(t, path), ".") {
+			if err := os.Chtimes(filepath.Join(path, name), before, before); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var removed programSeatAnswer
+	w.program(t, &removed, "remove", "reminders")
+	if removed.Status != "removed" {
+		t.Fatalf("the remove answered %+v", removed)
+	}
+	requireNoFile(t, home)
+	if listed := certificatesNamed(t, ctx, w.founder, "reminders"); len(listed) != 0 {
+		t.Fatalf("the registry has %+v for the name", listed)
+	}
+}
+
 // A run of `aweb program remove` that is killed before or after it ended the
 // membership leaves a seat that sends nothing, and the next remove goes on. The next add of the
 // name ends that seat too, and makes a new one.
@@ -694,7 +753,7 @@ func TestAProgramRemoveThatIsKilledGoesOn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	w := newProgramWorld(t, ctx, killedProgramLimits)
-	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeKeyHolder)
 	if !agent.Result.OK {
 		t.Fatalf("the agent's seat: %+v", agent)
 	}
@@ -928,7 +987,7 @@ func TestProgramSeatProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newProgramWorld(t, ctx)
-	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeFounderHome)
+	agent := founderSeatStart(t, ctx, w.founder, w.team, nil)("agent", "false", routeKeyHolder)
 	if !agent.Result.OK {
 		t.Fatalf("the agent's seat: %+v", agent)
 	}

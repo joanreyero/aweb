@@ -102,11 +102,11 @@
     },
     "team_founder_home": {
       "hostOnly": true,
-      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
+      "description": "Only a host's own setting, which no start from aweb-org.yaml makes. For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "team_key_holder": {
       "hostOnly": true,
-      "description": "true, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
+      "description": "true, for a team of an own domain: the start asks the holder of the team's key, through the team's service, to admit the seat, also on the computer that has that key. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "membership_handback": {
       "hostOnly": true,

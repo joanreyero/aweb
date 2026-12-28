@@ -995,7 +995,13 @@ text opens with its own type (`aweb.team-admission-request/1`, `-list/1` and
 `-answer/1`), and names the team; the list and the answer name the service too.
 A request dated more than thirty seconds from the service's time is refused as
 `clock_wrong`. `teams.key_holder_name` is what the holder calls itself, so that
-a machine can say whose computer it waits for.
+a machine can say whose computer it waits for. It is written before the holder
+is given a request.
+
+A new request of an agent takes the place of the one before it, and the holder
+is given only requests that have not ended. A machine whose agent's start gives
+up leans on both: it withdraws the request by sending one that has ended
+already.
 
 An agent leaves by the same routes: its own key signs a request
 (`aweb.team-leave-request/1`) that carries its certificate in the team, local

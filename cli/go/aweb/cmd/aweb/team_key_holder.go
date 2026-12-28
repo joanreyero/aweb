@@ -49,8 +49,13 @@ const (
 	// for a team no holder has ever asked for, so that one just started is
 	// seen: a few of its rounds.
 	keyHolderUnseen = 3 * keyHolderAsks
-	keyHolderReads  = 5 * time.Minute
-	keyHolderRests  = time.Minute
+	// withdrawnLife is how long after it was made the request that withdraws
+	// another ends, and withdrawStep how much later each one is made than the
+	// one before it that the service refused as made too long ago.
+	withdrawnLife  = time.Second
+	withdrawStep   = 20 * time.Second
+	keyHolderReads = 5 * time.Minute
+	keyHolderRests = time.Minute
 
 	teamServerSetNote = "team-server-set"
 
@@ -469,11 +474,23 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		}
 		return admittedByHolder(ctx, effect, cert, resolver)
 	}
-	whose := holdersComputer(out.Holder, b.Team.Namespace)
 	// The service answered that no holder has ever asked for this team: once a
 	// holder just started would have asked, say what to start rather than wait
-	// the request out. A service that did not answer says nothing of holders.
-	if made, err := time.Parse(time.RFC3339, request.madeAt); asking == nil && out.Holder == "" && err == nil && !seatEvidenceNow().Before(made.Add(keyHolderUnseen)) {
+	// the request out, and leave no request that a holder started later would
+	// still grant to an agent that has given up. A service that did not answer
+	// says nothing of holders.
+	made, err := time.Parse(time.RFC3339, request.madeAt)
+	if err != nil {
+		return guardedAdmitOutput{}, err
+	}
+	unseen := asking == nil && out.Holder == "" && !seatEvidenceNow().Before(made.Add(keyHolderUnseen))
+	if unseen {
+		if out.Holder, err = withdrawAdmission(ctx, base, effect, member.cert.TeamDIDKey, machine.self.key, signed, made); err != nil {
+			return guardedAdmitOutput{}, err
+		}
+	}
+	whose := holdersComputer(out.Holder, b.Team.Namespace)
+	if unseen && out.Holder == "" {
 		return guardedAdmitOutput{}, refuse(codeKeyHolderUnseen, "No key holder has ever asked for the requests of %s, so nothing will answer this admission. On %s, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it; a holder logs as it starts which teams it holds. Then start the agent again.", b.Team.ID, whose)
 	}
 	if !ended {
@@ -481,6 +498,45 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
 	}
 	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer for this admission: %s did not answer within %.0fs. Its key holder is off, or cannot reach the team's service. On that computer, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it. Retry the same admission with --expected-binding-file %q once it runs. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, teamAdmissionRequestLife.Seconds(), file)
+}
+
+// withdrawAdmission takes back signed, the request for effect's agent, made at
+// asked, and is what the holder that has asked for the team by then calls
+// itself, "" for none. The service keeps one request for an agent, and a new
+// one takes the place of the old: one that has ended already is given to no
+// holder. A holder names itself before it is given a request, so with none
+// named after that, nobody was given the old one, and nobody will be. With one
+// named, the old one may be in its hands: asked again, it is live again while
+// it lasts, and its answer is read as ever.
+//
+// That the new one has ended is so by the service's clock, whatever this
+// machine's says. The service took a request made at asked, so by its clock
+// that was teamAdmissionRequestSkew ahead at the most; and it refuses one made
+// longer ago than that. So the first of these has ended, and each next one,
+// made withdrawStep later than one refused as too old, has ended too. When the
+// last before the old one's end is refused as too old, the old one has ended.
+func withdrawAdmission(ctx context.Context, base string, effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, signed []byte, asked time.Time) (string, error) {
+	last := signed
+	for made := asked.Add(-teamAdmissionRequestSkew - withdrawStep/2); made.Before(asked.Add(teamAdmissionRequestLife)); made = made.Add(withdrawStep) {
+		ended, err := signTeamAdmissionRequestFor(effect, teamDIDKey, machine, made, withdrawnLife)
+		if err != nil {
+			return "", err
+		}
+		err = askService(ctx, base, ended, &teamAdmissionAsked{})
+		if refused := (*refusal)(nil); errors.As(err, &refused) && refused.code == codeClockWrong {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		last = ended
+		break
+	}
+	// The service reads the holder's name before it keeps a new request, so
+	// only the next answer names one that asked until then.
+	var out teamAdmissionAsked
+	err := askService(ctx, base, last, &out)
+	return out.Holder, err
 }
 
 // teamAdmissionAsked is the service's answer to a request.
@@ -617,7 +673,7 @@ func serviceFault(err error) bool {
 func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, error), errOut io.Writer) {
 	out, err := startWakeService(ctx, service)
 	if err != nil {
-		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours from another computer, wait for the holder on this computer.\n", err)
+		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours, wait for the holder on this computer.\n", err)
 		// Where nothing can keep a service, the warning's own command is the
 		// one that works.
 		var not *refusal
@@ -626,7 +682,7 @@ func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, er
 		}
 		return
 	}
-	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours from another computer.")
+	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}

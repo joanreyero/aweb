@@ -351,13 +351,13 @@ func TestRetireAnAgentWhoseKeyIsGone(t *testing.T) {
 		t.Fatalf("the membership before retire: %s", held)
 	}
 
-	early := founderSeatRetire(t, ctx, founder, team, started)
+	early := founderSeatRetire(t, ctx, founder, started)
 	if early.Meta.Retired || membership() != "revoked" ||
 		!regexp.MustCompile(`keyless's membership has ended\. Its key is gone, so its workspace can be released after \d\d:\d\d\. Run aweb retire keyless again then\.`).MatchString(early.Warning) {
 		t.Fatalf("retire within the TTL: %+v (membership %s)", early, membership())
 	}
 	time.Sleep(time.Until(connected.Add(presenceTTL + 3*time.Second)))
-	if retired := founderSeatRetire(t, ctx, founder, team, started); !retired.Meta.Retired ||
+	if retired := founderSeatRetire(t, ctx, founder, started); !retired.Meta.Retired ||
 		retired.Warning != "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" {
 		t.Fatalf("retire past the TTL: %+v", retired)
 	}

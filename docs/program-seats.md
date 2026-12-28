@@ -38,11 +38,14 @@ aweb --identity-home ~/acme/programs/reminders/.aweb-standing-seat \
   join it.
 - No flag names the person. The seat's ID is signed by the machine, and the
   machine's by you, so the seat answers to you. The answer names you.
-- The team admits the seat as it admits an agent (from the founder's home on
-  this machine, by the holder of the team's key, or by the hosted service). No
-  step asks you to be at the terminal when you are signed in, with one
-  exception that `aweb spawn` has too: on a hosted team, a person whose key is
-  in the computer's keychain and not in their sign-in confirms the invitation.
+- The team admits the seat as it admits an agent (by the holder of the team's
+  key, on this machine too, or by the hosted service). No step asks you to be at
+  the terminal when you are signed in, with one exception that `aweb spawn` has
+  too: on a hosted team, a person whose key is in the computer's keychain and not
+  in their sign-in confirms the invitation.
+- While the key holder of an own-domain team is stopped, no seat is made there.
+  `add` then says whether something is left. If so, `aweb program remove NAME`
+  clears it, 10 minutes later.
 
 The answer, under `result` of `--json`:
 
@@ -243,11 +246,10 @@ When the membership cannot be ended now, the folder stays, the seat sends
 nothing, and the command says why (`E_PROGRAM_REMOVE_FAILED`). Run it again: it
 goes on where it stopped, also after a kill. The folder is deleted last: it is
 first renamed to `programs/.NAME.deleted`, and what a kill leaves of it goes with
-the next `add` or `remove` of the name. One case never ends by itself: a founder's home signed
-the seat's certificate, and the registry never got it
-([Retire](../framework/docs/aweb-messaging.md#retire) has the same case for an
-agent). The seat is then no member of the team. Delete its folder in `programs/`
-by hand.
+the next `add` or `remove` of the name. When it is not known whether the seat
+became a member, the command says that too: 10 minutes after the last try the
+team's registry can say it, and the next `remove` ends the seat
+([Retire](../framework/docs/aweb-messaging.md#retire) has the rules).
 
 A program's seat belongs to its machine. When the machine is removed
 (`aweb machine remove`), the service refuses the seat, also after the machine is
