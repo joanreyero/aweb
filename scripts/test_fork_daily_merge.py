@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """The daily merge of upstream (fork-daily-merge): one lead a night gets the facts, and nothing is written to a repository
-or to GitHub. No network: git repositories in a temporary folder, and stand-ins for `gh` and `aweb`."""
+or to GitHub. In the lead's own merge, `--keep-ours` keeps what only our line has. No network: git repositories in a
+temporary folder, and stand-ins for `gh` and `aweb`."""
 
+import base64
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +19,7 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "fork-daily-merge"
+REPO = SCRIPT.parent.parent
 OURS, THEIRS = "agents/elderwand-aweb-defaults-stream", "one-organisation"
 DAY = "2026-01-02"
 LEAD = f"dumbledore-juan-daily-{DAY}"
@@ -66,6 +70,56 @@ def module():
 
 
 fork_daily_merge = module()
+OWN_FILES, OWN_PARTS = fork_daily_merge.OWN_FILES, fork_daily_merge.OWN_PARTS
+PARTS = [f"{part.path} ({part.name})" for part in OWN_PARTS]
+
+# Upstream's real commit that removes what only our line has, and the commit of our line that upstream had merged before.
+# Upstream's is not in our history yet, so it is here: `git bundle create <file> <LINE>..one-organisation`, as base64.
+LINE = "c937b4709ff7b15e084b04400cfc7cf3f705be3c"
+REMOVES = "183514ba44f01281602515e796148a4c5e6a0e03"
+BUNDLE = """
+IyB2MiBnaXQgYnVuZGxlCi1jOTM3YjQ3MDlmZjdiMTVlMDg0YjA0NDAwY2ZjN2NmM2Y3MDViZTNjIE1lcmdlIHB1bGwgcmVxdWVzdCAjMTU1IG
+Zyb20gam9hbnJleWVyby9hZ2VudHMvanVhbi1tZXJnZS0zCi1hZTIzMGM2MjEzZTk3ZjcyMTBmNTY0M2RmYTkwZDUyMzIwNmZmNmY1IE1lcmdl
+IHB1bGwgcmVxdWVzdCAjMTEwNyBmcm9tIGF3ZWJhaS9hZ2VudHMvYXdlYi1leHBlcnQtbWFpbC1jb3JyZWN0bmVzcy1laWdodC1hdC1vbmNlCj
+E4MzUxNGJhNDRmMDEyODE2MDI1MTVlNzk2MTQ4YTRjNWU2YTBlMDMgcmVmcy9oZWFkcy9vbmUtb3JnYW5pc2F0aW9uCgpQQUNLAAAAAgAAAA2c
+NXicnZJbi9swEIXf9SsG+tAt2K5vcZxlKZtul0JZWmjT56LIo3gaRzKjcYL/fZGz28trX4QQmjPnfDPCiLCxRZ1bm+/rtW6buimwqUpT79f1ui
+l0V5u8qlar1qhRMzqBEitbbqp6o4u6ze16k1ddueqKtmw3Vuu82JjW7otO6Ul6z/Bp0g6+4ozs4e7npN19PHh5yIw/vYNivWnrpqnKHNJ8nefK
++NOJRPC/itUT6jOCnwSkR7A0YADptYBmBO+GGaxneNYg/zqAvzhgHH0g8TwrtetxBqNPCBeSfpE5IR8QvP2nbiCHcPOqrso3CVx6Mj0ccRQgCS
+CMqC69HzCDXY9/6YPRzIQBnAd9iEjJBeHJCHkX4MburW5WNmpq18XuAVUwTKMECMhnvMb5o/gSYXIOOYFO0zA/O44KA50RTI/mGG7V9uPj5923
+7NQl8PC0/f7hcbnGiIxnwkt6mKjDmCxAONIwJNfSH1YHSZT1fEyXBunSIFkckcFUG4PR4dUzo+7SYNBpJh+S3yCJQTBISFRsuSinURlE8wFlcU
+IM6IRnILcYO6MRz9fPL0iIIeBCDMipzpvw1ngnTPtJyB2yU5fB7uIhrhI6CXF0GsxAkXd0EOkP3h2QwcVJa7giVgtbCnDwDjOlHny6XRYZu/T9
+fAsPg546hC/jFGCVNXDnPOM4zPfaSc9+JLPspfoFPVEkbZ9LeJx1lEuzqkYAhPf8iqnKIgtzLsPwrrpJBfQooiIgqLgbYGZAeR0YRPn1qXtvZZ
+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
+"""
+
+
+def without(part, text):
+    """The text of a file with no part of ours in it."""
+    for form in part.forms:
+        text, count = re.subn(form, "", text, flags=re.M | re.S)
+        assert count == 1, (part.name, count)
+    return text
 
 
 class World(unittest.TestCase):
@@ -105,10 +159,14 @@ class World(unittest.TestCase):
             ready = tempfile.TemporaryDirectory(prefix="fork-daily-merge-")
             unittest.addModuleCleanup(ready.cleanup)
             for part in ("origin", "work"):
-                shutil.copytree(self.root / part, Path(ready.name) / part)
+                shutil.copytree(
+                    self.root / part, Path(ready.name) / part, symlinks=True
+                )
             World.ready = ready
         else:
-            shutil.copytree(World.ready.name, self.root, dirs_exist_ok=True)
+            shutil.copytree(
+                World.ready.name, self.root, symlinks=True, dirs_exist_ok=True
+            )
 
     def make_repositories(self):
         for repo in ("our/aweb", "their/aweb"):
@@ -116,6 +174,9 @@ class World(unittest.TestCase):
         self.git("init", "-q", "-b", "start", self.work, cwd="/")
         self.write("README.md", "".join(f"line {n}\n" for n in range(40)))
         self.write("scripts/test_ours.py", "a test of ours\n")
+        for path in (*OWN_FILES, *(part.path for part in OWN_PARTS)):
+            (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / path, self.work / path, follow_symlinks=False)
         self.commit("start")
         for branch in ("ours", "theirs"):
             self.git("branch", branch)
@@ -415,9 +476,172 @@ class TheFacts(World):
         )
 
 
+class WhatOnlyOurLineHas(World):
+    def test_the_lead_is_told_what_the_merge_loses(self):
+        parts = {
+            part.path: without(part, (self.work / part.path).read_text())
+            for part in OWN_PARTS
+        }
+        self.theirs(dict.fromkeys(OWN_FILES) | parts)
+        # One that our line changed since is a clash, and the others are none.
+        self.ours({"scripts/service-accepts": "a change of ours\n"})
+        task = self.task()
+        names = "\n".join(f"- `{name}`" for name in (*OWN_FILES, *PARTS))
+        self.assertIn(
+            "**What only our line has, and the merge loses** (14 files): `--keep-ours` puts the files back and names each "
+            f"part that you put back (your part, 2).\n\n{names}\n",
+            task,
+        )
+        self.assertIn("`git merge --no-ff --no-commit " + self.git("rev-parse", "theirs"), task)  # fmt: skip
+
+    def test_a_merge_that_loses_nothing_says_nothing(self):
+        self.assertNotIn("What only our line has", self.task())
+
+    def test_a_loss_that_is_on_our_line_already_is_a_fault(self):
+        """Also when our line holds theirs: the merge that lost it can be the one that landed last."""
+        self.git("checkout", "-q", "ours")
+        self.git("merge", "-q", "-m", "all of theirs", "theirs")
+        part = OWN_PARTS[1]
+        self.ours(
+            {
+                "scripts/service-accepts": None,
+                part.path: without(part, (self.work / part.path).read_text()),
+            }
+        )
+        for says in ("has not scripts/service-accepts, " + PARTS[1], "FAULT: our line"):
+            self.starts_nothing(says=says, code=1)
+        self.assertEqual(self.calls(), [])
+
+
+class AMergeOfUpstreamsRealCommit(World):
+    """The commit of upstream that removed what only our line has, merged into a copy of our line as it was then."""
+
+    def setUp(self):
+        super().setUp()
+        self.line = self.root / "line"
+        self.at("clone", "-q", "--shared", "--no-checkout", REPO, self.line, cwd="/")
+        files = (*OWN_FILES, *(part.path for part in OWN_PARTS))
+        also = "cli/go/aweb/cmd/aweb/mail_lines_test.go"
+        self.at("sparse-checkout", "set", "--no-cone", *(f"/{path}" for path in (*files, also)))  # fmt: skip
+        self.at("checkout", "-q", "-b", "daily", LINE)
+        (self.root / "theirs.bundle").write_bytes(base64.b64decode(BUNDLE))
+        self.at("fetch", "-q", self.root / "theirs.bundle", "one-organisation")
+        self.assertEqual(self.at("rev-parse", "FETCH_HEAD"), REMOVES)
+
+    def at(self, *words, cwd=None):
+        return self.git(*words, cwd=cwd or self.line)
+
+    def merge(self, code=0):
+        words = ["git", "merge", "--no-ff", "--no-commit", REMOVES]
+        done = subprocess.run(words, cwd=self.line, env=self.env, capture_output=True)
+        self.assertEqual(done.returncode, code, done)
+
+    def keep_ours(self, code, command=(sys.executable, SCRIPT, "--keep-ours")):
+        done = subprocess.run(
+            command, cwd=self.line, env=self.env, text=True, capture_output=True
+        )
+        self.assertEqual(done.returncode, code, done)
+        return done.stdout, done.stderr
+
+    def there(self):
+        return [path for path in OWN_FILES if os.path.lexists(self.line / path)]
+
+    def put_back(self, *parts):
+        self.at("checkout", "HEAD", "--", *(part.path for part in parts))
+
+    def test_the_merge_alone_loses_them_all_with_no_clash(self):
+        self.merge()
+        self.assertEqual(self.there(), [])
+        for path, text in (
+            ("Makefile", "check-fast"),
+            ("docs/contributing.md", "### Thread scenarios"),
+            ("scripts/check_vector_provenance.py", "scripts/test_check_fast.py"),
+        ):
+            self.assertIn(text, self.at("show", f"HEAD:{path}"))
+            self.assertNotIn(text, (self.line / path).read_text())
+
+    def test_the_script_puts_the_files_back_and_stops_for_the_parts(self):
+        self.merge()
+        said, wrong = self.keep_ours(1)
+        self.assertEqual(
+            said.splitlines(),
+            [f"fork-daily-merge: put back as our line has it: {p}" for p in OWN_FILES],
+        )
+        self.assertIn(
+            f"TO DO: the merge lost what only our line has: {', '.join(PARTS)}. Commit nothing.",
+            wrong,
+        )
+        self.assertEqual(self.there(), list(OWN_FILES))
+        self.assertEqual(self.at("rev-parse", "HEAD"), LINE, "it commits nothing")
+
+        self.put_back(*OWN_PARTS)
+        said, wrong = self.keep_ours(0)
+        self.assertEqual((said, wrong), ("fork-daily-merge: all 14 that only our line has are there\n", ""))  # fmt: skip
+        self.at("commit", "-q", "-m", "the merge")
+        # Ours whole, with theirs of the two comments that no longer name a script of ours.
+        self.assertEqual(
+            self.at("diff", "--name-only", LINE, "HEAD"),
+            "cli/go/aweb/cmd/aweb/mail_lines_test.go",
+        )
+        self.assertEqual(self.at("rev-parse", "HEAD^1", "HEAD^2").split(), [LINE, REMOVES])  # fmt: skip
+
+    def test_each_part_alone_stops_it_by_its_name(self):
+        self.merge()
+        for lost, name in zip(OWN_PARTS, PARTS):
+            with self.subTest(name):
+                self.put_back(*OWN_PARTS)
+                ours = (self.line / lost.path).read_text()
+                (self.line / lost.path).write_text(without(lost, ours))
+                self.at("add", lost.path)
+                _, wrong = self.keep_ours(1)
+                self.assertIn(f"only our line has: {name}. Commit nothing.", wrong)
+
+    def test_a_part_that_changed_inside_stops_it(self):
+        self.merge()
+        self.keep_ours(1)
+        self.put_back(*OWN_PARTS)
+        file = self.line / "Makefile"
+        file.write_text(file.read_text().replace("scripts/check_fast.py", "true"))
+        self.at("add", "Makefile")
+        self.assertIn(PARTS[0], self.keep_ours(1)[1])
+
+    def test_the_command_of_the_task_when_our_line_changed_a_file_since(self):
+        """This file is one of the lost, so the lead takes the script from HEAD. A change of ours makes a clash."""
+        shutil.copy(SCRIPT, self.line / "scripts/fork-daily-merge")
+        self.at("commit", "-q", "-a", "-m", "a change of ours")
+        self.merge(code=1)
+        self.assertEqual(self.there(), ["scripts/fork-daily-merge"])
+        command = re.search(r"`(git show HEAD:\S+ \| python3 - --keep-ours)`", self.task())  # fmt: skip
+        said, _ = self.keep_ours(1, ("sh", "-c", command[1]))
+        self.assertEqual(said.count("put back"), len(OWN_FILES))
+        self.assertEqual(self.at("ls-files", "--unmerged"), "")
+        self.assertEqual(self.at("diff", "HEAD", "--name-only", "--", *OWN_FILES), "")
+
+    def test_with_no_merge_it_does_nothing(self):
+        for made in (lambda: None, lambda: self.at("merge", "-q", REMOVES)):
+            made()  # with no `--no-ff`, git makes no merge: it moves our line onto theirs
+            self.assertIn("FAULT: no merge waits for its commit here", self.keep_ours(1)[1])  # fmt: skip
+
+    def test_a_merge_the_other_way_round_is_a_fault(self):
+        self.at("checkout", "-q", "-b", "wrong", REMOVES)
+        self.at("commit", "-q", "--allow-empty", "-m", "one more of theirs")
+        self.at("checkout", "-q", "daily")
+        self.at("commit", "-q", "--allow-empty", "-m", "one more of ours")
+        self.at("checkout", "-q", "wrong")
+        self.at("merge", "-q", "--no-commit", "daily")
+        self.assertIn("our line (HEAD) has not AGENTS.md, ", self.keep_ours(1)[1])
+
+
 class TheLists(unittest.TestCase):
+    def test_our_line_has_each_that_only_it_has(self):
+        """With one gone here, a merge lost it, or our line gave it up: then it leaves the lists too."""
+        for path in OWN_FILES:
+            self.assertTrue(os.path.lexists(REPO / path), path)
+        for part in OWN_PARTS:
+            without(part, (REPO / part.path).read_text())
+
     def looks(self, path, both=()):
-        trial = fork_daily_merge.Trial("o", "t", "b", 1, [], [path], list(both), [])
+        trial = fork_daily_merge.Trial("o", "t", "b", 1, [], [path], list(both), [], [])
         return [name for name, _, _ in trial.looks()]
 
     def test_each_list(self):
@@ -452,9 +676,8 @@ class TheLists(unittest.TestCase):
 
     def test_a_list_names_files_that_exist(self):
         """A file that moves must not leave its list in silence. A folder needs one file in it."""
-        root = SCRIPT.parent.parent
         known = subprocess.check_output(
-            ["git", "ls-files", "-z"], cwd=root, text=True
+            ["git", "ls-files", "-z"], cwd=REPO, text=True
         ).split("\0")
         for look in fork_daily_merge.LOOKS:
             for files in look.files:

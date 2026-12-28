@@ -24,7 +24,7 @@ The root `AGENTS.md` holds the fast check and the full gate. `framework/AGENTS.m
 
 ## A merge from upstream
 
-"One concern" does not fit it. Read the settlements that were made by hand (`git show --remerge-diff <the merge>`). Check that no test of our base is gone, and that no trust check got weaker.
+"One concern" does not fit it. Read the settlements that were made by hand (`git show --remerge-diff <the merge>`). Check that no test of our base is gone, that no trust check got weaker, and that all that only our line has is there (`OWN_FILES` and `OWN_PARTS` in `scripts/fork-daily-merge`): a merge of theirs removes it with no clash.
 
 "A contract changes only on a decision" holds here too. For a merge of upstream's code that our lead makes, Joan's standing word is that decision, when it is given: the pull request names it, and each contract that changes. Until the word is given, every such merge waits for Joan. A new or changed dependency needs Joan's word each time; a new version of upstream's own packages is none.
 
