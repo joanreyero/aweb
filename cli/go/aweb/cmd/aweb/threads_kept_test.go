@@ -393,6 +393,53 @@ func TestAReceiptTakesTheCountOut(t *testing.T) {
 	}
 }
 
+// The line that says where a passed message went moves no row either, and the
+// pass sends it when the message was answered long ago too (sayWhere). A card of
+// the thread above says it at once: cannot tell while an agent has the message,
+// and owed when it is back. A message that is in another thread waits no more in
+// this one, whose count is then kept again.
+func TestAPassTakesTheCountOut(t *testing.T) {
+	w := newKeptWorld(t)
+	w.personKey = ed25519.NewKeyFromSeed([]byte(strings.Repeat("p", 32)))
+	w.person = awid.ComputeDIDKey(w.personKey.Public().(ed25519.PublicKey))
+	home := agentSeat(t, leadRecord())
+	w.say(t, 1, 0, w.person, "I start.")
+	w.say(t, 2, 1, w.person, "parent: "+threadID(1))
+	asked := w.put(t, 2, madeMail{after: 2 * time.Minute, fromPerson: true, body: "Is it done?"})
+	w.say(t, 2, 3, w.person, "Yes.")
+	w.say(t, 3, 70, w.person, "News.")
+	m := &madeThreads{keptWorld: w}
+	says := func(when, want string, reads int) {
+		t.Helper()
+		m.passes(t, home, 2*settledAfter)
+		got, whole := m.walk(t, home, 1, false)
+		if said := got.verdict(nil, nil); said != want || whole != reads {
+			t.Errorf("%s: %q, with %d threads read whole; want %q with %d", when, said, whole, want, reads)
+		}
+	}
+	const none = "nothing is owed"
+	says("the message is answered", none, 2)
+	says("its count is kept", none, 1)
+	for i, step := range []struct {
+		to    waitOn
+		want  string
+		again int
+	}{
+		{waitOn{Kind: passedKindAgent, ID: "chief"}, "?" + owedThread, 2},
+		{waitOn{Kind: passedKindThread, ID: threadID(2)}, owedThread + " " + threadID(2), 2},
+		{waitOn{Kind: passedKindAgent, ID: "chief"}, "?" + owedThread, 2},
+		{waitOn{Kind: passedKindThread, ID: threadID(3)}, none, 1},
+	} {
+		line := &awid.SendMessageRequest{ConversationID: threadID(2)}
+		if err := (passer{c: w.messaging(home)}).sayWhere(t.Context(), line, passedMail{original: awid.InboxMessage{MessageID: asked}}, step.to, newMessageID(t)); err == nil {
+			t.Fatal("the test's service took a mail")
+		}
+		w.put(t, 2, madeMail{after: time.Duration(80+i) * time.Minute, to: w.person, body: line.Body, line: line.ThreadLine})
+		says("passed to "+step.to.String(), step.want, 2)
+		says("passed to "+step.to.String()+", again", step.want, step.again)
+	}
+}
+
 // A resolve finds the threads under its thread by the same counts, and also one
 // that the person is not in. An identity home that is no agent's keeps nothing.
 func TestAResolveReadsAnUnchangedThreadOneTime(t *testing.T) {

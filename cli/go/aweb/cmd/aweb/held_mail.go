@@ -459,7 +459,7 @@ func (h *heldMail) runShow(cmd *cobra.Command, conversationID string, newest int
 	return printOutput(cmd, thread.raw, func(any) string {
 		visible := *thread.InboxResponse
 		visible.Messages = filterVisibleMessages(thread.Messages, thread.isLine)
-		return formatMailShowResponse(&visible, "", h.selectionOf(cmd)) + formatThreadState(thread.Thread)
+		return formatMailShowResponse(&visible, nil, "", h.selectionOf(cmd)) + formatThreadState(thread.Thread)
 	})
 }
 

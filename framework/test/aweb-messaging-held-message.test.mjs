@@ -223,6 +223,16 @@ test("the label names the sender's team, unless the sender is an active member o
   }
 });
 
+test("a mail that carries a message of the person says so again, only of a sender who is verified and from inside the team", () => {
+  const pass = { from_stable_id: AGENT, thread_act: { act: "pass", message: MAIL, conversation: THREAD } }, good = verdict(AGENT, "verified", { outcome: "nearest_human", human_id: PERSON, identity_valid: true, kind: "agent" });
+  assert.equal(again(message(pass), good).meta.thread_act, "pass");
+  assert.equal(again(message({ ...pass, thread_act: { act: "update" } }), good).meta.thread_act, undefined);
+  assert.equal(again(message(pass), verdict(AGENT, "evidence_unavailable", { outcome: "unavailable" })).meta.thread_act, undefined, "its sender cannot be checked now");
+  const carries = (more) => asCounted({ kind: "mail", content: "", meta: { ...held.meta, ...TEAMMATE, thread_act: "pass", ...more } }, SEAT).meta.thread_act;
+  assert.equal(carries({}), "pass");
+  assert.equal(carries({ sender_team_id: "other:acme.com" }), undefined);
+});
+
 test("a message that is not from inside the team keeps its text and its IDs, and says that it is not verified", () => {
   const counted = (meta, kind = "mail") => { const of = { kind, content: "What is 2 + 2?", meta: { ...held.meta, subject: "The count", ...TEAMMATE, ...meta } }; return [asCounted(of, SEAT), of]; };
   // The notice of a room's post: the channel names the room's team, and neither a team nor a checked ID of the sender.

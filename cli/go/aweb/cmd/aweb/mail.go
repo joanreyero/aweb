@@ -107,7 +107,8 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, shownMailsOf(resp), func(any) string { return formatMailShowResponse(resp, "", mailSelectionOf(cmd)) })
+				shown := shownMailsOf(ctx, c, resp)
+				return printOutput(cmd, shown, func(any) string { return formatMailShowResponse(resp, shown.passed(), "", mailSelectionOf(cmd)) })
 			}
 			// A program's JSON has every question of the thread, and so its whole
 			// mail; the text of the newest mails has what it shows.
@@ -135,7 +136,7 @@ func newMailShowCmd() *cobra.Command {
 			return printOutput(cmd, answer, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
-				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
+				return formatMailShowResponse(&visible, answer.passed(), notice, mailSelectionOf(cmd)) + formatThreadState(state)
 			})
 		},
 	}
@@ -185,7 +186,7 @@ func withoutLoop(ctx context.Context, c messaging, conversationID string, resp *
 	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil, parentByRow); loop {
 		state.dropLoopParent()
 	}
-	return mailThreadAnswer{shownMailsOf(resp), state}
+	return mailThreadAnswer{shownMailsOf(ctx, c, resp), state}
 }
 
 // readNewest is the newest mails of a conversation, or the newest before the

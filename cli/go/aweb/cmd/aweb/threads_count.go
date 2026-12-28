@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,10 @@ type personSide struct {
 	message, messageUnknown string
 	// reopened: that message is their reopen, and says no word.
 	reopened bool
+	// with are the person's messages that an agent has now, and that no thread
+	// has yet as far as this one says: they were passed on (`passed: agent:`),
+	// and only that agent's own threads say where they went.
+	with []passedOn
 	// escape is the agent's newest dropped or moved line, or none. A moved line
 	// that holds stays it, whatever the agent wrote after it.
 	escape threadEscape
@@ -49,6 +54,10 @@ type personSide struct {
 	// the agent opens it again.
 	archived bool
 }
+
+// passedOn is a message of the person that this thread's agent passed on, and
+// the agent that got it.
+type passedOn struct{ message, agent string }
 
 // threadEscape is a dropped or a moved line of a thread's agent, as a card
 // gives it: Value is the reason, or the conversation that the matter moved to.
@@ -86,6 +95,14 @@ const checkMail = "[check]"
 // stream bridge's `state: read`, which names the message that it ends. A
 // `state: working` after that end says that a turn runs on another message: the
 // one that came while the first was answered.
+//
+// A message that was passed on (docs/mail-and-chat.md, "A message that is
+// passed on") is owed where it is. A pass in this thread brings one here: it is
+// a message of the person. A receipt that says where its message went ends the
+// turn on it, and the newest one for a message says where it is: with an agent
+// (with), in another thread, or back in this one, where only a mail of the
+// agent then answers it. Nothing that comes after the person archived the
+// thread is owed in it.
 func personSideOf(conversationID string, rows []awid.InboxMessage, person string, pair [2]string, reader threadIdentity, now time.Time) personSide {
 	if person == "" {
 		return personSide{messageUnknown: "who the person is, is not known now"}
@@ -98,6 +115,13 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 	said, archived, ended, last, worked, closed := -1, -1, -1, -1, -1, -1
 	var moved, newest threadEscape
 	movedAt, newestAt := -1, -1
+	returned := ""
+	passedAway := func(message string) {
+		side.with = slices.DeleteFunc(side.with, func(on passedOn) bool { return on.message == message })
+		if returned == message {
+			returned = ""
+		}
+	}
 	for i, row := range rows {
 		if row.ConversationID != conversationID || row.MessageID == "" || row.VerificationStatus == awid.Failed {
 			continue
@@ -107,7 +131,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 			switch {
 			case act != nil && act.Act == awid.ThreadResolve:
 				if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
-					archived = i
+					archived, returned, side.with = i, "", nil
 				}
 			case act == nil && row.DecryptError == "" && (rowLineKey(row) != "" && isPersonRename(row.Body) || firstLine(row.Body) == checkMail):
 			default:
@@ -124,6 +148,12 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 			closed = i
 			continue
 		}
+		if act != nil && act.Act == awid.ThreadPass {
+			if archived <= said {
+				said, side.message, side.reopened, place[row.MessageID] = i, row.MessageID, false, i
+			}
+			continue
+		}
 		if act != nil && endsNoTurn(act.Act) {
 			continue
 		}
@@ -133,7 +163,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 		}
 		switch key {
 		case "":
-			ended, last = i, i
+			ended, last, returned = i, i, ""
 		case "dropped":
 			if reason, ok := droppedLineOf(row.Body); ok {
 				newest, newestAt = threadEscape{Line: key, Value: reason, MessageID: row.MessageID}, i
@@ -146,14 +176,26 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 		case "state":
 			switch word, _, _, _ := stateLineOf(row.Body); word {
 			case "read":
-				at := i
+				at, message := i, ""
 				if line := row.ThreadLine(); line != nil && line.Answers != "" {
 					var there bool
 					if at, there = place[line.Answers]; !there {
 						continue
 					}
+					message = line.Answers
 				}
 				ended, last = max(ended, at), i
+				to, ok := passedTo(row.Body)
+				if !ok || message == "" || archived > said {
+					continue
+				}
+				passedAway(message)
+				switch {
+				case to.Kind == passedKindAgent:
+					side.with = append(side.with, passedOn{message: message, agent: to.ID})
+				case to.ID == conversationID:
+					returned = message
+				}
 			case "working":
 				if at, err := time.Parse(time.RFC3339Nano, row.CreatedAt); err == nil && now.Sub(at) < workingHolds {
 					worked = i
@@ -161,12 +203,18 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 			}
 		}
 	}
+	if len(side.with) == 0 {
+		side.with = nil // As in a thread that never passed one on (keepThread).
+	}
 	side.archived = archived > said
 	switch {
 	case side.archived || said < 0 || (said <= ended && worked <= last):
 		side.message = ""
 	case closed > said && closed > ended:
 		side.message, side.messageUnknown = "", "message "+rows[closed].MessageID+" cannot be decrypted"
+	}
+	if side.message == "" {
+		side.message = returned
 	}
 	side.reopened = side.reopened && side.message != ""
 	if side.escape = newest; movedAt > said {
@@ -263,7 +311,8 @@ func (t *threadTree) cardTask(thread *countedThread) *cardTask {
 // debts is what is owed in thread now, and what cannot be told:
 //
 //  1. an open question to the person;
-//  2. a message of the person, until the agent's turn on it ends;
+//  2. a message of the person, until the agent's turn on it ends, or one that
+//     was passed on into it; of one that an agent has, it cannot be told;
 //  3. its Task is in progress, in the one thread that holds it (holder), or,
 //     where no Task was read (it names none, the organisation names no reader,
 //     or the Task system has no such item), its open points;
@@ -292,6 +341,9 @@ func (t *threadTree) debtsBelow(thread *countedThread, above map[string]bool) ([
 	}
 	if thread.message != "" {
 		owed = append(owed, owedThing{Kind: owedMessage, ID: thread.message})
+	}
+	for _, on := range thread.with {
+		untold = append(untold, untoldThing{Kind: owedMessage, Why: "message " + on.message + " was passed to " + on.agent + ", and this thread does not say where it went from there"})
 	}
 	task := t.tasks[thread.task]
 	switch {

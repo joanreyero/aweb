@@ -890,7 +890,8 @@ field, `thread_act`:
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 | `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
-| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn") |
+| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn"). An `update` counts as a plain mail of its sender; only an agent sends one. |
+| `{"act":"pass","message":"MESSAGE_ID",...}` | an agent, to another agent or to its person | always, as ordinary mail: it carries a message of the person ("A message that is passed on"), and does nothing to a question or a resolution |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -955,9 +956,11 @@ one form.
   more in the thread. So an app that draws the questions goes first: before it,
   the person can answer only in words.
 
-**News that ends no turn.** `aweb thread update` signs `{"act":"update"}`. It
-changes no question and no resolution, and an app shows it as the ordinary
-message that it is: neither as a question nor as a line. It says one thing, to
+**News that ends no turn.** `aweb thread update` signs `{"act":"update"}`. For
+the questions of a thread and its resolution an `update` counts as a plain mail
+of its sender, and only an agent sends one: so it closes no question. An app
+shows it as the ordinary message that it is: neither as a question nor as a
+line. It says one thing, to
 the count of what is owed ("A thread's card"): the agent answered nothing with
 this mail, so a message of the person that waits still waits. A plain
 `aweb mail send` of the agent in the middle of its turn does end the person's
@@ -1324,6 +1327,7 @@ and names the right way. They work with and without "Threads that close by thems
 | `aweb thread plan --conversation-id <id> --body-file <file>` | a plan, with "Feedback?" under it: "Looks right" and "I have changes". With `--sign-off`: "Do you sign off this plan?", "Sign off" and "Change it" |
 | `aweb thread title --conversation-id <id> --title "<title>"` | the `title: ` line |
 | `aweb thread card --conversation-id <id>` | reads what is owed ("A thread's card") |
+| `aweb thread pass <message-id>` | sends a message of the person on to the place where it is answered ("A message that is passed on", below) |
 
 `--json` answers as `mail ask` does: `message_id`, `conversation_id`, the `thread`'s state after
 it, and `lines_sent`. Each verb that sends takes `--message-id`, so that a `thread open` whose
@@ -1344,6 +1348,128 @@ second message").
 
 An update in a thread in which nothing is owed goes, and so does one while a message of the
 person waits: neither is refused.
+
+### A message that is passed on
+
+The person writes where they are. When the agent of that thread is not the one that answers it,
+`aweb thread pass` sends the message on, whole and by code, to the place where it is answered
+(`cli/go/aweb/cmd/aweb/thread_pass.go`):
+
+```
+aweb thread pass <message-id> [--to <agent> | --to-thread <conversation_id> |
+  --new-thread --title "<title>" --parent <id|none> --task <slug|none> | --back] [--note "<one line>"]
+```
+
+`<message-id>` is the person's message, or the mail that brought it to this agent: so the one who
+gets it runs the same verb. The agent copies nothing. It can put one line of its own before the
+words (`--note`, at most 500 characters).
+
+| The place | Where the message goes |
+| --- | --- |
+| none | to the agent's own coordinator: the one that it works under, or that started it. It is the agent that `thread_needs_parent` names |
+| `--to <agent>` | to a coordinator, or to a lead whose work it is |
+| `--to-thread <conversation_id>` | into another thread of this agent's own with the person, where the agent answers it |
+| `--new-thread ...` | into a new thread of this agent's own with the person, opened as `thread open` does |
+| `--back --note "<why>"` | to the agent that passed it to this one |
+
+**Two mails say it.**
+
+- **The carrier** is a mail to that place, with the signed act `pass`:
+
+  ```json
+  {"act":"pass","message":"<the person's message>","conversation":"<the thread where they wrote it>",
+   "original":{"from_did":"...","type":"mail","...":"..."},"signature":"...","note":"...","asked":"...","back":true}
+  ```
+
+  Its body is `Note of the agent that passed this on: ` and the note, an empty line, and the
+  person's words as they are, with their picture lines; with no note, the words alone. `original`
+  is what the person signed, without `body`, and `signature` is their signature of it. `note` is
+  there when the agent gave one, and `back` only with `--back`. `asked` is there when the words
+  answer a question (`original` has the act `answer`): what the question asked, with its choices, on
+  one line of at most 1,000 characters, of a longer one its end. The person's signature names the
+  question by its ID alone, so `asked` is what the agent says of it. To an agent the carrier opens a
+  thread between the two, `Passed on: <the title of the person's thread>`; with `--back` it goes into
+  the thread that the message came by.
+- **A quiet line** goes into the thread where the person wrote, only from the agent that they wrote
+  to: the receipt of the message ("Thread lines") with a second line, `passed: agent:<name>` or
+  `passed: thread:<conversation_id>`. A reader that does not know the second line reads the receipt.
+
+The act is a mail of the agent that sends it, and never a quiet line, whatever its words start with.
+
+**Whose words they are.** A reader puts the words back into `original` and checks the person's own
+signature: one changed word breaks it. Then it compares the key with the one that the team's list
+gives for the person now. `mail show --json` gives the result beside `thread_act`, and the text says
+its `text` under the mail:
+
+```json
+"passed": {"message_id": "...", "conversation_id": "...", "by_person": "verified", "written_at": "2026-12-28T01:30:00Z",
+           "text": "The first line is an-agent's own note. The rest was written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message ... of thread .... an-agent passed it on."}
+```
+
+`text` says which words are whose, when the person wrote theirs, and last the question that these
+answer (`answers` is its ID). The question is the agent's own text, so it stands in quotes that it
+cannot end: a `"` in it is written `\"`. `written_at` and `answers` are from what the person signed, and are there only
+when `by_person` is `verified`.
+
+`by_person` is `verified`, `no` (the words were changed, or another one signed them) or `unknown`
+(the key or the person cannot be read now, or the person has another key since), and `why` says why
+for the last two. `came_back` is `true` when the mail gives a message back to the agent that the
+person wrote it to. The mail stays one of the agent that passed it: whether its words count as the
+person's order is a rule of the organisation, and not of the client.
+
+**One place for one message.** The ID of the carrier is computed from the ID of the mail that
+brought the message to the agent, and the ID of the line from the carrier's. So the same command again
+sends nothing twice (`sent_before`), and sends what a command that was stopped left out: the message
+itself, the parent or Task line of its new thread, or the line that says where it went.
+Another place is refused, and the refusal says where the message is and who can change that.
+
+**A message is the agent's again** in two cases, and the agent can then answer it or give it another
+place:
+
+- the agent that got it gave it back (`--back`);
+- the agent that got it has ended: it is no member of the team any more. One that only stopped still
+  has the message, and can be started again. After an end, the service can still call the agent a
+  member for up to a minute; the pass is refused until then. The agent that ended may have put the
+  message into its own thread with the person, and answered it there. The client does not see that:
+  read that thread, where you can, before you answer.
+
+Each ID that named the message to this agent, the person's own first, then says the same newest
+place: the client follows its own carriers and what came back. In the thread where the person wrote
+it, the message is owed again when the agent takes it back there: `aweb thread pass <the message>
+--to-thread <that thread>`. The line then names its own thread, and no mail carries the words. When a
+message was given back, the stream bridge runs it before the agent gets the mail.
+
+**Two hops.** Only the two parties of a thread write in it, so the second agent cannot change the line
+of the first thread. A reader of all the person's threads, as the app, finds the last place by the
+carriers: one in another thread with the person whose `message` is the person's message says where it
+is now, and wins over the line. Only a later line wins over it, one that is not the first about this
+message and is newer than the carrier: the agent took the message back since.
+
+| Refused as | When | The right way |
+| --- | --- | --- |
+| `pass_not_the_persons` | the message is not the person's: another one wrote it, its sender is not proved, or the words that it carries were changed | their own message, or `mail send --to` to write to an agent |
+| `pass_no_words` | a rename, a resolve, a reopen or the app's check mail | |
+| `pass_encrypted` | the message is end-to-end encrypted: the person signed no plain words | answer it in its thread |
+| `pass_needs_place` | no place given, by a coordinator or by an agent with none | one of the four places |
+| `pass_not_a_place` | the agent is no coordinator and no lead | `coordinators holds` and `coordinators warm` name them |
+| `pass_agent_not_running` | the agent is stopped, failed or retiring, or the own coordinator is gone | one that runs |
+| `pass_to_self`, `pass_here_already`, `pass_to_person` | the place is the agent itself, the thread that the message is in, or the person | `--to-thread`, `--new-thread`, or the answer |
+| `pass_use_back` | `--to`, or no place, names the agent that passed it or gave it back | the answer, another place, or `--back --note "<why>"` |
+| `pass_nothing_to_give_back` | `--back` of a message that the person wrote to this agent | |
+| `pass_not_your_thread` | the thread is not of this agent and the person | `--to` the agent whose thread it is |
+| `thread_archived` | the person archived the thread, in each organisation: nothing that comes after is owed there. `thread_moved` is refused where threads close by themselves | `--new-thread` under the same parent |
+| `already_passed` | the message has another place. `to`, `message_id` and `conversation_id` name it in `--json` | the answer in that thread, or the agent that has it gives it back |
+| `message_id_conflict` | another agent sent a mail under the ID that the carrier would have | the answer in its thread |
+| `act_not_signed_in_a_run` | the session of a permanent agent passes it: its custody signs no pass | the answer in its thread |
+| `pass_half_sent`, `pass_line_not_sent`, `unknown_outcome` | a part of it went and the rest did not, or whether it went cannot be told now (exit 75) | the same command again, and no mail by hand: that has no signature of the person |
+| `pass_sender_unknown`, `agents_check_unavailable` | who wrote it, which agents take it, or whether the one that has it ended, cannot be read now (exit 75) | the same command again |
+
+The client knows a lead by its soul: it has `threads: { topLevel: false }`. A soul can have that and
+lead no work, as one that looks after a single machine: `--to` takes its agents too, and which agent
+the message is for is the sender's to know. A coordinator is one of the soul that the team's
+`warm-coordinator` names, or, where none is named, one with `topLevel: true`. An organisation that says
+neither refuses no agent. An agent that this machine's status does not know, as one on another machine,
+is not refused either: nothing here says what it is.
 
 ### An agent tied to a thread
 
@@ -1547,6 +1673,13 @@ in it.** Owed is
   runs.
   A mail that failed its check (`failed`, `identity_mismatch`) or has no signature
   (`unverified`) is not counted as the person's: nothing is owed for it.
+- **A message that was passed on is owed where it is** ("A message that is passed on"). A mail with
+  the act `pass` in a thread with the person is a message of theirs there: `message` is that mail. The
+  newest line that says where a message went decides for the thread where the person wrote it. With
+  `passed: thread:<another>` nothing is owed for it there. With `passed: agent:<name>` no thread is
+  known to have it, so the message is in `cannot_tell`, whatever the agent writes after it, and the
+  thread is not closed. With `passed: thread:<this one>` it came back, and it is owed until the
+  agent's next mail that is no line: a receipt does not end it.
 - **A Task is owed in one thread only.** Of the threads whose newest `task: ` line names it,
   and which did not move, that is the one whose first mail is the newest; of two at the same
   time, the one with the greater conversation ID. The other threads owe neither the Task nor
@@ -1640,7 +1773,7 @@ themselves", below. `aweb --help` does not list the command.
   that holds, `owed` is empty, and it is the line given, also when a `dropped` line came after
   it; a `dropped` line changes nothing in `owed`.
 - **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
-  question's state, the person's message, the Task, whether an agent runs, or the threads
+  question's state, the person's message (also one that another agent has now), the Task, whether an agent runs, or the threads
   under this one. For these it counts each thread that could not be read, whose parent line
   could not be checked now (`parent_check` is `unavailable`), or that is under this one and
   not known to be open or closed; and it says when the list was longer than the walk.
@@ -1672,14 +1805,14 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 - **What is never kept:** whether a Task is in progress and whether an agent runs. Each card
   reads both.
 - **Which thread is not kept,** so that each card reads it: one in which a message of the
-  person waits, one whose state or parent line cannot be checked now, and one with a mail that
+  person waits, one whose message an agent has ("A message that is passed on"), one whose state or parent line cannot be checked now, and one with a mail that
   is not verified or not decrypted, as it can be so later.
 - **When a thread is kept:** the client takes the row's time as the time of the newest mail.
   So a count is kept only when the thread's newest activity is 2 minutes older than the newest
   in the list, which is longer than any send takes.
 - **When a count is dropped:** when the row has another last mail, another newest line, another
   first mail or other parties; after a day; and when the agent sends `state: read` into the
-  thread, the one line that can change a count and that no row shows. That is written before
+  thread, alone or with where the message went (`passed: `), the one line that can change a count and that no row shows. That is written before
   the line is sent, and a count that a command began to read before it is not kept either.
 - **What it can miss, for up to a day:** a mail that was verified when it was read stays
   counted as it was, also when it is not verified any more, as when the certificate of its
@@ -1758,7 +1891,7 @@ field reads the line from the body as before.
 |---|---|---|
 | `{"key":"parent","value":"<id>"}`, `{"key":"parent","value":null}` | a lowercase conversation UUID; null clears the parent | `parent: <id>`, `parent: none` |
 | `{"key":"state","value":"working"\|"waiting"\|"idle","note":"…","on":"…"}` | `note` optional, plain text; `on` optional and only with `waiting`: `thread:<id>`, `agent:<name>` or `task:<name>`, never `task:none` | `state: <value>[ <note>]`, then `on: <on>` as the second line |
-| `{"key":"state","value":"read","answers":"<message_id>"}` | the stream bridge's receipt for one message of the person's: the turn on it ended with no answer. `answers` is that message's lowercase UUID, required; no `note`, no `on`. Client and service check its form only: a reader takes the receipt only when `answers` is a message of the other party in the same conversation, else it ends no wait. It is no state of the thread: a reader never takes it as the newest state, so a `waiting` before it still holds | `state: read` |
+| `{"key":"state","value":"read","answers":"<message_id>"}` | the stream bridge's receipt for one message of the person's: the turn on it ended with no answer. `answers` is that message's lowercase UUID, required; no `note`, no `on`. Client and service check its form only: a reader takes the receipt only when `answers` is a message of the other party in the same conversation, else it ends no wait. It is no state of the thread: a reader never takes it as the newest state, so a `waiting` before it still holds. The body can say more on its second line, where the message went ("A message that is passed on") | `state: read`, then `passed: agent:<name>` or `passed: thread:<id>` as the second line, or none |
 | `{"key":"title","value":"…"}` | 1 to 60 characters | `title: <value>` |
 | `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
 | `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
@@ -1797,7 +1930,8 @@ itself (a grant seat's, which its custody host signs) carries no
 `thread_line`. A `thread_act` it carries when the custody host signs one
 ([identity](identity.md#a-threads-act-through-custody)); with a host that does
 not, `mail ask`, `answered`, `withdraw`, `resolve` and `reopen` are refused
-(`act_not_signed_in_a_run`) before anything is sent.
+(`act_not_signed_in_a_run`) before anything is sent. `thread pass` is refused
+there with every host: custody signs no pass.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary

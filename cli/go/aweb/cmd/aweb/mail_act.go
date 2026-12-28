@@ -1,6 +1,10 @@
 package main
 
-import "github.com/awebai/aw/aweb/awid"
+import (
+	"context"
+
+	"github.com/awebai/aw/aweb/awid"
+)
 
 // checkedAct is the act that mail's sender signed (docs/mail-and-chat.md,
 // "Questions in a thread"), for a program that reads --json and holds no copy
@@ -31,15 +35,29 @@ type shownMails struct {
 type shownMail struct {
 	awid.InboxMessage
 	ThreadAct *awid.ThreadAct `json:"thread_act,omitempty"`
+	// Passed says whose words the mail carries, when it is a pass.
+	Passed *passedWords `json:"passed,omitempty"`
 }
 
-func shownMailsOf(resp *awid.InboxResponse) shownMails {
+func shownMailsOf(ctx context.Context, c messaging, resp *awid.InboxResponse) shownMails {
 	shown := shownMails{HasMore: resp.HasMore, NextCursor: resp.NextCursor, read: resp}
 	if resp.Messages != nil {
 		shown.Messages = make([]shownMail, len(resp.Messages))
 	}
 	for i, mail := range resp.Messages {
-		shown.Messages[i] = shownMail{mail, checkedAct(mail)}
+		shown.Messages[i] = shownMail{mail, checkedAct(mail), c.passedWordsOf(ctx, mail)}
 	}
 	return shown
+}
+
+// passed are the words that the mails carry, by the ID of each mail that is a
+// pass.
+func (s shownMails) passed() map[string]passedWords {
+	words := map[string]passedWords{}
+	for _, mail := range s.Messages {
+		if mail.Passed != nil {
+			words[mail.MessageID] = *mail.Passed
+		}
+	}
+	return words
 }

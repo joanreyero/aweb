@@ -22,6 +22,7 @@ import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
 import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, withholdsMessageContent, type VerificationStatus } from "./identity/signing.js";
+import { signsPass } from "./identity/signed_display.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
 import {
@@ -1193,6 +1194,7 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    if (authenticated && signsPass(msg.signed_payload)) meta.thread_act = "pass";
     Object.assign(meta, sentAtMetadata(msg.created_at));
     // An end-to-end encrypted mail that was decrypted says so: `encrypted="true" decrypted="true"`, apart
     // from one that could not be (`decrypted="false"`). A reader that answers it, such as a stream bridge,

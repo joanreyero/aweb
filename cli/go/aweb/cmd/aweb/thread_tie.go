@@ -148,16 +148,24 @@ func threadNeedsParentRefusal(coordinators []string) error {
 	return refuse(codeThreadNeedsParent, "Your thread with the person needs its parent: --parent <conversation_id>. Ask your coordinator (%s) for it; nothing was sent", strings.Join(coordinators, ", "))
 }
 
+// ownCoordinator is the name of the agent's own coordinator: the agent that it
+// works under, or with none the one that started it. An agent that a person
+// started, under nobody, has none: "".
+func (r *agentRecord) ownCoordinator() string {
+	if r == nil {
+		return ""
+	}
+	return firstNonEmpty(strings.TrimSpace(r.ParentInstance), strings.TrimSpace(r.SpawnedBy.Instance))
+}
+
 // ownParentRefusal is threadNeedsParentRefusal that names the parent itself,
 // when the agent was started to open a thread under one, or else the agent's
-// own coordinator: the agent that it works under, or with none the one that
-// started it. An agent that a person started, under nobody, has none: the
-// souls are named.
+// own coordinator (ownCoordinator). With none, the souls are named.
 func (r *agentRecord) ownParentRefusal(coordinators []string) error {
 	if parent := strings.TrimSpace(r.ForThread.ConversationID); r.ForThread.OpensThread && conversationUUID.MatchString(parent) {
 		return refuse(codeThreadNeedsParent, "Your thread with the person needs its parent, the thread that you were started for: --parent %s; nothing was sent", parent)
 	}
-	own := firstNonEmpty(strings.TrimSpace(r.ParentInstance), strings.TrimSpace(r.SpawnedBy.Instance))
+	own := r.ownCoordinator()
 	if own == "" {
 		return threadNeedsParentRefusal(coordinators)
 	}
@@ -294,7 +302,11 @@ type tiedAgent struct {
 type statusRow struct {
 	Instance  string `json:"instance"`
 	LiveState string `json:"liveState"`
-	ForThread *struct {
+	// Agent is the name of its soul, and TopLevelThreads that soul's
+	// `threads.topLevel`: nil when the soul has no such key.
+	Agent           string `json:"agent"`
+	TopLevelThreads *bool  `json:"topLevelThreads"`
+	ForThread       *struct {
 		ConversationID string `json:"conversationId"`
 	} `json:"forThread"`
 	// Retire and RetirePending are there while a retire of the agent runs, or

@@ -251,6 +251,22 @@ export function lastOf(answer) {
 }
 /** The card of the thread, as the agent gets it after the mail. */
 export const cardNotice = (text) => `<channel source="aweb" type="channel" notice="thread_card">\n${wrapped(text.trim())}\n</channel>`;
+/** The longest that a turn on a mail that carries a message of the person waits for whose words it has. */
+export const PASSED_WAIT_MS = 5000;
+/** Whether a mail carries a message of the person on, by its sender's signed act (docs/mail-and-chat.md,
+ *  "A message that is passed on"). Only of a verified one: whose words it has, the client checks. */
+export const carriesWords = (awakening) => awakening?.kind === "mail" && awakening.meta.thread_act === "pass" && awakening.meta.verified === "true" && UUID.test(awakening.meta.message_id ?? "");
+/** What the client says of the words that the mail carries, from its answer (`aweb mail show --message-id
+ *  <id> --json`): `text`, its line for the agent, and `back`, the person's thread that the message came
+ *  back to, or null. With no answer the line says how to read it. */
+export function passedOf(answer, messageId) {
+  let words;
+  try { [{ passed: words }] = JSON.parse(answer).messages; } catch { /* no answer */ }
+  if (typeof words?.text !== "string" || !words.text.trim()) return { text: `Whose words this mail carries was not read in time. ${CLIENT} mail show --message-id ${messageId} says it.`, back: null };
+  return { text: words.text.trim(), back: words.came_back === true && UUID.test(words.conversation_id ?? "") ? words.conversation_id : null };
+}
+/** Whose words the mail carries, as the agent gets it after the mail. */
+export const passedNotice = (text) => `<channel source="aweb" type="channel" notice="passed_words">\n${wrapped(text)}\n</channel>`;
 /** The one line at the end of a turn after which nothing is owed in its thread. */
 export const closesNotice = (conversationId) => `<channel source="aweb" type="channel" notice="thread_closes" conversation_id="${conversationId}">\nThis thread closes now. To keep it, ask a question or name its Task.\n</channel>`;
 /** What the card says at a turn's end: "off" where threads do not close by themselves, "closes" when
@@ -979,7 +995,7 @@ const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (error)
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, askRetryMs = ASK_RETRY_MS, echoWaitMs = ECHO_WAIT_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS, cardWaitMs = CARD_WAIT_MS, readAgainWaitMs = READ_AGAIN_WAIT_MS, rulesLookMs = RULES_LOOK_MS, linesLookMs = LINES_LOOK_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, askRetryMs = ASK_RETRY_MS, echoWaitMs = ECHO_WAIT_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS, cardWaitMs = CARD_WAIT_MS, passedWaitMs = PASSED_WAIT_MS, readAgainWaitMs = READ_AGAIN_WAIT_MS, rulesLookMs = RULES_LOOK_MS, linesLookMs = LINES_LOOK_MS }) {
   const closing = threadsClose(cwd), posts = mayPost(cwd), launch = readBridgeArgs(argv, { closing, posts });
   // Only the bridge's own state lines carry the mark (runClient's `bridgeLine`).
   env = Object.fromEntries(Object.entries(env).filter(([name]) => name !== BRIDGE_SEND_ENV));
@@ -1067,31 +1083,42 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (!beside) clientRuns = told;
       return run;
     };
-    // The card of a thread, in a run of its own beside the client's runs: a slow read holds no mail
+    // What a turn starts with, in a run of its own beside the client's runs: a slow read holds no mail
     // back. Resolves with the client's answer, or null when it failed, came after `waitMs`, or the
-    // bridge ended before it (cardReads).
-    const cardReads = new Set();
-    const readCard = (conversationId, within, waitMs) => new Promise((resolve) => {
+    // bridge ended before it (startReads). `what` is it for the log.
+    const startReads = new Set();
+    const readForTurn = (args, what, waitMs) => new Promise((resolve) => {
       let child;
-      try { child = spawnChild(seat.client, clientArgs(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId]), { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { say(`the card of ${conversationId} was not read: ${oneLine(error.message)}`); return resolve(null); }
+      try { child = spawnChild(seat.client, clientArgs(args), { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { say(`${what} was not read: ${oneLine(error.message)}`); return resolve(null); }
       let diagnostic = "", bytes = 0, settled = false;
       const out = [];
       const done = (answer, why) => {
         if (settled) return;
         settled = true;
         clearTimer(timer);
-        cardReads.delete(stop);
-        if (why) say(`the card of ${conversationId} was not read: ${why}`);
+        startReads.delete(stop);
+        if (why) say(`${what} was not read: ${why}`);
         resolve(answer);
       };
       const stop = (why) => { done(null, why); child.kill("SIGKILL"); };
-      cardReads.add(stop);
+      startReads.add(stop);
       const timer = setTimer(() => stop(`no answer in ${waitMs / 1000} s`), waitMs);
       child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
       child.stdout.on("data", (chunk) => { bytes += chunk.length; if (bytes <= SHOW_MAX_BYTES) out.push(chunk); });
       child.once("error", (error) => done(null, oneLine(error.message)));
       child.once("close", (code) => (code === 0 && bytes <= SHOW_MAX_BYTES ? done(Buffer.concat(out).toString("utf8")) : done(null, oneLine(diagnostic) || "no diagnostic")));
     });
+    const readCard = (conversationId, within, waitMs) => readForTurn(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId], `the card of ${conversationId}`, waitMs);
+    // Whose words a mail carries. A message that came back is said to be back in its thread first, so that
+    // what the agent then writes there comes after that line and answers it. A line that did not go leaves
+    // the thread as it was: the agent has the message, and the thread stays open. A card
+    // of that thread that was read before does not have the message, and closes nothing.
+    const readPassed = async ({ meta: { message_id: id } }) => {
+      const { text, back } = passedOf(await readForTurn(["mail", "show", `--message-id=${id}`, "--json"], `whose words mail ${id} carries`, passedWaitMs), id);
+      if (back && threadsClose(cwd)) dropGates(back, "has a message that came back");
+      if (back && !ended && !stopping) await runClient(["thread", "pass", id, "--to-thread", back], `saying in the thread ${back} that its message came back`);
+      return text;
+    };
 
     // ---- drafts: one client for all of them, a line each ----
     let drafter = null, drafterStarted = 0;
@@ -1180,15 +1207,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (lines.kept.length) keepTyped();
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId, threadsClose(cwd));
-      if (thread) {
-        for (const waits of gates) if (waits.thread === thread) waits.late = true;
-        // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
-        for (let i = turns.length - 1; i >= 0; i--) {
-          if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} has a new turn: its extra turn is dropped`); turns.splice(i, 1); }
-        }
-      }
+      // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
+      if (thread) dropGates(thread, "has a new turn");
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
-      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), card: "", ready: true, given: false, taken: false, passed: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
+      current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), card: "", words: "", ready: true, given: false, taken: false, passed: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       say(current.label);
       // With a mail of the person goes the card of its thread, where threads close by themselves: the one of
       // the last turn's end, or, when there is none, one that is read now. So a turn reads one card, at its end.
@@ -1199,6 +1221,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         if (!reads.card) waits.push(readCard(thread, CARD_WITHIN, cardWaitMs).then((answer) => { reads.card = startOf(answer); }));
         briefs.delete(thread);
       }
+      // With a mail that carries a message of the person goes whose words these are.
+      if (carriesWords(turn.awakening) && !reads.short) waits.push(readPassed(turn.awakening).then((text) => { reads.words = passedNotice(text); }));
       if (waits.some(Boolean)) {
         reads.ready = false;
         Promise.all(waits).then(() => { reads.ready = true; give(); });
@@ -1227,7 +1251,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (lines) { current.lines = lines; say("the coordinators' channel has new lines: they are at the top of this turn"); }
       if (current.asks) channelLines.woke();
       const top = lines ? `${linesNotice(lines, current.asks)}${current.asks ? "" : "\n\n"}` : "";
-      toClaude(`${rules ? rulesNotice(rules.text) : ""}${top}${current.input}${current.card && `\n${cardNotice(current.card)}`}`, current.uuid);
+      toClaude(`${rules ? rulesNotice(rules.text) : ""}${top}${current.input}${current.words && `\n${current.words}`}${current.card && `\n${cardNotice(current.card)}`}`, current.uuid);
       waitForEcho();
     };
     // Claude echoed the message: it took it, and the turn starts here. From here a later start of
@@ -1390,7 +1414,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // ---- a thread's state (U3, U4): a state line is a mail into the thread's conversation, never
     // a reply, and goes in the client's order, so a reply comes after every working line before it.
     // A send that fails is said on the terminal and not tried again. ----
-    // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since.
+    // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since,
+    // or a message came back to it (readPassed).
     const gates = new Set();
     const sendState = (conversationId, line, what) => {
       return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", BODY], what, { bridgeLine: true, body: `${line}\n` }).then((result) => {
@@ -1414,6 +1439,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       tick();
     };
     const stopWorking = (turn) => { if (turn?.workingTimer) { clearTimer(turn.workingTimer); turn.workingTimer = null; } };
+    // What a gate of the thread read is old now: one that still reads gives way, and an extra turn that waits goes.
+    const dropGates = (thread, why) => {
+      for (const waits of gates) if (waits.thread === thread) waits.late = true;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} ${why}: its extra turn is dropped`); turns.splice(i, 1); }
+      }
+    };
     const gateGivesWay = (thread, own) => {
       const closing = threadsClose(cwd), onThread = (waiting) => (waiting.thread ?? threadOfTurn(waiting.awakening, humanId, closing)) === thread;
       if (!own.late && current?.thread !== thread && !turns.some(onThread)) return false;
@@ -2374,7 +2406,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const timer of [channelTimer, typedTimer, holdTimer, rulesTimer, linesTimer, current?.timer, current?.workingTimer, echoTimer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
       // A reply that waits for its next try is kept in the home, and not tried again.
       for (const done of [...replyWaits]) done(false);
-      for (const stop of [...cardReads]) stop("the bridge ends");
+      for (const stop of [...startReads]) stop("the bridge ends");
       for (const child of besideRuns) child.kill("SIGKILL");
       typedLines.close();
       stopChild(channel);

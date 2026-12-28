@@ -645,7 +645,8 @@ field), which are no act; and threads of those mails. Each question of a thread
 has `answers`, one for each part, or null: an answer counts only when it has one
 entry for each question and each choice is that question's, by its number and
 its words; an answer in the v2 form does not close a v3 ask, nor the reverse;
-`update` changes nothing. See
+an `update` counts as a plain mail of its sender, so the agent's closes no
+question, and one that the person signed closes a v1 question. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Several questions in one mail".
 
 ### `thread-line-v1.json`

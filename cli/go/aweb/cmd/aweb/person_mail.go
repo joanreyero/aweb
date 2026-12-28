@@ -94,6 +94,15 @@ func (mail personMail) refuseActInARun(ctx context.Context, c messaging) error {
 			return errReadingSeat
 		}
 		return refuse("act_not_signed_in_a_run", "A permanent agent can't send news with this command yet. Send it as an ordinary mail: aweb mail send --conversation-id %s --body \"...\"", mail.conversationID)
+	case mail.act.Act == awid.ThreadPass:
+		// No custody signs a pass either.
+		if c.Home.State != standinghome.StateGrantSeat {
+			return nil
+		}
+		if c.readsAsPerson() {
+			return errReadingSeat
+		}
+		return refuse("act_not_signed_in_a_run", "A permanent agent can't pass a message of the person on yet. Answer it where it is, and say there where the work goes on: aweb mail reply %s --body \"...\"", mail.act.Message)
 	}
 	return refuseActInARun(ctx, c, "send a question with choices", func() string {
 		return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
@@ -126,6 +135,13 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		return fail(err)
 	}
 	defer c.Close()
+	return mail.send(ctx, c, who, mailSelectionOf(cmd))
+}
+
+// send sends mail as c, the agent of the mailbox selection, whose person is
+// who's (agentsPerson).
+func (mail personMail) send(ctx context.Context, c messaging, who whoAnswer, selection mailSelection) (threadActAnswer, error) {
+	fail := func(err error) (threadActAnswer, error) { return threadActAnswer{}, err }
 	person, into := *who.HumanID, mail.conversationID
 	if into == "" {
 		into = unknownConversation
@@ -177,7 +193,7 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		}
 	}
 	return sendThreadActWithLines(ctx, c, req, func(send mailRequestSender) (*awid.SendMessageResponse, []string, error) {
-		again := sendAgain{mailbox: mailSelectionOf(cmd).flags(), asked: mail.asked, noText: mail.noText}
+		again := sendAgain{mailbox: selection.flags(), asked: mail.asked, noText: mail.noText}
 		if mail.line.name != "" && body != mail.line.body {
 			return sendMailAfterLine(c, send, req, mail.line, again)
 		}

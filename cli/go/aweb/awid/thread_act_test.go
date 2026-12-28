@@ -104,8 +104,8 @@ func TestThreadActV3Vectors(t *testing.T) {
 		t.Errorf("an answer of nothing is written as %s", raw)
 	}
 	read := checkActVectors(t, "../../../../docs/vectors/thread-act-v3.json")
-	if read["ask v3"] != 2 || read["answer v0"] < 8 || read[ThreadUpdate+" v0"] != 1 {
-		t.Fatalf("acts read %v; want asks of several questions, answers to them and an update", read)
+	if read["ask v3"] != 2 || read["answer v0"] < 8 || read[ThreadUpdate+" v0"] != 2 {
+		t.Fatalf("acts read %v; want asks of several questions, answers to them, and an update of each party", read)
 	}
 }
 

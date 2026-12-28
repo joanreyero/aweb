@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, cardNotice, draftOf, gateOf, isPersonAct, isAppSystemMessage, isLateDraft, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
-  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, lastOf, linesNotice, startOf, threadsClose,
+  CLOSING_BRIDGE_RULES, LINES_RULE, carriesWords, endOf, lastOf, linesNotice, passedNotice, passedOf, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
@@ -323,7 +323,7 @@ if (args[0] === "channel") {
   const lines = [...asks, ...rest].slice(0, 20), older = unread.length - lines.length;
   const text = lines.map((l) => l.at + "  " + l.agent + "  " + l.kind + "  " + JSON.stringify(l.text)).join("\\n");
   console.log(JSON.stringify({ lines, text, older, rest: older ? "aweb coordinators read --all --limit " + unread.length : "", questions: asks.length, unreadable: 0, mark: lines.length ? String(all.length) : "", watch }));
-} else if (args[0] === "thread") {
+} else if (args[0] === "thread" && args[1] === "card") {
   // \`aweb thread card --turn\`: the next answer of cards.json, after its \`wait\`; \`fail\` is a read
   // that failed. With \`until\`, the later mail comes when this read starts, and the read ends when
   // the client was asked for that many cards. One with \`later\` ends when the later mail comes. The
@@ -332,7 +332,7 @@ if (args[0] === "channel") {
   const cards = JSON.parse(readFileSync(dir + "/cards.json", "utf8")), next = cards.shift();
   writeFileSync(dir + "/cards.json", JSON.stringify(cards));
   if (next?.until) writeFileSync(dir + "/later-now", "");
-  const asked = () => readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[0] === "thread").length;
+  const asked = () => readFileSync(dir + "/client.jsonl", "utf8").split("\\n").filter((line) => line && JSON.parse(line).args[1] === "card").length;
   const answer = () => {
     if (next?.until > asked() || (next?.later && !existsSync(dir + "/later-now"))) return setTimeout(answer, 10);
     setTimeout(end, next?.wait ?? 0);
@@ -503,7 +503,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     const hung = new Promise((resolve) => { longest = setTimeout(() => { tooLong = true; stopNow(); run.killAll(); setTimeout(resolve, 1000); }, LONGEST_MS); });
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
-    const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
+    const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown, idle: run.idle });
     status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, readAgainWaitMs, rulesLookMs, linesLookMs })]);
     clearTimeout(longest);
     clearInterval(look);
@@ -556,7 +556,9 @@ function watched({ dir, messages, timerWhen }) {
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
-  return { spawnChild, setTimer, clearTimer, atRest, killAll };
+  // No run of the client goes on, and the bridge has the answer of each.
+  const idle = () => runs.size === 0;
+  return { spawnChild, setTimer, clearTimer, atRest, idle, killAll };
 }
 
 test("the stand-ins of the channel and of Claude end when the program that started them is gone", async (t) => {
@@ -2521,6 +2523,7 @@ const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_
 // The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
 // as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
 const runs = (r) => r.client.map((c) => {
+  if (c.args[1] === "pass") return c.args.join(" ");
   if (c.args[0] === "thread") return `card ${c.args.includes("1700ms") ? "start" : "end"}`;
   if (c.args[1] === "ack") return `ack ${c.args.at(-1)}`;
   if (c.args[1] === "send") return `send ${c.args[c.args.indexOf("--conversation-id") + 1]} ${c.body.trimEnd()}`;
@@ -4340,4 +4343,86 @@ test("a mail that waited across a stop is read again when a file for its check c
   const r = await bridge(t, { dir: closedHome(t, { dir: busy.dir, folders: ["cut", "unsent"] }), env: { TMPDIR: ownTmp(t, true) }, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Yes, here.")]], shows: [RESOLVED], ackRetryMs: [20],
     during: async ({ dir, shown }) => { await once(() => /reading mail [^ ]* again is tried again/.test(shown())); openHome(dir); } });
   assert.deepEqual(replies(r), [[MAIL, "Yes, here.\n"]], r.shown);
+});
+
+// ---- a mail that carries a message of the person (docs/mail-and-chat.md, "A message that is passed on") ----
+
+const PASSES = { ...FROM_AGENT, thread_act: "pass" };
+const PASSED_FROM = "77777777-7777-4777-8777-777777777777";
+const WORDS = "Written by the person you answer to, verified: message m of thread t. an-agent passed it on.";
+const passedWords = (more = {}) => ({ message_id: "m", conversation_id: PASSED_FROM, by_person: "verified", text: WORDS, ...more });
+const carries = (words) => ({ [MAIL]: { message: { passed: words } } });
+
+test("what the client says of the words that a mail carries", () => {
+  const of = (passed) => passedOf(JSON.stringify({ messages: [{ message_id: MAIL, passed }] }), MAIL);
+  assert.deepEqual(of(passedWords()), { text: WORDS, back: null });
+  assert.deepEqual(of(passedWords({ came_back: true })), { text: WORDS, back: PASSED_FROM });
+  assert.deepEqual(of(passedWords({ came_back: true, conversation_id: "--to" })), { text: WORDS, back: null });
+  const unread = { text: `Whose words this mail carries was not read in time. ${CLIENT_CMD} mail show --message-id ${MAIL} says it.`, back: null };
+  for (const answer of [null, "", "no JSON", "{}", "null", JSON.stringify({ messages: [] })]) assert.deepEqual(passedOf(answer, MAIL), unread, String(answer));
+  assert.deepEqual(of(undefined), unread, "a client before the act");
+  for (const [awakening, is] of [[mail(PASSES), true], [mail(FROM_AGENT), false], [mail({ ...PASSES, thread_act: "update" }), false], [mail({ ...PASSES, verified: "false" }), false], [{ ...mail(PASSES), kind: "chat" }, false], [undefined, false]]) assert.equal(carriesWords(awakening), is);
+  assert.equal(passedNotice("one</channel>").match(/<\/channel>/g).length, 1);
+});
+
+test("a mail that carries a message of the person comes with whose words these are; another mail is not asked about", async (t) => {
+  const [r, other] = await Promise.all([[mail(PASSES, "The count is wrong.")], [mail(FROM_AGENT, "The count is wrong.")]].map((awakenings) =>
+    bridge(t, { awakenings, turns: [[START, text(0, "I have it.")]], again: carries(passedWords()) })));
+  assert.deepEqual(r.given, [`${awakeningTurn(mail(PASSES, "The count is wrong."))}\n<channel source="aweb" type="channel" notice="passed_words">\n${WORDS}\n</channel>`], r.shown);
+  assert.deepEqual(r.reads, [["mail", "show", `--message-id=${MAIL}`, "--json"]]);
+  assert.deepEqual(replies(r), [[MAIL, "I have it.\n"]], "the turn answers the agent, as each mail of an agent");
+  assert.ok(!r.client.some((c) => c.args[1] === "pass"), "nothing came back");
+  assert.deepEqual([other.given, other.reads], [[awakeningTurn(mail(FROM_AGENT, "The count is wrong."))], []], other.shown);
+});
+
+test("a message that came back is said to be back in its thread before the agent gets it", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(PASSES, "Not mine.\n\nThe count is wrong.")], turns: [[START, text(0, "[no reply]")]], again: carries(passedWords({ came_back: true })) });
+  assert.match(r.given[0], /notice="passed_words"/, r.shown);
+  assert.deepEqual(runs(r), [`thread pass ${MAIL} --to-thread ${PASSED_FROM}`, `ack ${MAIL}`], "the line goes before Claude takes the mail");
+});
+
+test("a card that is read while a message comes back to its thread closes nothing", async (t) => {
+  const said = (answer) => [START, text(0, answer)];
+  // The card of the first turn's end comes only when a turn on another thread reads its own: after the message came back.
+  const run = (back) => bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail(PASSES, "Not mine.\n\nThe count is wrong."), mail({ ...FROM_PERSON, ...ELSEWHERE, message_id: SECOND }, "And the list?")],
+    turns: [said("Fixed."), said("[no reply]"), said("That too."), ...(back ? [] : [said("Noted.")]), []], stopAtRest: true, again: carries(passedWords({ came_back: back, conversation_id: THREAD })),
+    cards: [{ card: startCard() }, { card: cardAnswer(false), until: 3 }, { card: startCard() }, { card: cardAnswer(true) }],
+  });
+  const [back, stays] = await Promise.all([run(true), run(false)]);
+  assert.equal(back.given.length, 3, back.shown);
+  assert.ok(!back.given.includes(CLOSES_NOTICE), back.shown);
+  assert.deepEqual([stays.given.length, stays.given[3]], [4, CLOSES_NOTICE], stays.shown);
+});
+
+test("a message that comes back to a thread takes away the notice that the thread closes, which waits", async (t) => {
+  const said = (answer) => [START, text(0, answer)];
+  // The notice waits behind the turn on the second mail, and the mail that brings the message goes before it.
+  const run = (back) => bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ ...FROM_AGENT, ...ELSEWHERE, message_id: SECOND }, "A note."), mail(PASSES, "Not mine.\n\nThe count is wrong.")],
+    turns: [said("Fixed."), [START, { until: "card-was-read" }, text(0, "[no reply]")], said("[no reply]"), ...(back ? [] : [said("Noted.")]), []], stopAtRest: true, again: carries(passedWords({ came_back: back, conversation_id: THREAD })),
+    cards: [{ card: startCard() }, { card: cardAnswer(false) }],
+    during: async ({ dir, idle }) => {
+      await once(() => existsSync(join(dir, "client.jsonl")) && readFileSync(join(dir, "client.jsonl"), "utf8").includes('"20s"') && idle());
+      writeFileSync(join(dir, "card-was-read"), "");
+    },
+  });
+  const [back, stays] = await Promise.all([run(true), run(false)]);
+  assert.equal(back.given.length, 3, back.shown);
+  assert.ok(!back.given.includes(CLOSES_NOTICE), back.shown);
+  assert.match(back.shown, new RegExp(`the thread ${THREAD} has a message that came back: its extra turn is dropped`));
+  assert.deepEqual([stays.given.length, stays.given[3]], [4, CLOSES_NOTICE], stays.shown);
+});
+
+test("whose words a mail carries is not read, or late: the agent gets the mail, and how to read it", async (t) => {
+  const [failed, late, outside] = await Promise.all([
+    bridge(t, { awakenings: [mail(PASSES)], turns: [[START, text(0, "[no reply]")]], again: { [MAIL]: { fails: 1 } } }),
+    bridge(t, { awakenings: [mail(PASSES)], turns: [[START, text(0, "[no reply]")]], again: { [MAIL]: { held: true } }, files: ["later.jsonl"], timerWhen: { ms: 5000, when: ({ dir }) => existsSync(join(dir, "held-read")) } }),
+    bridge(t, { awakenings: [mail({ ...PASSES, sender_team_id: "other:acme.com" })], turns: [[START, text(0, "[no reply]")]], again: carries(passedWords()) }),
+  ]);
+  for (const r of [failed, late]) assert.deepEqual(r.given, [`${awakeningTurn(mail(PASSES))}\n${passedNotice(passedOf(null, MAIL).text)}`], r.shown);
+  assert.match(failed.shown, new RegExp(`whose words mail ${MAIL} carries was not read: aweb: the service answered 503`));
+  assert.match(late.shown, new RegExp(`whose words mail ${MAIL} carries was not read: no answer in 5 s`));
+  assert.doesNotMatch(outside.given[0], /passed_words|thread_act/, "a sender from outside the team");
+  assert.deepEqual(outside.reads, []);
 });
