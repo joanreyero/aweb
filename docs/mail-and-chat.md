@@ -1067,11 +1067,13 @@ order, and from signed content alone:
 - Before a question has been asked, a resolution or reopen must name both
   parties in its signed payload. The participant-authorized conversation
   index supplies the two native participant IDs. Verified ordinary mail must
-  corroborate that exact pair. Missing or contradictory evidence leaves
-  ordinary thread state unavailable. With a closed question, its asker and
-  addressee are the parties. An ordinary reply leaves the resolution as it
-  was. Earlier clients display these acts as mail and ignore resolve and
-  reopen in a thread with no question.
+  corroborate that exact pair. An encrypted mail does so by the sender and the
+  one recipient of its envelope, when the client verified the envelope and
+  opened the mail; its text and its row name nobody. Missing or contradictory
+  evidence leaves ordinary thread state unavailable. With a closed question,
+  its asker and addressee are the parties. An ordinary reply leaves the
+  resolution as it was. Earlier clients display these acts as mail and ignore
+  resolve and reopen in a thread with no question.
 - Nothing of it is kept: it is worked out again at each read. Verification is
   against the sender's current key, so once a participant's key changes, an act
   signed with the old one leaves the state unknown.

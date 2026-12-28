@@ -1,0 +1,1 @@
+- A thread of only encrypted mail has a state: `aweb mail show --json` and `aweb mail threads --state --json` take its two parties from the envelopes that the client verified. An envelope that does not verify, or a mail that cannot be opened, names nobody. Thread actions in an encrypted thread are refused as before.

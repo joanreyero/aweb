@@ -163,7 +163,7 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 		act := stateActOf(message)
 		if act == nil {
 			if len(state.Questions) == 0 {
-				if sender, recipient := message.SignedMailParties(); sender != "" && recipient != "" && sender != recipient {
+				if sender, recipient := threadWitness(message); sender != "" && recipient != "" && sender != recipient {
 					if binding == [2]string{sender, recipient} || binding == [2]string{recipient, sender} {
 						state.parties = binding
 					} else {
@@ -658,7 +658,7 @@ func findThreadParticipants(ctx context.Context, c messaging, conversationID str
 			}
 			continue
 		}
-		sender, recipient := message.SignedMailParties()
+		sender, recipient := threadWitness(message)
 		switch {
 		case sender == self && recipient != self:
 			peer = recipient

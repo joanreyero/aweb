@@ -66,14 +66,8 @@ func signedParentParties(message awid.InboxMessage) (sender, recipient string) {
 		(message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial) {
 		return "", ""
 	}
-	if envelope := message.Encrypted; envelope != nil {
-		if envelope.Kind != "mail" || envelope.MessageID != message.MessageID ||
-			envelope.ConversationID != message.ConversationID || envelope.From.DID != message.FromDID ||
-			envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
-			return "", ""
-		}
-		to := envelope.Recipients[0]
-		return firstNonEmpty(envelope.From.StableID, envelope.From.DID), firstNonEmpty(to.StableID, to.DID)
+	if message.Encrypted != nil {
+		return verifiedEnvelopeParties(message)
 	}
 	var payload struct {
 		Body string `json:"body"`
@@ -679,6 +673,35 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 		return nil, linesNotSent(err, req, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s", resp.MessageID, resp.ConversationID), []threadLine{{name: "parent", body: parentReq.Body, messageID: parentReq.MessageID}}, false)
 	}
 	return resp, nil
+}
+
+// verifiedEnvelopeParties are the sender and the recipient that the envelope
+// of an encrypted mail names, or none. The envelope counts only when this
+// client verified its signature and opened the mail, and when it is bound to
+// this exact message, its conversation and its presented sender. What the mail
+// says inside, and what its row says beside the envelope, names nobody.
+func verifiedEnvelopeParties(message awid.InboxMessage) (sender, recipient string) {
+	envelope := message.Encrypted
+	if envelope == nil || message.DecryptError != "" ||
+		(message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial) ||
+		envelope.Kind != "mail" || envelope.MessageID != message.MessageID ||
+		envelope.ConversationID != message.ConversationID || envelope.From.DID != message.FromDID ||
+		envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
+		return "", ""
+	}
+	to := envelope.Recipients[0]
+	return firstNonEmpty(envelope.From.StableID, envelope.From.DID), firstNonEmpty(to.StableID, to.DID)
+}
+
+// threadWitness are the parties that a mail of a thread shows for the thread's
+// pair: the ones that a verified plain mail signed (SignedMailParties), or the
+// ones of an encrypted mail's verified envelope. A witness chooses no pair: it
+// only agrees with the conversation index's, or contradicts it.
+func threadWitness(message awid.InboxMessage) (sender, recipient string) {
+	if message.Encrypted != nil {
+		return verifiedEnvelopeParties(message)
+	}
+	return message.SignedMailParties()
 }
 
 type verifiedParentLine struct {

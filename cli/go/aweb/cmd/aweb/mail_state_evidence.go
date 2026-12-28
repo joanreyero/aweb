@@ -65,6 +65,9 @@ func threadStateFromSummary(item *awid.ConversationItem, self string) (state thr
 	for _, mail := range evidence {
 		switch {
 		case holds[mail.MessageID]:
+		case awid.StoredRowEncrypted(mail.ContentMode, mail.MessageVersion, mail.Encrypted):
+			// The row carries no line of an encrypted thread: it is read whole.
+			return threadState{}, false
 		case witness && stateActOf(mail) == nil:
 			witness = false
 		default:
