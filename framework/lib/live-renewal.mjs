@@ -64,11 +64,12 @@ export function runningHomes(root, io) {
 
 /** Renews running agents → `{ status, code?, agents }`. `name`: one agent; without it, every agent of the
  *  deployment that runs. `status`: "done", "nothing", "failed" (for one agent or more: the others are
- *  done) or "behind" (the agent of `name` is). A row: `{ agent, status, reason?, told?, restart?, respawn? }`
+ *  done) or "behind" (the agent of `name` is). A row: `{ agent, status, reason?, told?, restart?, respawn?, undo? }`
  *  with status "renewed", "current", "failed" or "behind" (a member capability of it stayed old: `reason`
  *  names it, and the rest is done), `told` the count of what the notice names, `restart` what only a restart
- *  brings. `behind`: the count of such rows. They do not fail a run over all agents: only a change of the
- *  workspace mends one, so a timer would fail at each run until then. */
+ *  brings, `undo: "gone"` when its last upgrade could be undone until this renewal. `behind`: the count of the
+ *  rows with that status. They do not fail a run over all agents: only a change of the workspace mends one, so a
+ *  timer would fail at each run until then. */
 export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient, busyMs = BUSY_MS, agentMs = AGENT_MS } = {}) {
   let homes;
   if (name) {
@@ -175,7 +176,7 @@ async function renewHome(ctx, root, { name, home }, opts, goOn) {
         const notice = writeNotice(home), reasons = recorded();
         const rendered = paths.some((path) => path === "AGENTS.md" || path.startsWith(SKILLS + sep));
         if (rendered) appendEvent(home, { kind: "modules-upgraded", data: { live: true, modules: [...modules, ...added, ...removed].map(({ capability, from, to }) => ({ capability, from, to })) } });
-        return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
+        return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}), ...(plan.plan.undoable ? { undo: "gone" } : {}) };
       }));
     } finally { rmSync(staged.dir, { recursive: true, force: true }); }
   } finally { plan.clean(); }

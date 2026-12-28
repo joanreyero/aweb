@@ -972,8 +972,9 @@ Its limits:
   many background commands and monitors Claude lists
   (`background_tasks_changed`), how many timers the agent set and did not delete
   (`CronCreate`, `CronDelete`), and when it asked to be woken
-  (`ScheduleWakeup`). A Claude that lists no background commands makes that
-  number unknown. While the kernel holds the next turn
+  (`ScheduleWakeup`). A command or a subagent that goes to the background with no
+  such list makes that number unknown; one that its call waits for does not count
+  (`is_backgrounded` in `task_started`). While the kernel holds the next turn
   ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
   what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
   until its turn starts. When `runner.json` cannot be written, the bridge removes

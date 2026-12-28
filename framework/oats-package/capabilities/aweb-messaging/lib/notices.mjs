@@ -155,8 +155,10 @@ export class RunnerRecord {
   line(message) {
     const { waits } = this.value, before = JSON.stringify(waits);
     if (message.type === "system" && message.subtype === "background_tasks_changed" && Array.isArray(message.tasks)) { this.lists = true; waits.background = message.tasks.length; }
-    // A Claude that starts a task and never lists its tasks: nobody knows what still runs.
-    else if (message.type === "system" && message.subtype === "task_started" && !this.lists) waits.background = null;
+    // A task that goes to the background is in a list too. With no list, nobody knows what still runs. One that its
+    // call waits for (a foreground command, a waited subagent) ends in its turn, and is in no list. (A line that does
+    // not say which of the two it is counts as one in the background.)
+    else if (message.type === "system" && message.subtype === "task_started" && message.is_backgrounded !== false && !this.lists) waits.background = null;
     else for (const part of Array.isArray(message.message?.content) ? message.message.content : []) {
       if (part.type === "tool_use" && TIMER_TOOLS.has(part.name)) this.calls.set(part.id, part);
       const call = part.type === "tool_result" ? this.calls.get(part.tool_use_id) : null;

@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart, release as releaseHold } from "./renewal-record.mjs";
+import { held as restartHolds, markStarted, QUIET_RESTART, recordStart, refuseEndedRestart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -7457,7 +7457,8 @@ function recordedSessionAbsence(home, meta, io) {
  *  `withHost: true` is a stop with the host (`oats host run` when the host stops,
  *  lib/host-run.mjs): the same stop, whose record asks for a resume and is written
  *  before the harness is signalled (recordStop), so that the home reads `lost` and
- *  the next start's sweep brings it back, also when the host is killed mid-stop. */
+ *  the next start's sweep brings it back, also when the host is killed mid-stop.
+ *  `forRestart: true` is the stop of a quiet restart, which starts the home again (lib/renewal-record.mjs). */
 export function stopInstanceSession(home, o = {}) {
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session stop needs an absolute instance home");
   requireStopGrace(o.graceMs);
@@ -7467,7 +7468,7 @@ export function stopInstanceSession(home, o = {}) {
   // into, and a holder is answered before anything is signalled (lifecycleClaimRefusals:
   // E_INSTANCE_RETIRING beside a retire, E_LIFECYCLE_BUSY beside a stop). A home that is not
   // there has no claim to take and nothing to stop: it answers as it always did.
-  const stop = () => { const answer = stopSessionClaimed(home, o); dropHold(home); return answer; };
+  const stop = () => stopSessionClaimed(home, o);
   if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
   const held = claimHomeFor("stop", basename(home), home);
   try { return stop(); } finally { releaseHomeClaim(held); }
@@ -7515,6 +7516,10 @@ function stopSessionClaimed(home, o) {
   try {
     if (retireCarried(realHome)) throw oatsError("E_INSTANCE_RETIRING", `${basename(realHome)} is being retired; nothing was stopped`);
     const s = instanceSessionTarget(realHome);
+    // Somebody's stop ends a quiet restart of the home: one at work, and one that was killed. Before
+    // the signal, so that a stop that is killed itself ends it too. A stop with the host is nobody's:
+    // the restart is finished after it.
+    if (o.forRestart !== true && o.withHost !== true) releaseHold(realHome);
     // A launch that was sent to the home's provider and never recorded: the provider stops whatever
     // it started before anything else is answered. Never "not launched" while that is not known.
     const sent = s.unsettled;
@@ -8393,6 +8398,7 @@ export function startInstanceSession(home, o = {}) {
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
   if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
   if (o.noTurn === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--no-turn goes with --continue: a start with no conversation begins with its task");
+  if (o.forRestart === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--for-restart goes with --continue: a quiet restart brings the conversation back");
   if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
   const flagName = o.continue === true ? "--continue" : "--resume";
   // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
@@ -8432,6 +8438,7 @@ function startClaimed(verb, home, o) {
   const held = claimHomeFor(verb, basename(real), real);
   try {
     refuseBesideRestart(real, o); // (it can have begun since)
+    if (o.forRestart === true) refuseEndedRestart(real);
     const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }

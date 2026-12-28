@@ -845,6 +845,19 @@ exit 1
 	}
 }
 
+func TestRefreshPlanSaysThatLiveEndsAnUndo(t *testing.T) {
+	const line = "  undo: its last refresh can be undone, until `aweb refresh dev-1 --live` brings new files\n"
+	for more, want := range map[string]bool{`,"undoable":true}`: true, `}`: false} {
+		oats, _ := scriptedOats(t, `echo '{"ok":true,"result":`+strings.TrimSuffix(movingClientPlan, "}")+more+`}'`)
+		useFramework(t, frameworktest.Write(t, oats))
+		t.Setenv("OATS_INSTANCE", "")
+		var out, errOut bytes.Buffer
+		if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 || strings.Contains(out.String(), line) != want {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+		}
+	}
+}
+
 // refreshWithCheckFailingInApply runs a refresh of a running agent whose first
 // apply is rolled back by aweb.messaging's check; replan is what the second plan
 // answers. It returns the exit code, the output and the framework calls.

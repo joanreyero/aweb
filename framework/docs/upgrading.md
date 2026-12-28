@@ -318,7 +318,9 @@ nothing new does nothing.
   baseline as it is. A renewed home counts as changed since its spawn, and its
   retire keeps a recovery copy.
 - **There is no undo.** To go back, take the change of the rules back and run
-  it again. A renewal also ends the undo of the home's last upgrade.
+  it again. A renewal also ends the undo of the home's last upgrade: a plan of an
+  upgrade says that there is one (`undoable`), and the renewal's row that it is
+  gone (`undo: "gone"`).
 - **An agent whose soul is from a package** gets the new rules of its member
   capabilities too; the soul itself stays at its recorded commit. When the
   workspace no longer offers that soul, they cannot move, and the agent is
@@ -327,7 +329,7 @@ nothing new does nothing.
   `sources unreachable: …`, and the next run catches up.
 
 The answer names each agent, `{status, code?, behind?, agents: [{agent, status,
-reason?, told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed`
+reason?, told?, restart?, respawn?, undo?}]}`. `status` is `done`, `nothing` or `failed`
 (for one agent or more: the others are done, and the exit status is 1). An agent's
 is `renewed`, `current`, `behind` or `failed`. `behind` counts the agents with that
 status. They do not fail a run over every agent, because no next run mends them; a
@@ -427,7 +429,14 @@ and Claude gets the bridge's rules for that only at a start.
   timer or a background command gets a turn, so that it can start it again.
 - **A restart that was killed** after the stop, or whose new program died, is
   finished by the next run: the hold stays in the home until a run finds the
-  program alive. A stop by hand ends it.
+  program alive. A stop with the host (`oats host run`) changes nothing of that.
+- **Somebody's stop always holds.** While the hold is in the home, only the
+  restart may stop the agent and start it again (`--for-restart` on `oats stop`
+  and `oats start --continue`, which nothing else passes). Anybody else's stop
+  removes the hold, at any moment, and with that the restart is over: its own next
+  stop or start is refused (`E_RESTART_ENDED`), also when the agent was started
+  again meanwhile. The agent is left as it is, its row says `somebody stopped it`,
+  and the run goes on with the next agent.
 - **A program that does not start stops no other agent.** The new program must
   live for some seconds before the next agent is stopped. When it does not, the
   run stops nobody else, and the next run first starts that one again. While it

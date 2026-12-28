@@ -177,9 +177,10 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree add --purpose <p> --branch <b> --base <remote-branch> [--repo <member key|clone path>] [--preview] [--json]" },
   { command: "worktree remove", operands: [], values: ["--purpose"], switches: ["--json"], refused: WORKTREE_REFUSED,
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
-  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
+  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn", "--for-restart"],
     usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--json"],
+  // --for-restart, here and on start: the two commands of a quiet restart, and nobody else's (lib/renewal-record.mjs).
+  { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--for-restart", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
   { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
     usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue [--no-turn]] [--json]" },

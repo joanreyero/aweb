@@ -10,9 +10,12 @@
  *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. The
  *                  start with the conversation marks it (`started`), and it goes when, past its time, the
  *                  program is found to run. So one that is past its time in a home where nothing runs
- *                  says that a restart died before its start, or its new program after it */
+ *                  says that a restart died before its start, or its new program after it.
+ *                  While it is there the restart may stop and start the agent (`--for-restart`). Anybody
+ *                  else's stop removes it, and that ends the restart */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { oatsError } from "./errors.mjs";
 import { noticeOf } from "./home-notices.mjs";
 import { LIVE_DIR } from "./live-swap.mjs";
 import { writeFileAtomic } from "./write-file-atomic.mjs";
@@ -121,7 +124,7 @@ export function held(home, now = Date.now()) {
   const value = read(home, "hold.json");
   return Date.parse(value?.until) > now && !value.started;
 }
-/** The restart started the program: from now a stop is somebody's, and a program that is gone died. */
+/** The restart started the program: a start by somebody else is not held back any more. */
 export function markStarted(home, at) {
   const value = read(home, "hold.json");
   if (value) write(home, "hold.json", { ...value, started: at });
@@ -132,9 +135,12 @@ export function holdOver(home, now = Date.now()) {
   const held = read(home, "hold.json");
   return held !== null && !(Date.parse(held.until) > now);
 }
-/** Somebody stopped the home: a restart that never came, or that ended, starts it no more. The restart's
- *  own stop comes inside its time and before its start, and leaves the hold. */
-export function dropHold(home) { if (!held(home)) release(home); }
+/** Refuses the restart's own stop or start (`--for-restart`) when its hold is gone: somebody stopped the agent
+ *  since, and may have started it again. The caller has the home's claim, so no stop comes after this look. */
+export function refuseEndedRestart(home) {
+  if (existsSync(join(home, LIVE_DIR, "hold.json"))) return;
+  throw oatsError("E_RESTART_ENDED", `somebody stopped ${basename(home)} after its quiet restart began, and that ended the restart; nothing was stopped or started`);
+}
 
 /** The status row's `rules` of an agent that runs:
  *    state    "current", "waiting" (it is told at its next turn), "restart" (a part of it is old until

@@ -69,6 +69,8 @@ type upgradePlanResult struct {
 	MemberDrift []struct {
 		Module string `json:"module"`
 	} `json:"memberDrift"`
+	// Undoable: the agent's last refresh can be undone now.
+	Undoable bool `json:"undoable"`
 }
 
 // upgradeKeptEntry is a module that the plan leaves as it is. NeedsRespawn marks a
@@ -411,7 +413,11 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		return append([]string{"instance", "upgrade", agent, "--members", "--plan-revision", rev, "--idempotency-key", key, "--json"}, scopeArgs()...)
 	}
 	stopArgs := func() []string {
-		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
+		base := []string{"stop", agent, "--no-recursive"}
+		if opts.quiet != nil {
+			base = append(base, "--for-restart")
+		}
+		return append(append(base, "--json"), scopeArgs()...)
 	}
 	startArgs := func(cont bool) []string {
 		base := []string{"start", agent}
@@ -420,6 +426,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			if opts.quiet != nil && !opts.quiet.Turn {
 				base = append(base, "--no-turn")
 			}
+		}
+		if opts.quiet != nil {
+			base = append(base, "--for-restart")
 		}
 		base = append(base, "--json")
 		return append(base, scopeArgs()...)
@@ -510,7 +519,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		}
 		if opts.quiet != nil {
 			opts.quiet.down = true
-			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); err != nil {
+			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); restartEnded(err) {
+				return opts.quiet.leaveStopped()
+			} else if err != nil {
 				recordStep("start", "failed", err.Error())
 				return refuse(codeRefreshContinueFailed, "%s is stopped: it could not start again with its conversation (%v), and it is never started with an empty one", agent, err)
 			}
@@ -563,7 +574,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 				return refuse(codeRefreshNothingMoves, "a restart does not bring what is old of it (%s): only a new agent gets it", strings.Join(row.Reasons, ", "))
 			}
 		}
-		if _, stopErr := runFW(stopArgs()...); stopErr != nil {
+		if _, stopErr := runFW(stopArgs()...); restartEnded(stopErr) {
+			return opts.quiet.leaveStopped()
+		} else if stopErr != nil {
 			if opts.quiet != nil {
 				releaseHold(runFW, agent, scopeArgs())
 			}
@@ -984,6 +997,9 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	fmt.Fprintf(out, "refresh plan %s (%s):\n", agent, p.PlanRevision)
 	if behind != "" {
 		fmt.Fprintf(out, "  = behind: %s\n", behind)
+	}
+	if p.Undoable {
+		fmt.Fprintf(out, "  undo: its last refresh can be undone, until `aweb refresh %s --live` brings new files\n", agent)
 	}
 	defer writeKept()
 	for _, m := range p.Modules {

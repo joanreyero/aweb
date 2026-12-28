@@ -196,6 +196,31 @@ test("a Claude that does not list its background commands: after the first, nobo
   assert.equal(readRunner(dir).waits.background, null);
 });
 
+// The lines of Claude Code 2.1.355 for a foreground command, a subagent that its call waits for with a command of its
+// own, and a background command, as recorded (without the fields that say nothing here).
+const started = (task_id, task_type, is_backgrounded, more = {}) => ({ type: "system", subtype: "task_started", task_id, task_type, is_backgrounded, ...more });
+const notified = (task_id) => ({ type: "system", subtype: "task_notification", task_id, status: "completed" });
+
+test("a task that its call waits for is not in the background: with no list there is none", (t) => {
+  const dir = home(t), runner = new RunnerRecord(dir, say), background = () => readRunner(dir).waits.background;
+  for (const line of [
+    started("bcu01elot", "local_bash", false), notified("bcu01elot"),
+    started("ad1419f0f45e28988", "local_agent", false, { subagent_type: "general-purpose" }),
+    started("bincqnvip", "local_bash", false, { owned_by_subagent: true, parent_task_id: "ad1419f0f45e28988" }), notified("bincqnvip"), notified("ad1419f0f45e28988"),
+  ]) { runner.line(line); assert.equal(background(), 0, JSON.stringify(line)); }
+  // One in the background: unknown until its list, which Claude Code writes just before this line.
+  runner.line(started("b308zj5z1", "local_bash", true));
+  assert.equal(background(), null);
+  runner.line(started("bcu01elo2", "local_bash", false));
+  assert.equal(background(), null, "a foreground command says nothing of the other");
+  runner.line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b308zj5z1", task_type: "local_bash" }] });
+  assert.equal(background(), 1);
+  runner.line(started("b308zj5z2", "local_bash", true));
+  assert.equal(background(), 1, "from the first list on, the lists say it");
+  runner.line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  assert.equal(background(), 0);
+});
+
 test("while the kernel holds the next turn none starts, and a turn that runs is seen by the kernel", (t) => {
   const dir = home(t);
   let now = NOW;
