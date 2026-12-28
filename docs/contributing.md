@@ -183,7 +183,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | Check (scenario 14) | Covered by |
   |---|---|
   | An open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is | `TestThreadCardOnTheService` (`thread_card_test.go`) |
-  | Where threads close by themselves: an agent's resolve, waiting state and idle state in a thread with its person are refused with what is owed, a start for a closed thread is refused, and the thread closes when nothing is owed | `TestThreadsCloseOnTheService` (`threads_close_test.go`) |
+  | A card and a resolve say with the counts that they keep what they say by whole reads, over many made-up threads, and read an unchanged thread one time | `TestKeptCountsSayWhatWholeReadsSay` (`threads_kept_compare_test.go`), `TestACardReadsAnUnchangedThreadOneTime` (`threads_kept_test.go`) |
+  | Where threads close by themselves: an agent's resolve, waiting state and idle state in a thread with its person are refused, a start for a closed thread is refused, and the thread closes when nothing is owed | `TestThreadsCloseOnTheService` (`threads_close_test.go`) |
   | There, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes | `TestStreamBridgeWhereThreadsCloseOnTheRealStack` (`stream_bridge_closing_test.go`) |
 
   | Check (scenario 15) | Covered by |
