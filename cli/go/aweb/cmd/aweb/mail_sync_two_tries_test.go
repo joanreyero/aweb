@@ -66,6 +66,27 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 			t.Fatalf("Bob has %d mails with the words %q, and %d with the ID %s; want one", byWords, body, byID, messageID)
 		}
 	}
+	// theServiceAnswered waits until the service itself has answered n sends
+	// since the proxy's list was emptied, and gives their statuses in order. So
+	// a late request that is lost on its way does not pass for a refused one.
+	theServiceAnswered := func(n int) []int {
+		t.Helper()
+		limit := time.After(30 * time.Second)
+		for {
+			var answers []int
+			proxy.set(func(p *idProxy) { answers = slices.Clone(p.answers) })
+			if len(answers) >= n {
+				return answers
+			}
+			select {
+			case <-limit:
+				t.Fatalf("the service answered %v; want %d answers", answers, n)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	forgetAnswers := func() { proxy.set(func(p *idProxy) { p.answers = nil }) }
+	storedThenTaken := []int{http.StatusOK, http.StatusConflict}
 	// holdFirstSend keeps the next send away from the service until the
 	// function that it gives is called. The send goes on to the service then,
 	// also when its client is gone: a request that was on its way.
@@ -116,6 +137,7 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 		old.until("synced line", lineIs("synced"))
 		fresh.until("synced line", lineIs("synced"))
 		m, body := newMessageID(t), "On two streams"
+		forgetAnswers()
 		arrived, release := holdFirstSend()
 		defer proxy.set(func(p *idProxy) { p.before = nil })
 		old.write(line("s-1", body, m))
@@ -125,6 +147,9 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 		is(answerTo(fresh, "s-1"), "sent", resultSent, m)
 		release()
 		is(answerTo(old, "s-1"), "sent", resultSentBefore, m)
+		if got := theServiceAnswered(2); !slices.Equal(got, storedThenTaken) {
+			t.Fatalf("the service answered %v; want %v", got, storedThenTaken)
+		}
 		once(body, m)
 	})
 
@@ -154,6 +179,7 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 				break
 			}
 		}
+		forgetAnswers()
 		arrived, release := holdFirstSend()
 		defer proxy.set(func(p *idProxy) { p.before = nil })
 		if _, err := io.WriteString(in, line("s-1", body, m)+"\n"); err != nil {
@@ -170,8 +196,14 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 		fresh.write(line("s-1", body, m))
 		is(answerTo(fresh, "s-1"), "sent", resultSent, m)
 		release()
-		time.Sleep(time.Second)
+		if got := theServiceAnswered(2); !slices.Equal(got, storedThenTaken) {
+			t.Fatalf("the service answered %v; want %v", got, storedThenTaken)
+		}
 		once(body, m)
+		// A try that is signed in the same second as the stored one is the same
+		// signed message: the service gives the first answer again, and the
+		// client says sent. A real later try is signed in a later second.
+		time.Sleep(1100 * time.Millisecond)
 		fresh.write(line("s-2", body, m))
 		is(answerTo(fresh, "s-2"), "sent", resultSentBefore, m)
 	})
@@ -186,6 +218,7 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 		defer proxy.set(func(p *idProxy) { p.before = nil })
 		for round := range 8 {
 			m, body, id := newMessageID(t), fmt.Sprintf("At one time, %d", round), fmt.Sprintf("s-%d", round)
+			forgetAnswers()
 			arrived, gate := make(chan struct{}, 2), make(chan struct{})
 			proxy.set(func(p *idProxy) {
 				p.before = func(r *http.Request, path string) {
@@ -202,7 +235,12 @@ func TestTwoTriesOfOneSyncSendMakeOneMail(t *testing.T) {
 			<-arrived
 			close(gate)
 			results := []any{answerTo(one, id)["result"], answerTo(two, id)["result"]}
-			t.Logf("round %d: %v", round, results)
+			answers := theServiceAnswered(2)
+			slices.Sort(answers)
+			t.Logf("round %d: %v, the service's answers %v", round, results, answers)
+			if len(answers) != 2 || answers[0] != http.StatusOK || answers[1] == http.StatusOK {
+				t.Errorf("round %d: the service answered %v; want one 200 and one refusal", round, answers)
+			}
 			if !slices.Contains(results, any(resultSent)) || !slices.Contains(results, any(resultSentBefore)) {
 				t.Errorf("round %d: %v; want one sent and one sent_before", round, results)
 			}

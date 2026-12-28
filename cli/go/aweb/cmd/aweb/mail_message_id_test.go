@@ -98,6 +98,9 @@ type idProxy struct {
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
+	// answers are the statuses of the service's own answers to the sends that
+	// were passed on, in the order in which they came.
+	answers []int
 	// hold, when set, is told each send that the service has answered, and
 	// keeps the answer until the function that it gives returns.
 	hold func() (answer func())
@@ -208,6 +211,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if send {
+		p.set(func(p *idProxy) { p.answers = append(p.answers, response.StatusCode) })
+	}
 	if send && hold != nil {
 		hold()()
 	}
