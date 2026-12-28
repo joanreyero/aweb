@@ -275,6 +275,40 @@ type refreshApplyOutput struct {
 	Receipt      json.RawMessage `json:"receipt,omitempty"`
 }
 
+// stopRow is one agent's row of the framework's answer to a stop
+// (framework/lib/instance-lifecycle.mjs applyStop). The envelope says "ok" also
+// when a program did not end: the row says it.
+type stopRow struct {
+	OK      *bool  `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// failedStop is the row of a program that was asked to end and did not, or whose
+// end is not known; nil when each one ended.
+func failedStop(raw json.RawMessage) *stopRow {
+	var answer struct {
+		Results []stopRow `json:"results"`
+	}
+	if json.Unmarshal(raw, &answer) != nil {
+		return nil
+	}
+	for i := range answer.Results {
+		row := &answer.Results[i]
+		if row.OK == nil || *row.OK {
+			continue
+		}
+		if row.Code == "" {
+			row.Code = "E_SESSION_STOP_FAILED"
+		}
+		if row.Message == "" {
+			row.Message = "the framework gave no reason"
+		}
+		return row
+	}
+	return nil
+}
+
 type statusInstanceRow struct {
 	Instance string `json:"instance"`
 	Running  *bool  `json:"running"`
@@ -577,7 +611,8 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 				return refuse(codeRefreshNothingMoves, "a restart does not bring what is old of it (%s): only a new agent gets it", strings.Join(row.Reasons, ", "))
 			}
 		}
-		if _, stopErr := runFW(stopArgs()...); restartEnded(stopErr) {
+		rawStop, stopErr := runFW(stopArgs()...)
+		if restartEnded(stopErr) {
 			return opts.quiet.leaveStopped()
 		} else if stopErr != nil {
 			if opts.quiet != nil {
@@ -591,6 +626,16 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 				return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
 			}
 			return stopErr
+		}
+		if failed := failedStop(rawStop); failed != nil {
+			recordStep("stop", "failed", failed.Message)
+			next := fmt.Sprintf("When it has ended, start %s with `aweb start %s --continue`, and refresh it again", agent, agent)
+			if opts.quiet != nil {
+				// The hold stays, for two minutes at most. The program was asked to end, and can end late: the
+				// next run then finds the hold, and starts the agent.
+				next = "The next run looks again"
+			}
+			return refuse(failed.Code, "the program of %s did not end: %s. Nothing of the agent moved, and nothing was started beside it. %s", agent, strings.TrimRight(failed.Message, "."), next)
 		}
 		stopped = true
 		recordStep("stop", "stopped", "")

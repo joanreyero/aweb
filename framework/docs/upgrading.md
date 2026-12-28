@@ -441,6 +441,9 @@ and Claude gets the bridge's rules for that only at a start.
 - **A restart that was killed** after the stop, or whose new program died, is
   finished by the next run: the hold stays in the home until a run finds the
   program alive. A stop with the host (`oats host run`) changes nothing of that.
+- **A program that does not end** at the restart's stop is left as it is:
+  nothing is moved, and nothing is started beside it. The run says which program
+  runs on. When it ends late, a next run starts the agent.
 - **Somebody's stop always holds.** While the hold is in the home, only the
   restart may stop the agent and start it again (`--for-restart` on `oats stop`
   and `oats start --continue`, which nothing else passes). Anybody else's stop

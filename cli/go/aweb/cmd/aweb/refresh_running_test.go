@@ -302,6 +302,32 @@ func TestRefreshWhenQuietLeavesTheAgentThatAnotherCommandHas(t *testing.T) {
 	}
 }
 
+// notEnded is the framework's answer to a stop whose program runs on: the
+// envelope says "ok", and the row does not.
+const notEnded = `{"ok":true,"result":{"action":"stop","ok":false,"results":[{"instance":"dev-1","ok":false,"code":"E_SESSION_STOP_FAILED","message":"dev-1 was asked to stop (SIGTERM to claude pid 4711) and is still running after 20284 ms; nothing was escalated","stillRunning":[4711]}]}}`
+
+func TestRefreshWhenQuietStartsNothingBesideAProgramThatDidNotEnd(t *testing.T) {
+	first, second := dueRow("dev-1", ""), dueRow("dev-2", "")
+	logPath := restingOats(t, map[string]string{
+		"instance upgrade":        `{"ok":true,"result":` + planOf(movedRules) + `}`,
+		"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
+		"stop dev-1": notEnded,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+	if code != 1 || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "claude pid 4711") || strings.Contains(doc.Agents[0].Reason, "it is stopped") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	if doc.Agents[1].Status != "restarted" {
+		t.Fatalf("the next agent: %+v", doc.Agents[1])
+	}
+	// Its hold stays: when the program ends late, the next run finds the hold and starts the agent.
+	for _, call := range calls(t, logPath) {
+		if strings.HasPrefix(call, "start dev-1") || strings.HasPrefix(call, "instance upgrade dev-1 --members --plan-revision") || strings.HasPrefix(call, "instance rest dev-1 --release") {
+			t.Fatalf("calls %q", call)
+		}
+	}
+}
+
 func TestRefreshWhenQuietPlansAgainWhenAPlanMovedBeforeTheStop(t *testing.T) {
 	logPath := restingOats(t, map[string]string{
 		"instance rest dev-1":                                restRows(dueRow("dev-1", "")),

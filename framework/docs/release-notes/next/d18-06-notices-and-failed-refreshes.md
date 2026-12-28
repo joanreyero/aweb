@@ -10,3 +10,10 @@
   background command of the agent ended. Now it names those that the stream
   bridge knew: what each is, a timer's time, and the first words of its prompt
   ([The quiet restart](../upgrading.md#the-quiet-restart)).
+- **A refresh starts nothing beside a program that did not end.** `oats stop
+  --json` says in a row that a program ran on, and `aweb refresh` read only that
+  the command itself went well: it said "stopped", went on, and ended with an
+  error of the upgrade; with `--when-quiet` it said that the agent was stopped.
+  Now it names the program that runs on, and moves and starts nothing. The form
+  of `oats stop --json` is as it was
+  ([The quiet restart](../upgrading.md#the-quiet-restart)).

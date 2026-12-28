@@ -536,6 +536,30 @@ exit 1
 	}
 }
 
+func TestRefreshStartsNothingBesideAProgramThatDidNotEnd(t *testing.T) {
+	for name, upgrade := range map[string]string{
+		"planned before the stop":     `{"ok":true,"result":` + planOf(movedRules) + `}`,
+		"planned only when it stands": `{"ok":false,"error":{"code":"E_SESSION_RUNNING","message":"dev-1 is running"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logPath := restingOats(t, map[string]string{"instance upgrade": upgrade, "stop": notEnded})
+			var out, errOut bytes.Buffer
+			code := runCLI([]string{"--json", "refresh", "dev-1"}, &out, &errOut)
+			var env cliErrorEnvelope
+			if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+				t.Fatalf("exit %d, %q: %v", code, out.String(), err)
+			}
+			if code == 0 || env.Error.Code != "E_SESSION_STOP_FAILED" || !strings.Contains(env.Error.Message, "claude pid 4711") || !strings.Contains(env.Error.Message, "`aweb start dev-1 --continue`") {
+				t.Fatalf("exit %d, %+v", code, env.Error)
+			}
+			got := calls(t, logPath)
+			if last := got[len(got)-1]; last != "stop dev-1 --no-recursive" {
+				t.Fatalf("calls %q", got)
+			}
+		})
+	}
+}
+
 func TestRefreshJSONOutput(t *testing.T) {
 	oats, logPath := scriptedOats(t, `
 case "$1 $2" in
