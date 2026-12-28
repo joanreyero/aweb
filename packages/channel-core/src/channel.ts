@@ -724,7 +724,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
         ? { type: "mail_message", message_id: messageID, ...(conversationID ? { conversation_id: conversationID } : {}) }
         : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID }
         : { type: "chat_message", ...(messageID ? { message_id: messageID } : {}), session_id: conversationID, conversation_id: conversationID };
-      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
     async unread(cursor) {
@@ -735,7 +735,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
     },
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" }),
   });
-  return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), busy } } };
+  return { aside, options: { ...options, aside: { hold: (message: HeldMessage) => aside.add(message), shown: (message: Parameters<SetAside["shown"]>[0]) => aside.shown(message), busy } } };
 }
 
 // The mail's event is told before its lane runs, so a mail that waits behind
@@ -945,6 +945,8 @@ type DispatchOptions = Omit<ChannelLoopOptions, "signal" | "log"> & {
   signal?: AbortSignal;
   aside?: {
     hold(message: HeldMessage): Promise<void>;
+    /** The message was shown, and marked so: also when it was set aside before. */
+    shown: SetAside["shown"];
     /** Messages that are being dealt with, by the queue or beside it. */
     busy: Set<string>;
     /** This is a message that was set aside: one that was read meanwhile is done, and one that is busy, or was not found, is not. */
@@ -1212,6 +1214,7 @@ async function dispatchMailEvent(
     }));
     emitTrace(options, "notification_accepted", messageEvent, "mail");
     await persistDeliveryMark(options, dispatched, key, messageEvent, "mail");
+    aside?.shown({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id });
     if (options.mailAcknowledgment !== "manual") {
       emitTrace(options, "ack_started", messageEvent, "mail");
       await ackMessage(options.client, msg.message_id);
@@ -1280,6 +1283,7 @@ async function dispatchRoomPostEvent(
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) },
   });
   await persistDeliveryMark(options, dispatched, key, event, "room");
+  options.aside?.shown({ kind: "room", conversationID: roomID, messageID });
   await ackRoomNotice(options.client, post.message_id);
 }
 
@@ -1391,6 +1395,7 @@ async function dispatchChatEvent(
     }));
     emitTrace(options, "notification_accepted", messageEvent, lane);
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
+    aside?.shown({ kind: "chat", conversationID: sessionID, messageID: msg.message_id });
     presentedMessageIds.push(msg.message_id);
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {

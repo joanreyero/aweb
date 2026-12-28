@@ -11792,6 +11792,14 @@ var SetAside = class {
     if (this.put(message)) this.changes += 1;
     await this.save();
   }
+  /** The agent was given the message: it is not told any more that it waits. */
+  shown(message) {
+    const id = messageKey(message);
+    for (const { messages } of this.senders.values()) {
+      const there = messages.get(id);
+      if (there) messages.set(id, { ...there, shown: true });
+    }
+  }
   /** The agent is told, and some of what waits is tried again. */
   async round() {
     await this.tell();
@@ -11957,7 +11965,8 @@ var SetAside = class {
     let more = this.beyond;
     for (const sender of this.senders.values()) {
       more ||= sender.more;
-      for (const { refused, kind, messageID } of sender.messages.values()) {
+      for (const { refused, kind, messageID, shown } of sender.messages.values()) {
+        if (shown) continue;
         if (messageID === "") {
           more = true;
           continue;
@@ -12666,7 +12675,7 @@ function setMessagesAside(options, dispatched, log) {
     async attempt({ kind, conversationID, messageID, sender }) {
       const again = { busy: false, sender };
       const event = kind === "mail" ? { type: "mail_message", message_id: messageID, ...conversationID ? { conversation_id: conversationID } : {} } : kind === "room" ? { type: "room_post", message_id: messageID, room_id: conversationID, team_id: options.teamID } : { type: "chat_message", ...messageID ? { message_id: messageID } : {}, session_id: conversationID, conversation_id: conversationID };
-      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
+      await applyAgentEvent({ ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy, again } }, dispatched, event, log, Promise.resolve(), false);
       return !again.busy;
     },
     async unread(cursor) {
@@ -12675,7 +12684,7 @@ function setMessagesAside(options, dispatched, log) {
     },
     tell: (line) => deliverAwakening(options, { kind: "channel", content: line, meta: { type: "held" }, deliveryIntent: "wake" })
   });
-  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), busy } } };
+  return { aside, options: { ...options, aside: { hold: (message) => aside.add(message), shown: (message) => aside.shown(message), busy } } };
 }
 function announceMailEvent(options, dispatched, event) {
   if (!options.onMailEvent || event.type !== "mail_message") return;
@@ -13041,6 +13050,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     }));
     emitTrace(options, "notification_accepted", messageEvent, "mail");
     await persistDeliveryMark(options, dispatched, key, messageEvent, "mail");
+    aside?.shown({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id });
     if (options.mailAcknowledgment !== "manual") {
       emitTrace(options, "ack_started", messageEvent, "mail");
       await ackMessage(options.client, msg.message_id);
@@ -13100,6 +13110,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) }
   });
   await persistDeliveryMark(options, dispatched, key, event, "room");
+  options.aside?.shown({ kind: "room", conversationID: roomID, messageID });
   await ackRoomNotice(options.client, post.message_id);
 }
 async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
@@ -13207,6 +13218,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     }));
     emitTrace(options, "notification_accepted", messageEvent, lane);
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
+    aside?.shown({ kind: "chat", conversationID: sessionID, messageID: msg.message_id });
     presentedMessageIds.push(msg.message_id);
   }
   if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {

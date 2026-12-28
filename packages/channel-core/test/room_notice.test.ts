@@ -9,6 +9,7 @@ import { APIError } from "../src/api/client.js";
 import { consumeAgentEvents, dispatchAgentEvent, DeliveryStore, formatAwakeningForAgent, type ChannelAwakening } from "../src/channel.js";
 import { PinStore } from "../src/identity/pinstore.js";
 import { parseAgentEvent } from "../src/api/events.js";
+import { ROUND_MS } from "../src/set_aside.js";
 import { createTerminalAwakeningHandler } from "../src/terminal.js";
 
 async function fixture() {
@@ -146,4 +147,27 @@ test.each([["a signature that is wrong", "signature"], ["a sender who cannot be 
   expect(f.presented[0]).toMatchObject({ kind: "channel", content: expect.stringMatching(/1 (whose sender|refused).*; 1 of them in the team room\.$/) });
   expect(f.presented.filter(({ kind }) => kind === "room")).toHaveLength(1);
   expect(f.client.post).toHaveBeenCalledTimes(1);
+});
+
+test("a room post that its event shows before the first round is not told as waiting", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); // The rounds come when the test says so.
+  try {
+    const f = await fixture(), store = f.options.deliveryStore;
+    const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise((resolve) => setImmediate(resolve)); };
+    let status = "verification_stale";
+    Object.assign(f.options.trust, { normalizeResolvedTrust: async () => ({ status, stored: false }) });
+    async function* events() {
+      yield f.event;
+      await until(() => store.heldKeys().length === 1);
+      expect(store.heldKeys()).toHaveLength(1);
+      status = "verified";
+      yield f.event;
+      await until(() => f.client.post.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(ROUND_MS);
+    }
+    await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb" } } as never, new Set(), events() as never, () => {});
+    expect(f.presented.map(({ kind }) => kind)).toEqual(["room"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

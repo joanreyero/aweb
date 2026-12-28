@@ -247,8 +247,9 @@ does not say so. The record keeps a message for 30 days after its last try.
 
 The terminal gets one line for all of them: how many wait whose sender cannot
 be checked now, how many are refused, and the command that lists them. Nothing
-in it comes from a message, no name, subject or text. It comes again only when
-messages wait anew after there were none, and at most once an hour.
+in it comes from a message, no name, subject or text. A message that its event
+has shown since is not counted. The line comes again only when messages wait
+anew after there were none, and at most once an hour.
 
 Setting room posts aside is tested in channel-core only. It has not run with a
 broker and a server that has rooms.
