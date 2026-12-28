@@ -2175,6 +2175,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (ended) return;
       const child = spawnChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] });
       channel = child;
+      child.stdin.on("error", () => {});
       let diagnostic = "";
       const started = now();
       createInterface({ input: child.stderr }).on("line", (line) => { if (line.trim()) diagnostic = oneLine(line); });
@@ -2363,7 +2364,17 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const stop of [...cardReads]) stop("the bridge ends");
       for (const child of besideRuns) child.kill("SIGKILL");
       typedLines.close();
-      stopChild(channel);
+      // The channel notes each message whose line it wrote as handed over, and gives it to no later start. So
+      // the bridge first reads the channel to its end: each such message is then in the home (startChannel).
+      // The channel ends when its stdin does. One that does not is killed, and the bridge ends without it.
+      const channelRead = new Promise((done) => {
+        const child = channel;
+        if (!child) return done();
+        child.stdin.end();
+        stopChild(child);
+        const limit = setTimer(() => { say(`the mail stream did not end in ${STOP_GRACE_MS / 1000} s: the bridge ends without it`); done(); }, STOP_GRACE_MS);
+        child.once("close", () => { clearTimer(limit); done(); });
+      });
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
       // The last draft is handed over, and the mails already given to the client are sent (a second
       // try of the reply included), before the bridge ends.
@@ -2380,7 +2391,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         Promise.all([tail, ...gates]).then(() => {
           if (tail !== clientRuns || [...pending].some((gate) => !gates.includes(gate))) return drain();
           texts.end();
-          drafted.then(() => resolve(status));
+          Promise.all([drafted, channelRead]).then(() => resolve(status));
         });
       };
       drain();

@@ -883,7 +883,10 @@ Its limits:
   run the bridge drops the record, and the message stays unread on the
   service. A record that an older bridge wrote with its text loses the text at
   the start. A bridge that is told to stop gives
-  Claude nothing more: what waits stays for the next start. A message that the
+  Claude nothing more: what waits stays for the next start. Before it ends, it
+  ends the channel and reads all that the channel wrote, so a message that comes
+  at that moment is in the home too. A channel that does not end within 5 s is
+  killed, and the bridge says so and ends without it. A message that the
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and
   left in place.
