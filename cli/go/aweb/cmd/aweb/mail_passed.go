@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -133,18 +134,21 @@ func (w passedWords) said(from string) string {
 		if at, err := time.Parse(time.RFC3339, w.WrittenAt); err == nil {
 			said += at.UTC().Format(", on 2006-01-02 at 15:04 UTC")
 		}
-		said += ": " + message + ". "
+		said += ": " + message + ". " + from
+		if w.CameBack {
+			said += " gave it back to you: answer it in that thread, or pass this mail to another place."
+		} else {
+			said += " passed it on."
+		}
 		switch {
 		case w.Answers == "":
+			return said
 		case w.asked == "":
-			said += "It answers a question that is not shown here. "
-		default:
-			said += "It answers this question, as " + from + " gives it: \"" + termtext.Line(w.asked) + "\" "
+			return said + " It answers a question that is not shown here."
 		}
-		if w.CameBack {
-			return said + from + " gave it back to you: answer it in that thread, or pass this mail to another place."
-		}
-		return said + from + " passed it on."
+		// The question is the agent's own text in a line of the client's: it is
+		// quoted so that it cannot end its quotes, and nothing comes after it.
+		return said + " It answers this question, as " + from + " gives it: " + strconv.Quote(w.asked)
 	case byPersonNo:
 		return "NOT written by the person you answer to, though " + from + " says so of " + message + ": " + termtext.Line(w.Why) + "."
 	}

@@ -1379,8 +1379,9 @@ its `text` under the mail:
            "text": "The first line is an-agent's own note. The rest was written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message ... of thread .... an-agent passed it on."}
 ```
 
-`text` says which words are whose, when the person wrote theirs, and the question that these answer
-(`answers` is its ID). `written_at` and `answers` are from what the person signed, and are there only
+`text` says which words are whose, when the person wrote theirs, and last the question that these
+answer (`answers` is its ID). The question is the agent's own text, so it stands in quotes that it
+cannot end: a `"` in it is written `\"`. `written_at` and `answers` are from what the person signed, and are there only
 when `by_person` is `verified`.
 
 `by_person` is `verified`, `no` (the words were changed, or another one signed them) or `unknown`
@@ -1400,7 +1401,9 @@ place:
 - the agent that got it gave it back (`--back`);
 - the agent that got it has ended: it is no member of the team any more. One that only stopped still
   has the message, and can be started again. After an end, the service can still call the agent a
-  member for up to a minute; the pass is refused until then.
+  member for up to a minute; the pass is refused until then. The agent that ended may have put the
+  message into its own thread with the person, and answered it there. The client does not see that:
+  read that thread, where you can, before you answer.
 
 Each ID that named the message to this agent, the person's own first, then says the same newest
 place: the client follows its own carriers and what came back. In the thread where the person wrote

@@ -92,6 +92,25 @@ func (w passWorld) ends(name string) {
 	}
 }
 
+// joins makes the agent name, which ended, a member again under its own key.
+func (w passWorld) joins(name string) {
+	w.t.Helper()
+	ctx, op, seat := w.t.Context(), w.w.op, w.agents[name].seat
+	resolver := op.stack.TXTResolver()
+	added, err := executeTeamAddMember(ctx, resolvedHome(w.t, op.home), teamAddMemberRequest{
+		Team: "crew", Namespace: op.domain, DID: didKeyOfHome(w.t, seat), Name: name, Local: true, Registry: op.pin(w.t),
+	}, resolver)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := executeTeamFetchCert(ctx, seat, op.domain, "crew", added.CertificateID, true, resolver); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, seat, op.base, op.teamID, resolver); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 // opens is a new thread of the agent name with the person.
 func (w passWorld) opens(name, title string) string {
 	w.t.Helper()
@@ -268,7 +287,7 @@ func TestAPassOfAnAnswerOnTheService(t *testing.T) {
 		{"chief", "dev", hop.MessageID, "Note of the agent that passed this on: This changes your part.\n\n2. Theirs"}, {"expert", "chief", on.MessageID, "2. Theirs"},
 	} {
 		got := w.shown(c.reader, c.mail)
-		if want := ` It answers this question, as ` + c.from + ` gives it: "The sum is off. Which one is right? 1. Ours 2. Theirs" ` + c.from + ` passed it on.`; got.Body != c.body || got.Passed == nil || got.Passed.Answers != asked || !strings.HasSuffix(got.Passed.Text, want) {
+		if want := ` ` + c.from + ` passed it on. It answers this question, as ` + c.from + ` gives it: "The sum is off. Which one is right? 1. Ours 2. Theirs"`; got.Body != c.body || got.Passed == nil || got.Passed.Answers != asked || !strings.HasSuffix(got.Passed.Text, want) {
 			t.Fatalf("%s reads %+v, %+v", c.reader, got.InboxMessage, got.Passed)
 		}
 	}
@@ -297,6 +316,11 @@ func TestAPassToAnAgentThatEndedOnTheService(t *testing.T) {
 		t.Fatalf("the same place again: %+v", again)
 	}
 	w.refused("dev", codeAlreadyPassed, "only chief can give it back", two, "--to-thread", first)
+	// The first agent is a member again: the message stays where it went since.
+	w.joins("expert")
+	if again := w.passes("dev", two); again.Result != resultSentBefore || again.MessageID != on.MessageID {
+		t.Fatalf("the same place, when the first agent is there again: %+v", again)
+	}
 
 	// It is taken back, once, and its answer closes the thread. One came back
 	// before its agent ended, and is still the agent's to answer.
@@ -320,6 +344,10 @@ func TestAPassToAnAgentThatEndedOnTheService(t *testing.T) {
 		}
 	}
 	w.passes("dev", three, "--to-thread", first)
+	w.joins("chief")
+	if here := w.passes("dev", one, "--to-thread", first); here.To != (waitOn{passedKindThread, first}) {
+		t.Fatalf("taken back, and then its agent is there again: %+v", here)
+	}
 	if got := len(w.mails("dev", first)); got != sent+3 {
 		t.Fatalf("three messages are back by %d lines", got-sent)
 	}

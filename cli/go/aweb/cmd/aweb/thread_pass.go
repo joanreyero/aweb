@@ -374,28 +374,51 @@ func (p passer) messageIn(ctx context.Context, row *awid.InboxMessage) (passedMa
 // next carrier follows. So each ID that ever named the message to this agent,
 // the person's own first, says the same newest place.
 func (p passer) follow(ctx context.Context, message passedMail) (passedMail, error) {
-	for {
-		var err error
-		if message.carrier, err = p.carrierOf(ctx, message); err != nil || message.carrier == nil {
-			return message, err
-		}
-		if p.placeOf(*message.carrier).Kind == passedKindThread {
-			return message, nil
-		}
+	var err error
+	message.carrier, err = p.carrierOf(ctx, message)
+	for err == nil && message.carrier != nil && p.placeOf(*message.carrier).Kind == passedKindAgent {
+		var next passedMail
 		back, err := p.givenBack(ctx, message)
+		switch {
+		case err != nil:
+			return message, err
+		case back != nil:
+			next = message.broughtBy(*back)
+			next.carrier, err = p.carrierOf(ctx, next)
+		default:
+			var again bool
+			if next, again, err = p.withoutHolder(ctx, message); err == nil && !again {
+				return message, nil
+			}
+		}
 		if err != nil {
 			return message, err
 		}
-		if back != nil {
-			message = message.broughtBy(*back)
-			continue
-		}
-		if ended, err := p.ended(ctx, *message.carrier); err != nil || !ended {
-			return message, err
-		}
-		message.next = lineMessageID(message.carrier.MessageID, returnedLineMessageID)
-		message.returned = message.next
+		message = next
 	}
+	return message, err
+}
+
+// withoutHolder is message as this agent has it again without a mail of the
+// agent that got it, and whether it has: that agent ended. What this agent did
+// with the message since says so first, and holds also when that agent is a
+// member of the team again: the next carrier, or the line that took it back.
+func (p passer) withoutHolder(ctx context.Context, message passedMail) (passedMail, bool, error) {
+	got := *message.carrier
+	message.next = lineMessageID(got.MessageID, returnedLineMessageID)
+	message.returned = message.next
+	var err error
+	if message.carrier, err = p.carrierOf(ctx, message); err != nil || message.carrier != nil {
+		return message, true, err
+	}
+	if message.mine {
+		line, err := p.mailByID(ctx, message.returned)
+		if err != nil || line != nil && isMessageFrom(*line, p.c.identity()) {
+			return message, true, err
+		}
+	}
+	ended, err := p.ended(ctx, got)
+	return message, ended, err
 }
 
 // carrierOf is this agent's own mail that took message on from where it has it,
