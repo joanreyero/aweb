@@ -1,6 +1,7 @@
 /**
  * The lines of the coordinators' channel (docs/coordinators.md) that the agent did not read yet, for the top of
- * its turns, and the questions among them, which start a turn (stream-bridge.mjs).
+ * its turns, and when they start a turn of their own (stream-bridge.mjs): a question at once, and every line of an
+ * agent that the bridge gave no turn for LINES_REST_MS.
  *
  * The seat's client reads them, `aweb coordinators unread --json`, and keeps how far the agent read. It decides
  * which agent gets lines, which ones, and which questions still wake. The bridge hands the answer's `mark` back
@@ -14,6 +15,11 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+
+/** An agent that runs no turn gets the lines that wait in a turn of their own when this time passed since the last
+ *  turn that the bridge gave it ended, and each time that it passes again. It is under one hour, so that a prompt cache that lives for one
+ *  hour is still warm at the first look after a turn: that turn costs a small part of what it costs later. */
+export const LINES_REST_MS = 55 * 60_000;
 
 /** Whether the agent whose home is `cwd` may post in the channel, as its record says it at the start. */
 export function mayPost(cwd) {
@@ -47,10 +53,10 @@ const questionsOf = ({ lines }) => lines.filter((line) => line?.kind === "questi
 
 export class CoordinatorLines {
   #run; #say; #now; #retryMs;
-  #running = null; #answer = null; #watch = ""; #stamp = null; #stale = true; #mark = ""; #failed = 0; #retryAt = 0; #fault = ""; #woke = new Set();
+  #running = null; #answer = null; #watch = ""; #stamp = null; #stale = true; #mark = ""; #failed = 0; #retryAt = 0; #fault = ""; #woke = new Set(); #restsSince;
   /** `run(args)`: a run of the seat's client → `{ ok, stdout, diagnostic }`. One that rejects failed. `retryMs`: the
    *  waits after 1, 2, ... failures. */
-  constructor({ on, run, say, now, retryMs }) { this.on = on; this.#run = run; this.#say = say; this.#now = now; this.#retryMs = retryMs; }
+  constructor({ on, run, say, now, retryMs }) { this.on = on; this.#run = run; this.#say = say; this.#now = now; this.#retryMs = retryMs; this.#restsSince = now(); }
 
   /** Asks the client when it can say something new → a promise of the end of that run, or null for none. */
   read() {
@@ -92,8 +98,11 @@ export class CoordinatorLines {
     this.#answer = null;
     this.read();
   }
-  /** A turn of Claude's ended, one of its own too. */
-  ended() { if (this.take()) this.#stale = true; }
+  /** A turn of Claude's ended. `own`: Claude started it by itself, so it had no lines: they wait as long as before. */
+  ended(own = false) {
+    if (!own) this.#restsSince = this.#now();
+    if (this.take()) this.#stale = true;
+  }
 
   /** Whether a question waits that started no turn yet. One question starts one turn at most in a run of the
    *  bridge, also when that turn ended in an error or its mark cannot be handed back: it then stands at the top of
@@ -101,4 +110,13 @@ export class CoordinatorLines {
   asks() { return Boolean(this.take()?.questions) && questionsOf(this.#answer).some((question) => !this.#woke.has(question)); }
   /** The questions that wait have their turn now. */
   woke() { this.#woke = new Set(questionsOf(this.#answer)); }
+  /** Asked while no turn runs or waits: whether the lines have a turn of their own now. It counts from the end of
+   *  the last turn that the bridge gave, with a result or not, and from the bridge's start. So there is at most one such turn in
+   *  LINES_REST_MS, whatever becomes of it, and with no line there is none. While the channel cannot be read, nobody
+   *  knows that: it is asked again when it can. */
+  rested() {
+    if (this.#failed || this.#now() - this.#restsSince < LINES_REST_MS) return false;
+    this.#restsSince = this.#now();
+    return this.take() !== null;
+  }
 }

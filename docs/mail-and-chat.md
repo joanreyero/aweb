@@ -890,7 +890,7 @@ field, `thread_act`:
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 | `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
-| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn") |
+| `{"act":"update"}` | an agent, to its person | always, as ordinary mail: it does nothing to a question or a resolution ("News that ends no turn"). To a question an `update` counts as a plain mail of its sender; only an agent sends one |
 
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
@@ -1067,11 +1067,13 @@ order, and from signed content alone:
 - Before a question has been asked, a resolution or reopen must name both
   parties in its signed payload. The participant-authorized conversation
   index supplies the two native participant IDs. Verified ordinary mail must
-  corroborate that exact pair. Missing or contradictory evidence leaves
-  ordinary thread state unavailable. With a closed question, its asker and
-  addressee are the parties. An ordinary reply leaves the resolution as it
-  was. Earlier clients display these acts as mail and ignore resolve and
-  reopen in a thread with no question.
+  corroborate that exact pair. An encrypted mail does so by the sender and the
+  one recipient of its envelope, when the client verified the envelope and
+  opened the mail; its text and its row name nobody. Missing or contradictory
+  evidence leaves ordinary thread state unavailable. With a closed question,
+  its asker and addressee are the parties. An ordinary reply leaves the
+  resolution as it was. Earlier clients display these acts as mail and ignore
+  resolve and reopen in a thread with no question.
 - Nothing of it is kept: it is worked out again at each read. Verification is
   against the sender's current key, so once a participant's key changes, an act
   signed with the old one leaves the state unknown.
@@ -1140,6 +1142,11 @@ state for each thread. Thread actions in encrypted conversations are
 currently refused before sending. Agreed and not built: an act and a quiet
 line go inside the encrypted mail, with their kind in the clear beside it
 ([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
+
+`thread_unknown` refuses an act when the command cannot tell the thread's state
+now (the `unknown` above). `encrypted_thread_acts_unsupported` refuses an act that
+the thread's state allows, because the thread holds an encrypted mail. With both
+codes nothing is sent.
 
 An agent can also attach a thread to a parent thread with `--parent <conversation_id|none>`
 on `aweb mail send` (with `--to`/`--subject` or `--conversation-id`, with or without a body
@@ -1654,12 +1661,14 @@ seat), the Task of the thread and its agents cannot be told.
 
 #### What a card keeps
 
-The row of a thread in the list says when its mail changed. It does not say all that the
-count needs: the parent, when an older client sent the line without its typed field; when the
-thread began; and whether a message of the person waits. So a card, and a resolve that looks
-for the threads under its own ("A resolve while its matter is open"), read a thread whole one
-time, keep its count, and read it again only when its row changed. This file can go when the
-rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
+The row of a thread in the list says when its mail changed. The count needs three things more:
+the parent, when the thread began, and whether a message of the person waits. A service with
+the fields of "What waits in a thread" says the last two, as its own word that nobody signed,
+and a card does not read them yet. No row says the parent when an older client sent the line
+without its typed field. So a card, and a resolve that looks for the threads under its own
+("A resolve while its matter is open"), read a thread whole one time, keep its count, and read
+it again only when its row changed. This file can go when the rows say these three things and
+a card reads them there. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 
 - **Where:** `counted-threads.json` in the directory beside the agent's seat (the seat's path
   with `-local`), private to the user. Only an agent with a record (`instance.json` beside its
@@ -1686,10 +1695,15 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
   sender was revoked.
 - **In doubt it is read:** a file that is not there, that cannot be read whole, or that is of
   another build of the client, another service, another agent or another person holds nothing.
-  A lock makes two commands write it one after the other, and each write replaces it whole.
+  Nor does a count in it that cannot be one, as one with fewer than 0 points.
+- **Two commands at one time:** a lock makes them write the file one after the other, and each
+  write replaces it whole. A card waits at most 0.2 seconds for the lock, after its `--within`,
+  and a resolve too. Without it they keep nothing. A `state: read` waits at most 5 seconds, and
+  then writes `counted-threads.json.stop` beside the file: no count of before that holds.
 
-So the first card of an agent reads as many threads whole as it has with activity since the
-card's thread began, and each thread again at most one time a day while nothing changes in it.
+So the first card of an agent reads whole each thread with activity since the card's thread
+began. A later one reads whole its own thread, each thread that changed, and each that is not
+kept, as above. A thread that is kept and does not change is read again after a day.
 
 ### Threads that close by themselves
 
@@ -1739,8 +1753,7 @@ nothing sent, nothing started; `cli/go/aweb/cmd/aweb/threads_close.go`):
   organisation that cannot be read, or that `aweb org check` refuses, counts as off.
 
 An agent behind the stream bridge gets the thread's card at the start of its turn on a mail
-of the person, as it was at the end of its last turn there, and one line at the turn's end when
-nothing is owed
+of the person, and one line at the turn's end when nothing is owed
 ([aweb.messaging, "The stream form"](../framework/docs/aweb-messaging.md#the-stream-form)).
 
 ### Thread lines
@@ -2018,8 +2031,8 @@ later question or resolve shows an older state until the thread is opened,
 and opening the thread is the authoritative read. A client never takes the
 list's state for proof.
 
-The service does not know an ask of several questions (v3) yet: it does not point at one, so
-the state from the list shows none until the thread is read.
+An act that the service does not know is ordinary mail to it: `state_evidence`
+does not show it, and `read_whole` ("What waits in a thread") tells of it.
 
 Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
@@ -2038,6 +2051,43 @@ thread. Existing threads are filled in batches before the service is ready.
 The vector `docs/vectors/thread-state-evidence-v1.json` gives, for each
 thread of `thread-act-v2.json`, what the service carries and whether the
 reader can tell the state from it.
+
+### What waits in a thread
+
+A list can also tell whether a message of the person waits. Each mail item of
+`GET /v1/conversations`, and of the read of one conversation, has:
+
+| Field | The thread's newest | Holds |
+|---|---|---|
+| `newest_from_person` | mail of the person but a rename, whatever its act | `message_id`, `created_at`, `act` (`null` for words) |
+| `newest_turn_end` | mail of the agent that is no line, and whose act is none of `answered_by`, `withdraw`, `reopen` and `update` | `message_id`, `created_at` |
+| `newest_read_receipt` | line `state: read` of the agent | `message_id`, `created_at`, `answers` |
+
+and `first_message_at`, the time of its first mail. "Newest" is by the thread's
+order: `created_at`, then `message_id`.
+
+- **They are the service's word, and nobody signed them.** A reader that acts on
+  one, a turn's end as well as the person's message or resolve, reads that mail
+  by its ID and verifies it. A wrong pointer can hide that a message waits, as a service can
+  that leaves a mail out of the list; the thread is the authoritative read.
+- **`read_whole` is `true`** when the service cannot tell the three, which are
+  then `null`: the reader reads the thread. It is so in a thread
+  - that is not between two participants of whom the service knows exactly one
+    as a person: a person of another server is not known;
+  - that holds encrypted mail, or a signed `thread_act` that the service does not
+    know, of a later version or malformed;
+  - that holds mail of an identity that is no participant any more, as after a
+    succession;
+  - that holds mail stored by a server that knew none of this, as while a new
+    version is deployed. Its `state_evidence` is then `null` too. The thread's
+    next mail makes the service read the thread again.
+- **`null` with `read_whole` `false`** says that the thread holds no such mail.
+- **A mail that the service cannot judge** counts as a message, so that none of
+  the person is missed, and never as the end of a turn: one whose signature it
+  cannot verify, a `thread_line` that it does not know, or a line that an older
+  client wrote into the body alone.
+- **A service before these fields** sends none of them, and the reader reads the
+  thread.
 
 ### Inbox and read state
 

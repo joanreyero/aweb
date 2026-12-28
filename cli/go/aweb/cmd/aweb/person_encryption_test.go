@@ -105,6 +105,18 @@ func TestPersonAndAgentHoldAnEncryptedThread(t *testing.T) {
 	// So does a mail that names the thread alone.
 	moreID := w.personRun(t, &prompts, "mail", "send", "--conversation-id", conversation, "--body", "One more").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	encrypted(t, message(t, w.agentRun(t, "mail", "inbox").inbox(t), moreID), "", "One more")
+	// Every mail of the thread is encrypted. Its verified envelopes name its
+	// two parties, so both of them know its state; a thread act in it is
+	// refused as before, and nothing is sent.
+	for reader, run := range map[string]commandRun{
+		"the person": w.personRun(t, &prompts, "mail", "show", "--conversation-id", conversation),
+		"the agent":  w.agentRun(t, "mail", "show", "--conversation-id", conversation),
+	} {
+		if got := run.thread(t); got.Thread.Unknown != "" || got.Thread.Resolved || len(got.Thread.Questions) != 0 || len(got.Messages) != 4 {
+			t.Fatalf("%s reads the encrypted thread as %+v with %d mails, want its state and 4 mails", reader, got.Thread, len(got.Messages))
+		}
+	}
+	w.personRun(t, &prompts, "mail", "resolve", conversation).refused(t, "encrypted_thread_acts_unsupported")
 
 	record := w.recordDir(t)
 	entries, err := os.ReadDir(record)
