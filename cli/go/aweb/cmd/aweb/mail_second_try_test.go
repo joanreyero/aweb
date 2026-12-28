@@ -19,16 +19,23 @@ import (
 // back, and waits until the service has read each feed anew, which feeds says:
 // it trusts a view for 30 seconds, and one from before the outage can end between
 // a client's read and its send, whose first try is then refused and not stored.
-func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string, feeds registryRequests) (tried func() int) {
+// With backForTheRead, the registry is back already when the client reads the
+// mail by its ID: the tries can take longer than those 30 seconds, after which
+// the service answers no read without its registry. The client waits for it then.
+func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string, feeds registryRequests, backForTheRead bool) (tried func() int) {
 	t.Helper()
 	tries, back := 0, func() {}
 	proxy.set(func(p *idProxy) {
 		p.lose = 1
 		p.before = func(r *http.Request, path string) {
-			if r.Method == http.MethodPost && (path == "/v1/messages" || idProxyChat.MatchString(path)) {
+			switch {
+			case r.Method == http.MethodPost && (path == "/v1/messages" || idProxyChat.MatchString(path)):
 				if tries++; tries == 2 {
 					back = coldService(t, stack, away, "refused")
 				}
+			case backForTheRead && r.Method == http.MethodGet && idProxyRead.MatchString(path):
+				back()
+				back = func() {}
 			}
 		}
 	})
@@ -125,7 +132,7 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 				more = []string{"--message-id", newMessageID(t)}
 			}
 			readable(read)
-			tried := restartsBetweenTries(t, proxy, stack, away, feeds)
+			tried := restartsBetweenTries(t, proxy, stack, away, feeds, read)
 			r := run(command(body, more...)...)
 			if tries := tried(); tries < 2 || stored(body) != "1" {
 				t.Fatalf("%s: %d tries, %s stored; %s", body, tries, stored(body), r.stderr)
@@ -153,7 +160,7 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 		})
 		return lines[len(lines)-1]
 	}
-	tried := restartsBetweenTries(t, proxy, stack, away, feeds)
+	tried := restartsBetweenTries(t, proxy, stack, away, feeds, false)
 	line := answer()
 	readable(true)
 	if tries := tried(); tries < 2 || line["type"] != "error" || line["code"] != syncUnknownOutcome {
@@ -303,7 +310,7 @@ func TestARefusedSecondTryOfAChatDoesNotSayThatNothingWasSent(t *testing.T) {
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	alice, _, _ := keyedMember(t, ctx, w, "alice")
 	keyedMember(t, ctx, w, "bob")
-	tried := restartsBetweenTries(t, proxy, w.stack, away, feeds)
+	tried := restartsBetweenTries(t, proxy, w.stack, away, feeds, false)
 	r := runCommandLine(t, w.stack.TXTResolver(), alice.Root, "--team", w.teamID, "chat", "send-and-leave", "bob", "Hello", "--start-conversation", "--json")
 	if tries, stored := tried(), stackSQL(t, ctx, w.stack, "SELECT count(*) FROM aweb.chat_messages;"); tries < 2 || stored != "1" {
 		t.Fatalf("%d tries, %s stored; %s", tries, stored, r.stderr)
