@@ -14,12 +14,20 @@ import (
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
 // 252-266, 307-343), with the reply hint naming this client.
 
-func formatVerificationTag(status awid.VerificationStatus) string {
+// formatVerificationTag is what stands beside a sender whom the client does not
+// confirm, and beside one whose identity ended after the message came.
+func formatVerificationTag(status awid.VerificationStatus, answers *awid.SenderAnswers) string {
 	if status.Trusted() {
+		if answers != nil && answers.EndedAt != "" {
+			return " [this identity has ended since]"
+		}
 		return ""
 	}
 	switch status {
 	case awid.Failed:
+		if answers != nil && answers.Ended() {
+			return " [VERIFICATION FAILED: this identity has ended]"
+		}
 		return " [VERIFICATION FAILED]"
 	case awid.IdentityMismatch:
 		return " [IDENTITY MISMATCH]"
@@ -51,10 +59,11 @@ func messageText(body, decryptError string) string {
 	return termtext.Block(body)
 }
 
+// preferredIdentityDisplayLabel is the first of these that is there, safe to print on one line.
 func preferredIdentityDisplayLabel(alias string, address string, stableID string, did string, fallback string) string {
 	for _, label := range []string{address, stableID, alias, did, fallback} {
 		if label = strings.TrimSpace(label); label != "" {
-			return label
+			return termtext.Line(label)
 		}
 	}
 	return ""
@@ -70,7 +79,7 @@ func senderLabel(name, address, stableID, did string) string {
 	if name = strings.TrimSpace(name); name == "" || label != strings.TrimSpace(stableID) {
 		return label
 	}
-	return name + " (" + label + ")"
+	return termtext.Line(name) + " (" + label + ")"
 }
 
 // writeMailReplyHint says once how to reply when any listed message has an
@@ -97,6 +106,31 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selec
 		sb.WriteString("\nTo reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " --body-file FILE\n")
 	default:
 		sb.WriteString("\nTo reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " MESSAGE_ID --body-file FILE\n")
+	}
+}
+
+// writeMailAnswerHint says how to answer the questions with choices among the
+// listed messages: by a choice's number. In words they are answered as any
+// other mail is (writeMailReplyHint).
+func writeMailAnswerHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		return
+	}
+	var ids []string
+	for _, msg := range messages {
+		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
+			continue
+		}
+		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && len(act.Choices) > 0 {
+			ids = append(ids, strings.TrimSpace(msg.MessageID))
+		}
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo answer the question, run this with the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " N\n")
+	default:
+		sb.WriteString("\nTo answer a question, run this with its Message ID in place of MESSAGE_ID and the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " MESSAGE_ID N\n")
 	}
 }
 
@@ -189,8 +223,8 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -202,6 +236,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
+	writeMailAnswerHint(&sb, resp.Messages, continuation.mailSelection)
 	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
 	if resp.HasMore {
 		sb.WriteString("\nMore messages are not shown on this page.\n")
@@ -261,8 +296,8 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -281,7 +316,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 // The chat history formatters are aw's (cli/go/cmd/aw/format.go:59-68, 744-758).
 
 func formatChatEventLine(m chat.Event) string {
-	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
+	tags := formatVerificationTag(m.VerificationStatus, m.Responsibility) + formatContactTag(m.IsContact)
 	from := senderLabel(firstNonEmpty(m.SenderName, m.FromAgent), m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {
@@ -290,9 +325,9 @@ func formatChatEventLine(m chat.Event) string {
 		}
 	}
 	if ts != "" {
-		return fmt.Sprintf("[%s] %s%s: %s\n", ts, termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+		return fmt.Sprintf("[%s] %s%s: %s\n", ts, from, tags, messageText(m.Body, m.DecryptError))
 	}
-	return fmt.Sprintf("%s%s: %s\n", termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+	return fmt.Sprintf("%s%s: %s\n", from, tags, messageText(m.Body, m.DecryptError))
 }
 
 func formatChatHistory(v any) string {
