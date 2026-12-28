@@ -291,7 +291,8 @@ func answerTeamAdmissionWith(ctx context.Context, held heldTeam, request *teamAd
 
 // keyHolderAdmission applies the same request checks to either holder's keeper.
 // A new admission uses the requested team key for an ordinary team and an
-// unused agent key and name. Recovery rechecks the request before using the
+// unused agent key and name; an agent that another holder of that key let in is
+// left to that holder's answer. Recovery rechecks the request before using the
 // keeper's retained certificate.
 func keyHolderAdmission(ctx context.Context, keeper admissionKeeper, request *teamAdmissionRequest, resolver awid.TXTResolver) admissionKeeper {
 	open, sign := keeper.issuer, keeper.signing
@@ -335,6 +336,11 @@ func keyHolderAdmission(ctx context.Context, keeper admissionKeeper, request *te
 			if err != nil {
 				return &holderFault{err}
 			}
+			// The service keeps the first answer to a request, so a refusal here
+			// could end the one that another holder has just granted.
+			if letInElsewhere(certificates, request.effect.seat.DIDKey, request.effect.arguments["name"].(string)) {
+				return &holderFault{fmt.Errorf("another key holder let agent %s in; the answer is left to it", request.effect.seat.DIDKey)}
+			}
 			for _, certificate := range certificates {
 				if certificate.MemberDIDKey == request.effect.seat.DIDKey {
 					return refuse(codeAgentAdmittedAlready, "team %s already has a certificate of this agent that this key holder did not make; start a new agent", b.Team.ID)
@@ -350,6 +356,26 @@ func keyHolderAdmission(ctx context.Context, keeper admissionKeeper, request *te
 		})
 	}
 	return keeper
+}
+
+// letInElsewhere is whether certificates, a team's whole list, show agent let
+// in under name by another holder of the team's key: agent has a certificate,
+// and each one is active and a plain local member's, as this holder would have
+// made it. The list tells neither the request that a certificate answers nor
+// the key that signed it.
+func letInElsewhere(certificates []awid.RegistryCertificate, agent, name string) bool {
+	found := false
+	for _, certificate := range certificates {
+		if certificate.MemberDIDKey != agent {
+			continue
+		}
+		if certificate.RevokedAt != "" || certificate.Alias != name || certificate.IdentityScope != awid.IdentityModeLocal ||
+			certificate.MemberDIDAW != "" || certificate.MemberAddress != "" {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // checkTeamWithoutPowers requires team to be one that agents may join with
