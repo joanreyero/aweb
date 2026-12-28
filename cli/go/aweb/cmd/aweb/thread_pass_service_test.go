@@ -1,0 +1,306 @@
+//go:build unix
+
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// passWorld is the real service with a person and four agents of one
+// organisation: dev, a developer that chief started; chief, a coordinator;
+// expert, a lead; and friend, which holds threads of its own and is of no soul
+// that the team keeps warm.
+type passWorld struct {
+	helperWorld
+	t      *testing.T
+	agents map[string]passAgent
+}
+
+type passAgent struct {
+	mail, thread, threadText func(...string) commandRun
+}
+
+func newPassWorld(t *testing.T) passWorld {
+	t.Helper()
+	h := newHelperWorld(t, t.Context())
+	o := newCoordinatorsOrg(t, "planner")
+	w := passWorld{helperWorld: h, t: t, agents: map[string]passAgent{}}
+	resolver := h.w.op.stack.TXTResolver()
+	var rows []any
+	for _, agent := range []struct {
+		name, soul, parent, state string
+		top                       any
+	}{
+		{"dev", "builder", "chief", "working", nil}, {"chief", "planner", "", "idle", true}, {"expert", "lead", "chief", "idle", false},
+		{"friend", "assistant", "", "idle", true}, {"ended", "lead", "chief", "stopped", false},
+	} {
+		rows = append(rows, map[string]any{"instance": agent.name, "agent": agent.soul, "topLevelThreads": agent.top, "liveState": agent.state})
+		seat, mail := h.newSeat(agent.name)
+		record := map[string]any{"instance": agent.name, "agent": agent.soul, "parentInstance": agent.parent,
+			"defaultTeam": map[string]any{"label": "main"}, "workspace": map[string]any{"deployment": o.folder}}
+		if agent.top != nil {
+			record["topLevelThreads"] = agent.top
+		}
+		writeAgentRecord(t, seat.Root, record)
+		w.agents[agent.name] = passAgent{mail: mail, thread: func(args ...string) commandRun {
+			return runCommandLine(t, resolver, seat.Root, append([]string{"thread"}, args...)...)
+		}}
+	}
+	o.answer(t, "rows", rows)
+	return w
+}
+
+// opens is a new thread of the agent name with the person.
+func (w passWorld) opens(name, title string) string {
+	w.t.Helper()
+	var answer threadActAnswer
+	w.read(w.agents[name].thread("open", "--title", title, "--parent", "none", "--task", "none", "--body", "I start."), &answer)
+	return answer.ConversationID
+}
+
+func (w passWorld) read(run commandRun, into any) {
+	w.t.Helper()
+	if err := json.Unmarshal([]byte(run.ok(w.t)), into); err != nil {
+		w.t.Fatalf("answer %s: %v", run.stdout, err)
+	}
+}
+
+// says is a message of the person in thread.
+func (w passWorld) says(thread, words string) string {
+	w.t.Helper()
+	return w.person("send", "--conversation-id", thread, "--body", words).thread(w.t).MessageID
+}
+
+func (w passWorld) passes(name string, args ...string) passAnswer {
+	w.t.Helper()
+	var answer passAnswer
+	w.read(w.agents[name].thread(append([]string{"pass"}, args...)...), &answer)
+	return answer
+}
+
+func (w passWorld) refused(name, code, says string, args ...string) {
+	w.t.Helper()
+	run := w.agents[name].thread(append([]string{"pass"}, args...)...)
+	run.refused(w.t, code)
+	if !strings.Contains(string(run.stdout), says) {
+		w.t.Errorf("%s by %s: %s; want it to say %q", code, name, run.stdout, says)
+	}
+}
+
+func (w passWorld) mails(name, thread string) []awid.InboxMessage {
+	w.t.Helper()
+	return w.agents[name].mail("show", "--conversation-id", thread).thread(w.t).Messages
+}
+
+// owed is what the card of thread says, as the agent name reads it.
+func (w passWorld) owed(name, thread string) string {
+	w.t.Helper()
+	var card threadCard
+	w.read(w.agents[name].thread("card", "--conversation-id", thread), &card)
+	return debtsSaid(card.Owed, card.CannotTell)
+}
+
+// lastLine is the newest mail of thread, which must be a receipt for message.
+func (w passWorld) lastLine(name, thread, message string) string {
+	w.t.Helper()
+	all := w.mails(name, thread)
+	last := all[len(all)-1]
+	line := last.ThreadLine()
+	if line == nil || line.Key != awid.LineState || line.Value == nil || *line.Value != awid.LineRead || line.Answers != message {
+		w.t.Fatalf("the newest mail of thread %s is no receipt for %s: %+v", thread, message, last)
+	}
+	return last.Body
+}
+
+// shown is the mail messageID as the agent name reads it.
+func (w passWorld) shown(name, messageID string) shownMail {
+	w.t.Helper()
+	var page struct {
+		Messages []shownMail `json:"messages"`
+	}
+	w.read(w.agents[name].mail("show", "--message-id", messageID), &page)
+	if len(page.Messages) != 1 {
+		w.t.Fatalf("%s reads %d mails of the ID %s", name, len(page.Messages), messageID)
+	}
+	return page.Messages[0]
+}
+
+const qaWords = "QA: Counter, build 1a2b3c4, 390 px\nhttp://localhost:4173/count\n\n1. nav > banner \"The count\"\n   Route: /count\n   This banner is too big.\n" +
+	"   ![1](attachment:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png)\n\n2. main > button \"Add\"\n   And this one is \"too\" small — sí.\n" +
+	"   ![2](attachment:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210.webp)\n"
+
+// On the real service, with a test person: a message goes from an agent to its
+// coordinator, and from there into a thread, and the three threads read right.
+func TestAPassOfTwoHopsOnTheService(t *testing.T) {
+	w := newPassWorld(t)
+	first := w.opens("dev", "The count")
+	// A QA mail, in the thread that the person chose for it.
+	message := w.says(first, qaWords)
+	sent := len(w.mails("dev", first))
+
+	hop := w.passes("dev", message, "--note", "This is for another app.")
+	if hop.Passed != message || hop.To != (waitOn{passedKindAgent, "chief"}) || hop.LineIn != first {
+		t.Fatalf("passed to its coordinator: %+v", hop)
+	}
+	if got := w.lastLine("dev", first, message); got != "state: read\npassed: agent:chief" || len(w.mails("dev", first)) != sent+1 {
+		t.Fatalf("the line of the first thread: %q", got)
+	}
+	if got := w.owed("dev", first); got != "?message" {
+		t.Fatalf("owed in the first thread while the coordinator has it: %q", got)
+	}
+	// The person sees no unread mail for it, and the line is hidden from the text.
+	if got := w.personText("show", "--conversation-id", first).ok(t); strings.Contains(got, "passed:") {
+		t.Fatalf("the person's text shows the line: %s", got)
+	}
+
+	carried := w.shown("chief", hop.MessageID)
+	if carried.Body != "This is for another app.\n\n"+qaWords || carried.Subject != "Passed on: The count" ||
+		carried.Passed == nil || *carried.Passed != (passedWords{MessageID: message, ConversationID: first, ByPerson: byPersonVerified}) {
+		t.Fatalf("what the coordinator reads: %+v, %+v", carried.InboxMessage, carried.Passed)
+	}
+
+	// The same command again sends nothing, and another place is refused.
+	again := w.passes("dev", message)
+	if again.Result != resultSentBefore || again.MessageID != hop.MessageID || len(w.mails("dev", first)) != sent+1 {
+		t.Fatalf("the same command again: %+v", again)
+	}
+	w.refused("dev", codeAlreadyPassed, "agent:chief", message, "--to", "expert")
+
+	place := later(w.agents["chief"].thread, "pass", hop.MessageID, "--new-thread", "--title", "The banner of the counter", "--parent", "none", "--task", "none")
+	var put passAnswer
+	w.read(place(), &put)
+	if put.Passed != message || put.To.Kind != passedKindThread || put.To.ID != put.ConversationID || put.LineIn != "" {
+		t.Fatalf("put into a new thread: %+v", put)
+	}
+	second := put.ConversationID
+	if got := w.owed("chief", second); got != "message "+put.MessageID {
+		t.Fatalf("owed in the thread that has it: %q", got)
+	}
+	in := w.mails("chief", second)
+	seen := w.person("show", "--conversation-id", second).thread(t).Messages
+	if len(in) == 0 || len(in) != len(seen) {
+		t.Fatalf("the new thread: %+v", in)
+	}
+	for _, row := range [][]awid.InboxMessage{in, seen} {
+		var act *awid.SignedThreadAct
+		for _, mail := range row {
+			if mail.MessageID == put.MessageID {
+				act = mail.ThreadAct()
+			}
+		}
+		if act == nil || act.Message != message || act.Conversation != first || act.Passed() == nil || act.Passed().Body != qaWords {
+			t.Fatalf("the mail in the new thread names %+v", act)
+		}
+	}
+	w.read(place(), &again)
+	if again.MessageID != put.MessageID || again.ConversationID != second || len(w.mails("chief", second)) != len(in) {
+		t.Fatalf("the same place again: %+v", again)
+	}
+	w.refused("chief", codeAlreadyPassed, "thread:"+second, hop.MessageID, "--to", "expert")
+
+	// The first agent's line stays: the app reads the last place from the mail.
+	if got := w.lastLine("dev", first, message); got != "state: read\npassed: agent:chief" {
+		t.Fatalf("the line of the first thread, at the end: %q", got)
+	}
+	w.agents["chief"].mail("send", "--conversation-id", second, "--body", "It is smaller now.").thread(t)
+	if got := w.owed("chief", second); got != "" {
+		t.Fatalf("owed after the answer: %q", got)
+	}
+}
+
+// On the real service: a message that comes back is owed in its thread again,
+// until it is answered there or goes on.
+func TestAPassThatComesBackOnTheService(t *testing.T) {
+	w := newPassWorld(t)
+	first := w.opens("dev", "The count")
+	message := w.says(first, "Is the sum right?")
+	hop := w.passes("dev", message)
+	w.refused("chief", codePassUseBack, "--back --note", hop.MessageID, "--to", "dev")
+	back := w.passes("chief", hop.MessageID, "--back", "--note", "It is your count: answer it there.")
+	if back.To != (waitOn{passedKindAgent, "dev"}) || back.ConversationID != hop.ConversationID || back.LineIn != "" {
+		t.Fatalf("given back: %+v", back)
+	}
+	if got := w.shown("dev", back.MessageID); got.Body != "It is your count: answer it there.\n\nIs the sum right?" || got.ThreadAct == nil || !got.ThreadAct.Back || got.Passed == nil || got.Passed.ByPerson != byPersonVerified {
+		t.Fatalf("what comes back: %+v, %+v", got.InboxMessage, got.Passed)
+	}
+	for range 2 {
+		here := w.passes("dev", back.MessageID, "--to-thread", first)
+		if here.MessageID != "" || here.To != (waitOn{passedKindThread, first}) || here.LineIn != first {
+			t.Fatalf("back in its thread: %+v", here)
+		}
+	}
+	if got := w.lastLine("dev", first, message); got != "state: read\npassed: thread:"+first {
+		t.Fatalf("the line of a message that came back: %q", got)
+	}
+	if got := w.owed("dev", first); got != "message "+message {
+		t.Fatalf("owed when it came back: %q", got)
+	}
+	// It goes on to another place, from the mail that brought it back.
+	on := w.passes("dev", back.MessageID, "--to", "expert")
+	if on.To != (waitOn{passedKindAgent, "expert"}) || w.lastLine("dev", first, message) != "state: read\npassed: agent:expert" || w.owed("dev", first) != "?message" {
+		t.Fatalf("passed on after it came back: %+v, owed %q", on, w.owed("dev", first))
+	}
+	// The lead puts it into a thread of its own that exists.
+	own := w.opens("expert", "The sum")
+	put := w.passes("expert", on.MessageID, "--to-thread", own)
+	if put.To != (waitOn{passedKindThread, own}) || w.owed("expert", own) != "message "+put.MessageID {
+		t.Fatalf("put into a thread that exists: %+v, owed %q", put, w.owed("expert", own))
+	}
+	if got := w.shown("expert", put.MessageID); got.Body != "Is the sum right?" {
+		t.Fatalf("the words, after four hops: %q", got.Body)
+	}
+
+	// A thread of the agent's own takes its other thread's message, with the line.
+	other := w.opens("dev", "The table")
+	next := w.says(first, "And the table?")
+	moved := w.passes("dev", next, "--to-thread", other)
+	if moved.LineIn != first || w.lastLine("dev", first, next) != "state: read\npassed: thread:"+other || w.owed("dev", other) != "message "+moved.MessageID {
+		t.Fatalf("passed to a thread of its own: %+v, owed there %q", moved, w.owed("dev", other))
+	}
+}
+
+// On the real service: each refusal names the right way, and sends nothing.
+func TestThePassRefusalsOnTheService(t *testing.T) {
+	w := newPassWorld(t)
+	first := w.opens("dev", "The count")
+	message := w.says(first, "Is the sum right?")
+	mine := w.agents["dev"].mail("send", "--conversation-id", first, "--body", "I look.").thread(t).MessageID
+	rename := w.says(first, "title: My count")
+	from := w.agents["chief"].mail("send", "--to", "dev", "--subject", "Work", "--body", "Joan wants the sum.").thread(t).MessageID
+	foreign, agents := w.opens("chief", "Top"), w.agents["dev"].mail("send", "--to", "chief", "--subject", "Help", "--body", "Hello.").thread(t).ConversationID
+	top := w.says(foreign, "Do this.")
+	person := w.agents["dev"].mail("show", "--message-id", message).thread(t).Messages[0].FromAlias
+	before := len(w.mails("dev", first))
+	for _, c := range []struct {
+		by, code, says string
+		args           []string
+	}{
+		{"dev", codePassNotThePersons, "aweb mail send --to", []string{from}},
+		{"dev", codePassNotThePersons, "you wrote it", []string{mine}},
+		{"dev", codePassNoWords, "a rename", []string{rename}},
+		{"dev", "message_not_found", "Give the ID", []string{newMessageID(t)}},
+		{"dev", "message_not_found", "Give the ID", []string{top}},
+		{"dev", codePassToSelf, "--to-thread or --new-thread", []string{message, "--to", "dev"}},
+		{"dev", codePassHereAlready, "answer it there", []string{message, "--to-thread", first}},
+		{"dev", codePassNothingToBack, "no agent to give it back to", []string{message, "--back", "--note", "No."}},
+		{"dev", codePassNotYourThread, "you are not in thread", []string{message, "--to-thread", foreign}},
+		{"dev", codePassNotYourThread, "is not with the person", []string{message, "--to-thread", agents}},
+		{"dev", codePassNoPlace, "aweb coordinators holds", []string{message, "--to", "friend"}},
+		{"dev", codePassNoPlace, "friend is no coordinator and no lead", []string{message, "--to", "friend"}},
+		{"dev", codePassAgentNotThere, "does not run now", []string{message, "--to", "ended"}},
+		{"dev", codePassToPerson, "--new-thread", []string{message, "--to", person}},
+		{"chief", codePassNeedsPlace, "aweb coordinators holds", []string{top}},
+	} {
+		w.refused(c.by, c.code, c.says, c.args...)
+	}
+	if got := len(w.mails("dev", first)); got != before {
+		t.Fatalf("the refusals sent %d mails into the thread", got-before)
+	}
+	if got := w.agents["expert"].mail("inbox", "--count-only"); countOnly(t, got) != 0 {
+		t.Fatalf("a refusal sent a mail to the lead: %s", got.stdout)
+	}
+}

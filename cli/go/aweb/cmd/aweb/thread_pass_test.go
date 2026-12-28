@@ -76,6 +76,17 @@ func TestPassedLine(t *testing.T) {
 	}
 }
 
+// The title of a thread between two agents names the first thread through every
+// hop.
+func TestPassedSubject(t *testing.T) {
+	for title, want := range map[string]string{"The count": "Passed on: The count", "Re: The count": "Passed on: The count",
+		"Passed on: The count": "Passed on: The count", "re: Passed on: The count": "Passed on: The count", " ": "Passed on: a message of the person"} {
+		if got := passedSubject(title); got != want {
+			t.Errorf("%q: %q; want %q", title, got, want)
+		}
+	}
+}
+
 // Where a message goes, from the flags and from the agent's own record.
 func TestPassPlace(t *testing.T) {
 	yes, no := true, false

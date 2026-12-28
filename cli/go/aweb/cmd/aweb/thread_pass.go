@@ -436,20 +436,18 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		}
 		answer.MessageID, answer.ConversationID, answer.Result = stored.MessageID, stored.ConversationID, resultSentBefore
 	}
-	var first []awid.InboxMessage
+	title := message.given.Subject
+	var line *awid.SendMessageRequest
 	if message.mine {
 		// The thread takes the line, or nothing is sent.
-		if first, _, err = readThread(ctx, p.c, message.thread(), nil); err != nil {
-			return fail(fmt.Errorf("read the thread where the person wrote the message: %w; nothing was sent", err))
-		}
-		if _, err := threadMail(message.thread(), first, nil, ""); err != nil {
+		if line, title, err = p.firstThread(ctx, message); err != nil {
 			return fail(err)
 		}
 	}
 	if stored == nil {
 		switch {
 		case place.agent != "":
-			answer, err = p.toAgent(ctx, message, place, act, body, carrierID)
+			answer, err = p.toAgent(ctx, message, place, passedSubject(title), act, body, carrierID)
 		case place.back:
 			answer, err = p.toSender(ctx, message, act, body, carrierID)
 		default:
@@ -460,7 +458,7 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		}
 	}
 	if message.mine {
-		if err := p.sayWhere(ctx, message, answer.To, lineMessageID(carrierID, passedLineMessageID)); err != nil {
+		if err := p.sayWhere(ctx, line, message, answer.To, lineMessageID(carrierID, passedLineMessageID)); err != nil {
 			return fail(&refusal{code: codePassLineNotSent, exit: exitParentCheckUnavailable, fields: map[string]any{"to": answer.To, "message_id": answer.MessageID, "conversation_id": answer.ConversationID},
 				message: fmt.Sprintf("the message went to %s (message %s), but the line that says so in thread %s did not (%s); %s", answer.To, answer.MessageID, message.thread(), oneLineError(err), passRunAgain)})
 		}
@@ -491,14 +489,36 @@ func (place passPlace) is(carrier awid.InboxMessage, to waitOn, message passedMa
 	return to.Kind == passedKindThread && replySubject("", carrier.Subject) == replySubject("", f.title)
 }
 
-// toAgent sends the message to an agent, in a new thread between the two.
-func (p passer) toAgent(ctx context.Context, message passedMail, place passPlace, act *awid.ThreadAct, body, messageID string) (passAnswer, error) {
-	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
-	subject := strings.TrimSpace(message.original.Subject)
-	if len(subject) >= 3 && strings.EqualFold(subject[:3], "re:") {
-		subject = strings.TrimSpace(subject[3:])
+// firstThread is the mail that the line about message is in the thread where
+// the person wrote it, with no body yet, and that thread's title.
+func (p passer) firstThread(ctx context.Context, message passedMail) (*awid.SendMessageRequest, string, error) {
+	rows, state, err := readThread(ctx, p.c, message.thread(), nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("read the thread where the person wrote the message: %w; nothing was sent", err)
 	}
-	req := &awid.SendMessageRequest{Subject: passedSubjectPrefix + subject, Body: body, ThreadAct: act}
+	line, err := threadMail(message.thread(), rows, nil, "")
+	return line, threadTitle(rows, threadLines(p.person, state.partyPair(), p.c.identity())), err
+}
+
+// passedSubject is the title of the thread between two agents in which one
+// passes a message of the person to the other: title is the one of the thread
+// that it comes from.
+func passedSubject(title string) string {
+	title = strings.TrimSpace(title)
+	if len(title) >= 3 && strings.EqualFold(title[:3], "re:") {
+		title = strings.TrimSpace(title[3:])
+	}
+	title = strings.TrimPrefix(title, passedSubjectPrefix)
+	if title == "" {
+		title = "a message of the person"
+	}
+	return passedSubjectPrefix + title
+}
+
+// toAgent sends the message to an agent, in a new thread between the two.
+func (p passer) toAgent(ctx context.Context, message passedMail, place passPlace, subject string, act *awid.ThreadAct, body, messageID string) (passAnswer, error) {
+	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
+	req := &awid.SendMessageRequest{Subject: subject, Body: body, ThreadAct: act}
 	chooseMessageID(req, messageID)
 	if err := startNewThread(req); err != nil {
 		return fail(err)
@@ -585,25 +605,25 @@ func (p passer) carried(message passedMail, resp *awid.SendMessageResponse, to w
 // back there: it is owed there again until this agent answers it.
 func (p passer) takeBack(ctx context.Context, message passedMail) (passAnswer, error) {
 	here := waitOn{Kind: passedKindThread, ID: message.thread()}
-	if err := p.sayWhere(ctx, message, here, lineMessageID(message.given.MessageID, returnedLineMessageID)); err != nil {
+	line, _, err := p.firstThread(ctx, message)
+	if err != nil {
+		return passAnswer{}, err
+	}
+	if err := p.sayWhere(ctx, line, message, here, lineMessageID(message.given.MessageID, returnedLineMessageID)); err != nil {
 		return passAnswer{}, err
 	}
 	return passAnswer{ConversationID: here.ID, Passed: message.original.MessageID, To: here, LineIn: here.ID}, nil
 }
 
-// sayWhere writes the quiet line that says where message is, in the thread
-// where the person wrote it.
-func (p passer) sayWhere(ctx context.Context, message passedMail, to waitOn, messageID string) error {
-	body := passedLine(to)
-	req, err := threadMail(message.thread(), []awid.InboxMessage{message.original}, nil, body)
-	if err != nil {
-		return err
-	}
-	if req.ThreadLine = readReceipt(body, message.original.MessageID); req.ThreadLine == nil {
+// sayWhere sends line, the mail of the thread where the person wrote message
+// (firstThread), as the quiet line that says where the message is.
+func (p passer) sayWhere(ctx context.Context, line *awid.SendMessageRequest, message passedMail, to waitOn, messageID string) error {
+	line.Body = passedLine(to)
+	if line.ThreadLine = readReceipt(line.Body, message.original.MessageID); line.ThreadLine == nil {
 		return fmt.Errorf("no line can say that the message is at %s", to)
 	}
-	chooseMessageID(req, messageID)
-	_, err = p.c.SendMessageByIdentity(ctx, req)
+	chooseMessageID(line, messageID)
+	_, err := p.c.SendMessageByIdentity(ctx, line)
 	return chosenSendError(err)
 }
 
