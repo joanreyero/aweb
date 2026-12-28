@@ -130,6 +130,13 @@ export function markStarted(home, at) {
   if (value) write(home, "hold.json", { ...value, started: at });
 }
 export function release(home) { rmSync(join(home, LIVE_DIR, "hold.json"), { force: true }); }
+/** Somebody's stop ends a quiet restart of the home, one that is at work and one that was killed. The restart's
+ *  own stop does not, and a stop with the host is nobody's: the restart is finished after it. The stop goes on
+ *  where the hold cannot be removed: nothing can be written there, so no restart starts the agent either. */
+export function endRestart(home, { forRestart, withHost } = {}) {
+  if (forRestart === true || withHost === true) return;
+  try { release(home); } catch { /* see above */ }
+}
 /** Whether a hold is past its time: its restart died, its new program died, or it never came. */
 export function holdOver(home, now = Date.now()) {
   const held = read(home, "hold.json");

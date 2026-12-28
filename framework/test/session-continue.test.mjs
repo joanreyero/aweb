@@ -13,6 +13,7 @@ import { providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { readBridgeArgs } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { nativeHistoryPath } from "../packages/record/lib/native-history.mjs";
 import { recordRenewal } from "../lib/renewal-record.mjs";
+import { claimHomeFor, releaseHomeClaim, stopInstanceSession } from "../lib/core.mjs";
 
 const HOST_STOP = fileURLToPath(new URL("../lib/host-stop-child.mjs", import.meta.url));
 
@@ -390,19 +391,37 @@ test("a stop by somebody always holds against a quiet restart, whenever it comes
   oats("stop", "seat");
   ended("after a run read that the restart is unfinished");
 
-  // Just after the restart's start: the restart sees that its new program does not run, and asks why. A program
-  // that died needs the next run. One that somebody stopped needs nothing.
+  // One of the restart's own commands is at work and has the home's claim: somebody's stop is refused, and still
+  // ends the restart. (This process holds the claim in its place.) So is a stop that asks for the claim itself.
+  const young = () => writeFileSync(live("hold.json"), JSON.stringify({ api: 1, at: new Date().toISOString(), until: new Date(Date.now() + 120_000).toISOString() }));
+  for (const [verb, stopIt] of [
+    ["stop", () => refused("stop", "seat").code], ["upgrade", () => refused("stop", "seat").code], ["start", () => refused("stop", "seat").code],
+    ["upgrade", () => { try { return stopInstanceSession(home, {}); } catch (e) { return e.code; } }],
+  ]) {
+    young();
+    const claim = claimHomeFor(verb, "seat", home);
+    try { assert.equal(stopIt(), "E_LIFECYCLE_BUSY"); } finally { releaseHomeClaim(claim); }
+    ended(`while the restart's ${verb} is at work`);
+  }
+  young();
+  const claim = claimHomeFor("upgrade", "seat", home);
+  try { assert.throws(() => stopInstanceSession(home, { withHost: true }), { code: "E_LIFECYCLE_BUSY" }); } finally { releaseHomeClaim(claim); }
+  assert.equal(holds(), true, "a stop with the host that is refused ends nothing");
+  oats("stop", "seat");
+
+  // Just after the restart's start: the restart does not see its new program, and asks why. Only an agent that
+  // somebody stopped stays stopped. One that runs does not, nor one whose program died: it needs the next run.
   await runs();
   oats("instance", "rest", "seat", "--hold");
   oats(...stop);
   writeFileSync(join(fx.base, "die"), "");
   oats(...start);
+  const why = () => oats("instance", "rest", "seat").agents;
   for (const end = Date.now() + 60_000; oats("session", "inspect", "--home", home).running;) assert.ok(Date.now() < end, "it did not die");
   rmSync(join(fx.base, "die"));
-  const why = () => { const { needs, due, reason } = oats("instance", "rest", "seat", "--hold"); return [needs, due, reason]; };
-  assert.deepEqual(why(), [true, false, "its new program does not run"]);
+  assert.deepEqual([holds(), why()], [true, []]);
   oats("stop", "seat");
-  assert.deepEqual(why(), [false, false, "does not run"]);
+  assert.deepEqual(why(), [{ agent: "seat", needs: false, due: false, staysStopped: true, reason: "does not run" }]);
   ended("just after the restart's start");
 
   // Somebody stopped it and started it again: it is not stopped a second time.
@@ -414,6 +433,8 @@ test("a stop by somebody always holds against a quiet restart, whenever it comes
   assert.equal(refused(...stop).code, "E_RESTART_ENDED");
   assert.equal(oats("session", "inspect", "--home", home).running, true);
   assert.equal(launches().length, before);
+  young();
+  assert.deepEqual([why()[0].staysStopped, holds()], [undefined, true], "it runs, and the question changes nothing");
 
   // The host stops: nobody asked for the agent to stay down, so an unfinished restart is still one after it.
   late();

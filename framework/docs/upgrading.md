@@ -433,10 +433,13 @@ and Claude gets the bridge's rules for that only at a start.
 - **Somebody's stop always holds.** While the hold is in the home, only the
   restart may stop the agent and start it again (`--for-restart` on `oats stop`
   and `oats start --continue`, which nothing else passes). Anybody else's stop
-  removes the hold, at any moment, and with that the restart is over: its own next
-  stop or start is refused (`E_RESTART_ENDED`), also when the agent was started
-  again meanwhile. The agent is left as it is, its row says `somebody stopped it`,
-  and the run goes on with the next agent.
+  removes the hold, and with that the restart is over: its own next stop or start
+  is refused (`E_RESTART_ENDED`), also when the agent was started again meanwhile.
+  The agent is left as it is, its row says `somebody stopped it`, and the run goes
+  on with the next agent. A stop that comes while a command of the restart works
+  on the agent is refused (`E_LIFECYCLE_BUSY`), and ends the restart all the same.
+  Only when that command is the restart's start can the agent still come up: stop
+  it again then.
 - **A program that does not start stops no other agent.** The new program must
   live for some seconds before the next agent is stopped. When it does not, the
   run stops nobody else, and the next run first starts that one again. While it
@@ -444,7 +447,8 @@ and Claude gets the bridge's rules for that only at a start.
   to run now, `aweb stop <agent>` ends its restart, and the others go on.
 
 `oats instance rest (<instance> | --running)` only says which agents need a
-restart, which are due, and why the others are not.
+restart, which are due, and why the others are not. Asked of one agent that does
+not run, and that no restart brings back, it says `staysStopped: true`.
 
 ## The move to the oats-project organisation
 

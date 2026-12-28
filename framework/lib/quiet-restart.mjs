@@ -70,7 +70,9 @@ function unfinishedRow({ name, home }, now = Date.now()) {
 }
 
 /** The rows of one agent, or of every one of the deployment, that runs or was stopped for a restart that
- *  did not end. */
+ *  did not end. One agent has a row too when nothing runs and no restart of it goes on: `staysStopped: true`.
+ *  A restart whose new program does not run asks that, to tell a program that died (its hold is there, and there
+ *  is no such row) from one that somebody stopped. */
 export function restRows(ctx, root, { name = null, home, io } = {}) {
   // A home that cannot be read, or whose swap cannot be finished, is that agent's row and nobody else's.
   const row = (one, running) => {
@@ -87,7 +89,9 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
   if (name) {
     const found = resolveInstance(ctx, root, name, { home });
     const { running } = inspectInstanceSession(found.home, { io });
-    return running === null ? [] : row({ name, home: found.home }, running);
+    if (running === null) return [];
+    const rows = row({ name, home: found.home }, running);
+    return running || rows.length || restartGoesOn(found.home) ? rows : [{ agent: name, needs: false, due: false, staysStopped: true, reason: "does not run" }];
   }
   const stopped = listInstances(root, undefined, io, { askProviders: false }).flatMap((agent) => agent.instances)
     .filter((one) => one.running === false && !one.retirePending && !one.retire).map((one) => ({ name: one.instance, home: one.home }));
@@ -99,8 +103,7 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
 export function holdForRestart(ctx, root, name, { home, io } = {}) {
   const [row] = restRows(ctx, root, { name, home, io }), at = resolveInstance(ctx, root, name, { home }).home;
   const other = { agent: name, needs: true, due: false, reason: "another command restarts it now" };
-  // The restart asks it too, when the program that it started does not run: that one died, or somebody stopped it.
-  if (!row) return held(at) ? other : restartGoesOn(at) ? { ...other, reason: "its new program does not run" } : { agent: name, needs: false, due: false, reason: "does not run" };
+  if (!row) return held(at) ? other : { agent: name, needs: false, due: false, reason: "does not run" };
   if (!row.due || row.stopped) return row;
   if (!hold(at)) return other;
   const again = restRow({ name, home: at });

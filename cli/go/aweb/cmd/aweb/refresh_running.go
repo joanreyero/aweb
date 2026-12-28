@@ -140,6 +140,8 @@ type restRow struct {
 	Due   bool   `json:"due"`
 	// Stopped: a restart was killed after its stop, and only the start is left.
 	Stopped bool `json:"stopped"`
+	// StaysStopped: nothing runs, and no restart of it goes on.
+	StaysStopped bool `json:"staysStopped"`
 	// Failed: it is due and cannot be restarted with its conversation.
 	Failed bool   `json:"failed"`
 	Why    string `json:"why"`
@@ -152,6 +154,11 @@ type restRow struct {
 	Reasons []string `json:"reasons"`
 	// down: this run left it with no program that runs (refreshAgent sets it).
 	down bool
+}
+
+// restAnswer is what `instance rest` answers without --hold: it holds nothing.
+type restAnswer struct {
+	Agents []restRow `json:"agents"`
 }
 
 func runRunningRefresh(ctx context.Context, out, errOut io.Writer, args []string, r runningRefresh) error {
@@ -237,9 +244,7 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 	if err != nil {
 		return nil, err
 	}
-	var rest struct {
-		Agents []restRow `json:"agents"`
-	}
+	var rest restAnswer
 	if err := json.Unmarshal(raw, &rest); err != nil {
 		return nil, fmt.Errorf("parse the agents that need a restart: %w", err)
 	}
@@ -368,13 +373,13 @@ func restartEnded(err error) bool {
 	return errors.As(err, &fwErr) && fwErr.Code == frameworkRestartEnded
 }
 
-// somebodyStopped asks why the new program of a quiet restart does not run. When
-// it died, the restart's hold is still there and the framework says that the agent
-// needs one. Only somebody's stop takes the hold.
+// somebodyStopped asks why no new program was seen after a quiet restart's
+// start. Only the framework's own word that the agent stays stopped is a yes: the
+// program may have died, or run where the look at it was not answered.
 func somebodyStopped(runFW func(...string) (json.RawMessage, error), agent string, scope []string) bool {
-	_, err := holdForRestart(runFW, agent, scope)
-	var gone *notDueError
-	return errors.As(err, &gone) && !gone.needs
+	raw, err := runFW(append([]string{"instance", "rest", agent, "--json"}, scope...)...)
+	var rest restAnswer
+	return err == nil && json.Unmarshal(raw, &rest) == nil && len(rest.Agents) == 1 && rest.Agents[0].StaysStopped
 }
 
 // leaveStopped gives the agent of the row to who stopped it: nothing of its

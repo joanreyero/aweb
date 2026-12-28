@@ -67,7 +67,7 @@ import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
 import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { held as restartHolds, markStarted, QUIET_RESTART, recordStart, refuseEndedRestart, release as releaseHold } from "./renewal-record.mjs";
+import { endRestart, held as restartHolds, markStarted, QUIET_RESTART, recordStart, refuseEndedRestart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
@@ -7470,6 +7470,8 @@ export function stopInstanceSession(home, o = {}) {
   // there has no claim to take and nothing to stop: it answers as it always did.
   const stop = () => stopSessionClaimed(home, o);
   if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
+  // Before the claim too: a command of the restart can hold it, and then this stop is refused (as applyStop does).
+  endRestart(home, o);
   const held = claimHomeFor("stop", basename(home), home);
   try { return stop(); } finally { releaseHomeClaim(held); }
 }
@@ -7516,10 +7518,8 @@ function stopSessionClaimed(home, o) {
   try {
     if (retireCarried(realHome)) throw oatsError("E_INSTANCE_RETIRING", `${basename(realHome)} is being retired; nothing was stopped`);
     const s = instanceSessionTarget(realHome);
-    // Somebody's stop ends a quiet restart of the home: one at work, and one that was killed. Before
-    // the signal, so that a stop that is killed itself ends it too. A stop with the host is nobody's:
-    // the restart is finished after it.
-    if (o.forRestart !== true && o.withHost !== true) releaseHold(realHome);
+    // Before the signal, so that a stop that is killed itself ends the restart too.
+    endRestart(realHome, o);
     // A launch that was sent to the home's provider and never recorded: the provider stops whatever
     // it started before anything else is answered. Never "not launched" while that is not known.
     const sent = s.unsettled;

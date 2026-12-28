@@ -8,7 +8,7 @@
  * make a retried apply return the first receipt rather than act twice.
  * Unknown is reported as unknown — never as "clean" or "no children". */
 import { retireCleanupAdmission } from "./retire-admission.mjs";
-import { refuseEndedRestart } from "./renewal-record.mjs";
+import { endRestart, refuseEndedRestart } from "./renewal-record.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -295,7 +295,9 @@ const STOP_CLAIM_PASSES = 3;
  *  nothing for that target and saying so (STOP_WARNINGS). In this order:
  *  1. the plan, read for its targets and for the home of the receipt;
  *  2. a receipt recorded under the same key is replayed (STORED_UNDER_KERNEL_CODES,
- *     replayedResults): read-only, before any claim;
+ *     replayedResults): read-only, before any claim. Then the hold of a quiet restart goes from
+ *     every target, unless this is that restart's own stop: one of its commands can hold a claim
+ *     that 3 wants, and a stop that is refused there still ends the restart (lib/renewal-record.mjs);
  *  3. the claim of every target, in one fixed order (by claim path), so that two overlapping
  *     stops cannot each hold half: one wins the first file both want, the other is refused at
  *     once and releases what it took. A holder is answered here, before a stale plan:
@@ -331,6 +333,7 @@ export function applyStop(ctx, root, name, { home, recursive = true, planRevisio
     const { [STORED_UNDER_KERNEL_CODES]: current, ...stored } = prior;
     return { ...stored, results: current === true ? stored.results : replayedResults(stored.results), replayed: true };
   }
+  for (const t of shown.targets) endRestart(t.home, { forRestart });
   const held = [];
   const release = () => { for (const h of held.splice(0)) releaseHomeClaim(h); };
   // Whether the first target's stop began: the one fact that says an effect may have happened.

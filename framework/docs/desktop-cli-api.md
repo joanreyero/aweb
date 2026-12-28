@@ -6366,19 +6366,21 @@ nothing, and the command already on the home is not disturbed.
 
 A [quiet restart](upgrading.md#the-quiet-restart) (feature `live-rules`) is
 several commands, and between two of them nothing holds the claim. Its hold on
-the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or a
-restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
-`details.action: "quiet-restart"`. `oats start`, `oats session start` and
-`oats session restart` do not give that answer at once: they say on stderr that
-they wait, and try again until the restart ends. Most often the agent runs then,
-and the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried
-again at its next due minute. A start with `--continue` or `--resume` is not
-refused. A stop is not refused either, and it ends the restart: it removes the
-hold. The restart's own two commands say what they are, `oats stop <instance>
---for-restart` and `oats start <instance> --continue --for-restart`. That stop
-is of the one agent and leaves the hold. Each of the two is refused
-`E_RESTART_ENDED`, with nothing stopped or started, when the hold is gone. The
-flag is for the quiet restart alone: a client never passes it.
+the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or
+a restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
+`details.action: "quiet-restart"`. `oats start`, `oats session start` and `oats
+session restart` do not give that answer at once: they say on stderr that they
+wait, and try again until the restart ends. Most often the agent runs then, and
+the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried again
+at its next due minute. A start with `--continue` or `--resume` is not refused.
+The hold refuses no stop, and a stop ends the restart: it removes the hold. It
+does so also when the stop itself is refused, because a command of the restart
+holds the claim (`E_LIFECYCLE_BUSY` in the table above). The restart's own two
+commands say what they are, `oats stop <instance> --for-restart` and `oats start
+<instance> --continue --for-restart`. That stop is of the one agent and leaves
+the hold. Each of the two is refused `E_RESTART_ENDED`, with nothing stopped or
+started, when the hold is gone. The flag is for the quiet restart alone: a
+client never passes it.
 
 <a id="upgrade-lifecycle-pairs"></a>
 The `instance-upgrade` pairs use the same home's lifecycle claim:
