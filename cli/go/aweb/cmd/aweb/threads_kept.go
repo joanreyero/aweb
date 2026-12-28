@@ -28,7 +28,7 @@ const (
 	// released client refuses a home that holds a name it does not know.
 	keptThreadsFile = "counted-threads.json"
 	// keptStopFile is beside it, empty: no count that began to be read before
-	// its time holds. A `state: read` that did not get the lock writes it.
+	// its time holds. A `state: read` that could not write the file writes it.
 	keptStopFile = "counted-threads.json.stop"
 	// keptThreadLife is how long a count is kept with no new read: a sender
 	// whose mail was verified, and is not any more, is seen after it.
@@ -173,11 +173,10 @@ func readKeptThreads(home string, now time.Time) keptThreads {
 }
 
 // changeKeptThreads writes the file again as change leaves it, and reports
-// whether it had the file's lock. The lock makes two commands at one time do it
-// one after the other, so that neither loses what the other wrote. When wait ends
-// before it has the lock, it writes nothing. A file that cannot be written is
-// removed: what it holds may be wrong after the change. None of it is a fault of
-// the command.
+// whether it did. The lock makes two commands at one time do it one after the
+// other, so that neither loses what the other wrote. When wait ends before it has
+// the lock, it writes nothing. A file that cannot be written is removed: what it
+// holds may be wrong after the change. None of it is a fault of the command.
 func changeKeptThreads(home string, wait time.Duration, change func(*keptThreads)) bool {
 	path := standinghome.BesidePath(home, keptThreadsFile)
 	lock, err := awconfig.TryLockExclusive(path + ".lock")
@@ -197,7 +196,7 @@ func changeKeptThreads(home string, wait time.Duration, change func(*keptThreads
 	if err != nil {
 		_ = os.Remove(path)
 	}
-	return true
+	return err == nil
 }
 
 // takeFor makes file the one of reader: the counts of any other go, since they
@@ -239,8 +238,8 @@ func keepsCounts(home standinghome.Home) bool {
 // passes a message on (`passed: `): the message can be owed again by it, after
 // "nothing is owed" was kept. No card may miss that.
 //
-// Where the lock does not come in time, it stops every count of before
-// (keptStopFile), also one that the command with the lock writes later.
+// Where that is not written, as the lock did not come in time, it stops every
+// count of before (keptStopFile), also one that another command writes later.
 func (m messaging) SendMessageByIdentity(ctx context.Context, req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 	if line := req.ThreadLine; line != nil && line.Key == awid.LineState && line.Value != nil && *line.Value == awid.LineRead && keepsCounts(m.Home) {
 		if !changeKeptThreads(m.Home.Root, receiptLockWait, func(file *keptThreads) {
