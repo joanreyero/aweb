@@ -160,11 +160,11 @@ export class RunnerRecord {
     this.save();
   }
 
-  /** Claude starts a turn of its own now. A timer that runs starts one, so one (and a wake-up) whose
-   *  time has come ran, and waits no more. One that came due while a turn ran starts its own turn after that one, and
-   *  waits until then. A timer with no known time goes on counting: unknown is not quiet. */
-  ownTurn() {
-    const { waits, own } = this.value, now = this.now(), due = (one) => Date.parse(one?.at) <= now;
+  /** Claude started a turn of its own at `began`. A timer that runs starts one, so one (and a wake-up) whose
+   *  time had come then ran, and waits no more. One that came due while a turn ran starts its own turn after that one,
+   *  and waits until then. A timer with no known time goes on counting: unknown is not quiet. */
+  ownTurn(began) {
+    const { waits, own } = this.value, due = (one) => Date.parse(one?.at) <= began;
     const left = own.timers.filter((timer) => !due(timer));
     if (left.length === own.timers.length && !due(own.wake)) return;
     own.timers = left;

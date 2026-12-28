@@ -298,7 +298,7 @@ test("a timer for one time counts until it ran: a turn of Claude's own starts af
   const dir = home(t);
   let now = NOW;
   const runner = new RunnerRecord(dir, say, () => now), timers = () => readRunner(dir).waits.timers;
-  const ownTurn = () => { runner.turn(true); runner.ownTurn(); runner.turn(false); };
+  const ownTurn = (began = now) => { runner.turn(true); runner.ownTurn(began); runner.turn(false); };
   runner.begin();
   for (const line of [...once("ran", "", "2026-12-24T10:05:00Z"), ...once("later", "", "2026-12-24T12:00:00Z"), ...once("no time", "")]) runner.line(line);
   now = at("2026-12-24T10:06:00Z");
@@ -311,6 +311,8 @@ test("a timer for one time counts until it ran: a turn of Claude's own starts af
   ownTurn();
   assert.equal(timers(), 2, "it goes one time");
   now = at("2026-12-24T12:00:01Z");
+  ownTurn(at("2026-12-24T11:59:59Z"));
+  assert.equal(timers(), 2, "its time came in this turn: it runs after it");
   ownTurn();
   assert.equal(timers(), 1, "the one with no known time counts");
   runner.line(call("w", "ScheduleWakeup", { delaySeconds: 60, prompt: "Look" })); runner.line(answer("w", { scheduledFor: at("2026-12-24T12:01:00Z") }));

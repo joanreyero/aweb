@@ -1005,7 +1005,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   return new Promise((resolve) => {
     let ended = false, stopping = false;
     const turns = [];
-    // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`).
+    // `claudeTurn`: a turn of Claude's runs, the bridge's or Claude's own (from `init` to `result`); `turnBegan`: when.
     // `humanId`: the seat's person, once `aweb who` said it, and "" when it said that there is none;
     // `team`: the seat's own team; `asked`: the first answers came, or the start stopped waiting for
     // them (learnSeat).
@@ -1014,7 +1014,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `fault`: the kind of the error that Claude's stream said last in its running turn, "" for none.
     // `refused`: the account refuses every request (accountSays), or null.
     let fault = "", refused = null;
-    let current = null, messages = 0, claudeTurn = false, humanId, team, asked = false, echoTimer = null;
+    let current = null, messages = 0, claudeTurn = false, turnBegan = 0, humanId, team, asked = false, echoTimer = null;
     const given = new Map();
 
     // Starts a program of the bridge's own, or throws. Node throws some errors of a start (ETXTBSY, ENOMEM) and
@@ -2132,12 +2132,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (message.type === "assistant" && !message.parent_tool_use_id) fault = typeof message.error === "string" ? message.error : "";
       if (message.type === "system" && message.subtype === "init") {
         claudeTurn = true;
+        turnBegan = now();
         fault = "";
         runner.turn(true);
         waitForEcho();
         if (current?.given) current.passed = true;
         else {
-          if (!stopping) runner.ownTurn();
+          if (!stopping) runner.ownTurn(turnBegan);
           say("Claude started a turn of its own: its text reaches nobody");
         }
         return;
@@ -2147,7 +2148,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         channelLines.ended(!current?.taken);
         if (current?.taken) { finishTurn(message); return; }
         // A turn of Claude's own ended. A message that the bridge gave and Claude did not take yet
-        // is Claude's next turn.
+        // is Claude's next turn. (Only now is it known whose turn this was, when a message was given at its `init`.)
+        if (!stopping) runner.ownTurn(turnBegan);
         io.stdout.write("\n");
         say(`Claude's own turn ended${message.is_error ? ` in an error: ${oneLine(message.result ?? message.subtype ?? "unknown")}` : ""}`);
         accountSays(message);

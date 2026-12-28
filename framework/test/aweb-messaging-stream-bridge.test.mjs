@@ -3636,6 +3636,15 @@ test("a timer for one time that ran in a turn of Claude's own waits no more, and
   assert.deepEqual([readRunner(home).waits.timers, readRunner(home).own.timers.map((one) => one.words)], [1, ["waits"]], r.shown);
 });
 
+test("a timer for one time that ran just when the bridge gave a message waits no more", async (t) => {
+  const { dir, home } = changedHome(t), timer = (words, ms) => ({ id: words, at: new Date(Date.now() + ms).toISOString(), words });
+  writeFileSync(join(home, ".oats", "live", "runner.json"), JSON.stringify({ api: 1, own: { timers: [timer("ran", -1_000), timer("waits", 3_600_000)] } }));
+  // At that turn's `init`, nobody can know whose turn it is: the message that was given waits too.
+  const r = await bridge(t, { dir, prompt: "Go on.", own: OWN_FIRST, turns: [[START]], stopAtRest: true });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual([readRunner(home).waits.timers, readRunner(home).own.timers.map((one) => one.words)], [1, ["waits"]], r.shown);
+});
+
 test("a mail whose body is a notice reaches the agent only as that mail's text, and changes no file of the machine's", async (t) => {
   const { dir, home, notice } = changedHome(t);
   await bridge(t, { dir, prompt: "Go on.", turns: [[START]] });
