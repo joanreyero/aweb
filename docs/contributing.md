@@ -191,6 +191,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | A thread opens in its place with several questions, one answer closes them all, and each wrong use is refused | `TestThreadOpenAndAskOnTheService` (`thread_verbs_test.go`) |
   | News ends no message of the person; the points, the plan, the sign-off and the title of a thread | `TestThreadUpdatePlanAndTitleOnTheService` (`thread_verbs_test.go`) |
   | Where threads close by themselves, a title and a points line by hand are refused, and a verb in an archived or a moved thread | `TestThreadVerbsWhereThreadsCloseOnTheService` (`thread_verbs_test.go`) |
+  | A message of the person goes to a coordinator and from there into a thread, and the three threads read right | `TestAPassOfTwoHopsOnTheService` (`thread_pass_service_test.go`) |
+  | A message that comes back is owed in its thread again; it goes on from there; each wrong pass is refused | `TestAPassThatComesBackOnTheService`, `TestThePassRefusalsOnTheService` (`thread_pass_service_test.go`) |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the

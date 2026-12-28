@@ -1421,12 +1421,16 @@ scenario_14() {
 # is refused before anything is sent, and that is what runs here.
 scenario_15() {
   begin 15 "The verbs of a thread with the person send nothing between two agents"
-  local c n0 verb
+  local c n0 verb mine theirs
   open_thread "$B_NAME" "scratch $RUN 15 verbs" "$(body "15, a thread for the verbs")"
   c=$CONV
   ran "open the thread" "$c"
   is_uuid "$c" || return
+  mine=$MSG
   if ((!CAN_ASK)); then
+    as_b mail send --conversation-id "$c" --body "$(body "15, a message of B")" --json
+    ran "B answers in the thread" "$c"
+    theirs=$(q get "$WORK/out" message_id)
     show_json A "$c"
     n0=$(q msgcount "$SHOW")
     for verb in ask update points plan title; do
@@ -1440,6 +1444,15 @@ scenario_15() {
       refused "$verb in a thread that is not with A's person" "$c"
       ok "the refusal of $verb is not_your_person" "$(grep -qF not_your_person <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)" "$c"
     done
+    # Only the person's own words are passed on: neither A's, nor another agent's.
+    as_a thread pass "$mine" --to "$B_NAME" --json
+    refused "pass of A's own message" "$c"
+    ok "the refusal is pass_not_the_persons" "$(grep -qF pass_not_the_persons <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)" "$c"
+    as_a thread pass "$theirs" --to "$B_NAME" --json
+    refused "pass of a message that A's person did not write" "$c"
+    ok "that refusal is pass_not_the_persons too" "$(grep -qF pass_not_the_persons <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)" "$c"
+    as_a thread pass "$theirs" --to "$B_NAME" --back --note "Two places" --json
+    refused "pass to two places" "$c"
     show_json A "$c"
     eq "the refused verbs sent nothing" "$n0" "$(q msgcount "$SHOW")" "$c"
   fi
@@ -1451,6 +1464,7 @@ scenario_15() {
   covered "a thread opens in its place with several questions, one answer closes them all, and each wrong use is refused" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadOpenAndAskOnTheService"
   covered "news ends no message of the person; the points, the plan, the sign-off and the title of a thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadUpdatePlanAndTitleOnTheService"
   covered "where threads close by themselves, a title and a points line by hand are refused, and a verb in an archived or a moved thread" "cli/go/aweb/cmd/aweb/thread_verbs_test.go, TestThreadVerbsWhereThreadsCloseOnTheService"
+  covered "a message of the person goes to a coordinator and from there into a thread, comes back, and has one place" "cli/go/aweb/cmd/aweb/thread_pass_service_test.go, TestAPassOfTwoHopsOnTheService, TestAPassThatComesBackOnTheService and TestThePassRefusalsOnTheService"
 }
 
 # --- The run ---------------------------------------------------------------------------------------

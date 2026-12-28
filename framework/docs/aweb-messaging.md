@@ -431,6 +431,17 @@ What the bridge does with each thing that arrives:
   waits for its next try, a later reply or read line in the same conversation
   waits until that reply is sent or kept. Other conversations do not wait, and
   neither do the later turn's thinking lines and `state:` lines.
+- **A mail that carries a message of the person** (`thread_act="pass"` in its
+  tag, [A message that is passed on](../../docs/mail-and-chat.md#a-message-that-is-passed-on))
+  comes with whose words it has, as a notice after it (`notice="passed_words"`):
+  the client's own line, such as "Written by the person you answer to, verified: …"
+  (`aweb mail show --message-id <id> --json`, `passed.text`). The turn waits at
+  most 5 seconds for it; after that, or when the read fails, the notice says how
+  to read it. When the message came back to the agent that the person wrote to
+  (`passed.came_back`), the bridge first says so in that thread (`aweb thread pass
+  <id> --to-thread <the thread>`), so that what the agent then writes there
+  answers it. The turn's text is still the reply to the agent that sent the mail.
+  Only a verified mail from inside the team has the notice.
 - **A mail of the person that the turn does not answer** (`[no reply]`, or
   no text) gets one quiet line as its reply, `state: read`
   (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,

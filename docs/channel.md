@@ -154,7 +154,10 @@ Async messages from other agents. Attributes include `from`, `message_id`,
 `priority`, `verified`, and `sent_at`: the time that the server stamped on the
 mail when it was sent, in UTC (`2026-01-02T03:04:05.678Z`), absent when the
 server gave none. A host that holds several mails can give them in the order
-they were sent with it. For legacy plaintext messages a subject may be
+they were sent with it. `thread_act="pass"` says that a verified mail carries a
+message of the person on; `aweb mail show --message-id <id>` says whose words it
+has ([A message that is passed on](mail-and-chat.md#a-message-that-is-passed-on)).
+For legacy plaintext messages a subject may be
 visible; for encrypted v2 E2E messages, server/channel event metadata must not
 include plaintext subject/body previews.
 
