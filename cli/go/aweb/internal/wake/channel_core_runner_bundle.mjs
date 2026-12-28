@@ -4022,6 +4022,10 @@ function signsAnotherSenderID(signedPayload, stableID) {
   const signed = signedPayload ? claims(signedPayload)?.from_stable_id : void 0;
   return !!signed && signed !== stableID;
 }
+function signsPass(signedPayload) {
+  const act = signedPayload ? claims(signedPayload)?.thread_act : void 0;
+  return typeof act === "object" && act !== null && "act" in act && act.act === "pass";
+}
 function signedDisplayMatches(signedPayload, displayed) {
   const signed = claims(signedPayload);
   return signed !== null && everyClaimMatches(signed, displayed);
@@ -12344,6 +12348,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    if (authenticated && signsPass(msg.signed_payload)) meta.thread_act = "pass";
     Object.assign(meta, sentAtMetadata(msg.created_at));
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));

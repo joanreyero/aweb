@@ -146,8 +146,10 @@ func newThreadPassCommand() *cobra.Command {
 			"                         into a new thread with the person: you answer it there\n" +
 			"  --back --note \"<why>\"  to the agent that passed it to you\n\n" +
 			"A message has one place: a second one is refused, and the refusal names the first. The same\n" +
-			"command again sends nothing twice. When a message came back to you, answer it in its thread,\n" +
-			"or pass the mail that brought it back to another place.",
+			"command again sends nothing twice.\n\n" +
+			"When a message came back to you, answer it in its thread, or pass the mail that brought it\n" +
+			"back to another place. --to-thread with its own thread says there that it is back; the stream\n" +
+			"bridge does that for its agent.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return usage("give the person's message, or the mail that brought it to you: aweb thread pass <message-id>")

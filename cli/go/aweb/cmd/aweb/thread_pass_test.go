@@ -281,15 +281,14 @@ func TestWhoseWordsAPassCarries(t *testing.T) {
 		by := ""
 		if words := client.passedWordsOf(t.Context(), c.mail); words != nil && !isMessageFrom(c.mail, c.self.threadIdentity) {
 			by = words.ByPerson
-			if words.MessageID != passedMessage || words.ConversationID != passFirstThread || (words.Why == "") != (by == byPersonVerified) || strings.Contains(words.said("first"), "\n") {
-				t.Errorf("%s: %+v, said %q", name, words, words.said("first"))
+			if words.MessageID != passedMessage || words.ConversationID != passFirstThread || (words.Why == "") != (by == byPersonVerified) || words.Text == "" || strings.Contains(words.Text, "\n") || words.CameBack != (c.mine && by != "") {
+				t.Errorf("%s: %+v", name, words)
 			}
 			shown := shownMailsOf(t.Context(), client, &awid.InboxResponse{Messages: []awid.InboxMessage{c.mail}})
 			if raw, err := json.Marshal(shown); err != nil || !strings.Contains(string(raw), `"by_person":"`+by+`"`) || !strings.Contains(string(raw), `"thread_act":{"act":"pass"`) {
 				t.Errorf("%s: --json %s, %v", name, raw, err)
 			}
-			if text := formatMailShowResponse(shown.read, shown.passed(), "", mailSelection{}); !strings.Contains(text, "\n  "+words.said("did:aw:first")+"\n") &&
-				!strings.Contains(text, "ritten by the person you answer to") && !strings.Contains(text, "cannot be checked now") {
+			if text := formatMailShowResponse(shown.read, shown.passed(), "", mailSelection{}); !strings.Contains(text, "\n  "+words.Text+"\n") {
 				t.Errorf("%s: the text says %q", name, text)
 			}
 		}

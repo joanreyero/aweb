@@ -41,6 +41,16 @@ export function signsAnotherSenderID(signedPayload: string | undefined, stableID
 }
 
 /**
+ * Whether the message signs the act `pass`: it carries a message of the person
+ * on (docs/mail-and-chat.md, "A message that is passed on"). The client checks
+ * whose words these are.
+ */
+export function signsPass(signedPayload: string | undefined): boolean {
+  const act = signedPayload ? claims(signedPayload)?.thread_act : undefined;
+  return typeof act === "object" && act !== null && "act" in act && act.act === "pass";
+}
+
+/**
  * Whether the displayed fields agree with the signed claims of a message that
  * may predate some of them. A displayed field that is a required message claim
  * must be signed; any other field the sender did not sign is not a claim. A

@@ -21,7 +21,7 @@ import {
 import * as ed from "@noble/ed25519";
 import { computeDIDKey } from "../src/identity/did.js";
 import { readReceivedIdChain } from "../src/identity/received_id_chain.js";
-import { canonicalJSON, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
+import { canonicalJSON, signBytes, signMessage, type MessageEnvelope } from "../src/identity/signing.js";
 import { registryOf } from "./support/registry_answer.js";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -2436,6 +2436,39 @@ describe("channel-core dispatchAgentEvent", () => {
       await dispatchAgentEvent(options, new Set(), { type: "chat_message", message_id: "chat-sent", session_id: "sess-sent" } satisfies AgentEvent);
       expect(onAwakening).toHaveBeenCalledTimes(2);
       for (const [awakening] of onAwakening.mock.calls) expect(awakening.meta.sent_at).toBe(expected);
+    }
+  });
+
+  // docs/mail-and-chat.md, "A message that is passed on": a host asks the client whose words such a mail has.
+  test("a verified mail says that it carries a message of the person, by its sender's signed act", async () => {
+    const seed = b64ToBytes(vectors.seed);
+    for (const [name, act, status, expected] of [
+      ["a pass", { act: "pass", conversation: "c", message: "m" }, "verified", "pass"],
+      ["another act", { act: "update" }, "verified", undefined],
+      ["no act", undefined, "verified", undefined],
+      ["an act that is no object", "pass", "verified", undefined],
+      ["a pass of a sender who is not verified", { act: "pass", conversation: "c", message: "m" }, "unverified", undefined],
+    ] as const) {
+      const signed = {
+        body: "The count is wrong.", conversation_id: "conv-pass", from: "acme.com/alice", from_did: vectors.did, message_id: "mail-pass", subject: "hello",
+        ...(act ? { thread_act: act } : {}), timestamp: "2026-01-02T03:04:10Z", to: "eve", to_did: self.did, type: "mail",
+      };
+      const payload = JSON.stringify(signed);
+      const { thread_act: _, timestamp, from, to, type, ...row } = signed as typeof signed & { thread_act?: unknown };
+      const client = {
+        get: vi.fn().mockResolvedValue({ messages: [{
+          ...row, from_agent_id: "agent-1", from_alias: "alice", from_address: from, to_alias: to, priority: "normal",
+          created_at: timestamp, signing_key_id: vectors.did, signed_payload: payload, signature: signBytes(seed, new TextEncoder().encode(payload)),
+        }] }),
+        post: vi.fn().mockResolvedValue(undefined),
+      };
+      const onAwakening = vi.fn();
+      const judged = { normalizeResolvedTrust: vi.fn(async (_msg: unknown, now: string) => ({ status: now === "verified" ? status : now, stored: false })) } as unknown as SenderTrustManager;
+      const options = { client: client as never, pinStore: new PinStore(), trust: judged, self, mailAcknowledgment: "manual" as const, onAwakening };
+      await dispatchAgentEvent(options, new Set(), { type: "mail_message", message_id: "mail-pass" } satisfies AgentEvent);
+      expect(onAwakening, name).toHaveBeenCalledTimes(1);
+      expect(onAwakening.mock.calls[0][0].meta.trust_status, name).toBe(status);
+      expect(onAwakening.mock.calls[0][0].meta.thread_act, name).toBe(expected);
     }
   });
 

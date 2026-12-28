@@ -275,7 +275,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, passed map[string]passedWo
 			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		if words, ok := passed[msg.MessageID]; ok {
-			sb.WriteString("  " + words.said(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)) + "\n")
+			sb.WriteString("  " + words.Text + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}

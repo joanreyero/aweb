@@ -159,7 +159,8 @@ func TestAPassOfTwoHopsOnTheService(t *testing.T) {
 
 	carried := w.shown("chief", hop.MessageID)
 	if carried.Body != "This is for another app.\n\n"+qaWords || carried.Subject != "Passed on: The count" ||
-		carried.Passed == nil || *carried.Passed != (passedWords{MessageID: message, ConversationID: first, ByPerson: byPersonVerified}) {
+		carried.Passed == nil || *carried.Passed != (passedWords{MessageID: message, ConversationID: first, ByPerson: byPersonVerified,
+		Text: "Written by the person you answer to, verified: message " + message + " of thread " + first + ". dev passed it on."}) {
 		t.Fatalf("what the coordinator reads: %+v, %+v", carried.InboxMessage, carried.Passed)
 	}
 
@@ -224,7 +225,8 @@ func TestAPassThatComesBackOnTheService(t *testing.T) {
 	if back.To != (waitOn{passedKindAgent, "dev"}) || back.ConversationID != hop.ConversationID || back.LineIn != "" {
 		t.Fatalf("given back: %+v", back)
 	}
-	if got := w.shown("dev", back.MessageID); got.Body != "It is your count: answer it there.\n\nIs the sum right?" || got.ThreadAct == nil || !got.ThreadAct.Back || got.Passed == nil || got.Passed.ByPerson != byPersonVerified {
+	if got := w.shown("dev", back.MessageID); got.Body != "It is your count: answer it there.\n\nIs the sum right?" || got.ThreadAct == nil || !got.ThreadAct.Back || got.Passed == nil || got.Passed.ByPerson != byPersonVerified ||
+		!got.Passed.CameBack || !strings.HasSuffix(got.Passed.Text, " chief gave it back to you: answer it in that thread, or pass this mail to another place.") {
 		t.Fatalf("what comes back: %+v, %+v", got.InboxMessage, got.Passed)
 	}
 	for range 2 {

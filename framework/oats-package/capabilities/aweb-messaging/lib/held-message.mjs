@@ -116,9 +116,10 @@ export function insideTeam({ meta }, { team, humanId }) {
 const SENT = new Set(["mail", "chat", "room"]);
 
 /** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
- *  verified, and says neither the sender's checked ID nor who answers for the sender; its text stays, as data. */
+ *  verified, and says neither the sender's checked ID, nor who answers for the sender, nor what act the sender
+ *  signed; its text stays, as data. */
 export function asCounted(awakening, seat) {
-  const { kind, meta: { responsibility, sender_id, ...meta } } = awakening;
+  const { kind, meta: { responsibility, sender_id, thread_act, ...meta } } = awakening;
   if (!SENT.has(kind) || insideTeam(awakening, seat) === "yes") return awakening;
   if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
   if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";
@@ -171,6 +172,7 @@ export function awakeningAgain(held, message, { verdict = null, client, team = "
   const meta = { type: kind, from, ...ids, ...trust };
   if (message.subject) meta.subject = message.subject;
   if (message.priority && message.priority !== "normal") meta.priority = message.priority;
+  if (trust.verified === "true" && message.thread_act?.act === "pass") meta.thread_act = "pass";
   if (sender_waiting) meta.sender_waiting = sender_waiting;
   if (message.sender_leaving) meta.sender_leaving = "true";
   const sent = Date.parse(message.created_at ?? message.timestamp ?? "");

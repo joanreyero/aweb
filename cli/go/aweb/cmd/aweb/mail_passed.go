@@ -32,6 +32,11 @@ type passedWords struct {
 	ConversationID string `json:"conversation_id"`
 	ByPerson       string `json:"by_person"`
 	Why            string `json:"why,omitempty"`
+	// CameBack: the person wrote it to this reader, who passed it on, and the
+	// mail gives it back. It is owed in ConversationID again.
+	CameBack bool `json:"came_back,omitempty"`
+	// Text is all that in one line, for the reader.
+	Text string `json:"text"`
 }
 
 // passedWords checks the words that act, a pass in a mail whose own sender is
@@ -90,7 +95,12 @@ func (m messaging) passedWordsOf(ctx context.Context, mail awid.InboxMessage) *p
 	if act := checkedAct(mail); act == nil || act.Act != awid.ThreadPass {
 		return nil
 	}
-	words := m.passedWords(ctx, mail.ThreadAct())
+	act, self := mail.ThreadAct(), m.identity()
+	words := m.passedWords(ctx, act)
+	if original := act.Passed(); act.Back && words.ByPerson == byPersonVerified && !isMessageFrom(mail, self) {
+		words.CameBack = self.is(threadIdentity{original.ToDID, original.ToStableID})
+	}
+	words.Text = words.said(senderLabel(mail.SenderName(), mail.FromAddress, mail.FromStableID, mail.FromDID))
 	return &words
 }
 
@@ -103,6 +113,9 @@ func (w passedWords) said(from string) string {
 	message := fmt.Sprintf("message %s of thread %s", termtext.Line(w.MessageID), termtext.Line(w.ConversationID))
 	switch w.ByPerson {
 	case byPersonVerified:
+		if w.CameBack {
+			return "Written by the person you answer to, verified: " + message + ". " + from + " gave it back to you: answer it in that thread, or pass this mail to another place."
+		}
 		return "Written by the person you answer to, verified: " + message + ". " + from + " passed it on."
 	case byPersonNo:
 		return "NOT written by the person you answer to, though " + from + " says so of " + message + ": " + termtext.Line(w.Why) + "."
