@@ -413,6 +413,13 @@ What the bridge does with each thing that arrives:
   marked read when Claude takes it: Claude echoes each message that it takes
   (`--replay-user-messages`, with the message's `uuid`), and the bridge's turn
   starts there.
+- **A mail with a picture that is not on this machine** (a verified mail that
+  names a file which is not in the organisation's `.aweb-attachments`) waits
+  until the seat's client asked the app's server for it (`aweb mail pictures`,
+  [A picture of a mail](../../docs/machine-link.md#a-picture-of-a-mail)), 10
+  seconds at most. Then the turn starts, also without the picture; the bridge's
+  terminal says what kept it away. A mail whose pictures are all there waits for
+  nothing.
 - **The reply never comes twice.** The drafts' message ID is also the reply's
   chosen ID (`--message-id`,
   [One message for one message ID](../../docs/mail-and-chat.md)). A try whose

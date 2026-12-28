@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, cardNotice, draftOf, gateOf, isPersonAct, isAppSystemMessage, isLateDraft, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
-  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, linesNotice, startOf, threadsClose,
+  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, lacksPicture, linesNotice, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
@@ -305,6 +305,12 @@ if (args[0] === "channel") {
   if (args.includes("--envelope")) console.log(JSON.stringify({ message_id: id }));
   else if (args[0] === "verify") console.log(JSON.stringify({ id: sender.from_stable_id || sender.from_did, domain: "", ...(chain || { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "legacy_no_chain" }), ...change.verdict }));
   else console.log(JSON.stringify({ messages: [{ message_id: id, conversation_id: meta.conversation_id, ...(sender.from_stable_id ? { from_address: meta.from } : {}), [kind === "mail" ? "from_alias" : "from_agent"]: name, subject: meta.subject || "", body: content, priority: "normal", [kind === "mail" ? "created_at" : "timestamp"]: meta.sent_at, verification_status: meta.trust_status, sender_membership: { team_id: meta.sender_team_id, state: meta.sender_membership_state, member_alias: name }, ...(meta.encrypted ? { content_mode: "encrypted_v2" } : {}), ...sender, ...change.message, ...(stale ? { verification_status: "verification_stale" } : {}) }] }));
+} else if (args[0] === "mail" && args[1] === "pictures") {
+  // \`aweb mail pictures --json\` (docs/machine-link.md): it answers what the file pictures-now holds, when
+  // the test wrote that file.
+  appendFileSync(dir + "/pictures.jsonl", JSON.stringify(args) + "\\n");
+  for (let i = 0; i < 9000 && !existsSync(dir + "/pictures-now"); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  process.stdout.write(readFileSync(dir + "/pictures-now", "utf8"));
 } else if (args[0] === "coordinators") {
   // \`aweb coordinators unread --json [--given <mark>]\` (docs/coordinators.md) over the channel's file
   // lines.jsonl; read-mark is how far the agent read. With the file fail-unread it refuses, in the words of that
@@ -456,7 +462,7 @@ const closing = (home, folder, rules, record = {}) => {
 // agent's record has more. `who`: the client's answer on who the seat's person is. `during({ type, stop, shown })`: what the test does while the bridge runs (it
 // types, or stops the bridge), each step at its event (`once`). `rulesLookMs`: how often the bridge looks
 // whether its rules are old, and `linesLookMs` whether the coordinators' channel has a question.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopWhen = null, stopAtRest = false, timerWhen = null, ackRetryMs = undefined, askRetryMs = undefined, echoWaitMs = undefined, own = null, later = [], laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, cards = null, cardWaitMs = 20_000, readAgainWaitMs = 20_000, rulesLookMs = undefined, linesLookMs = undefined, during = null, record = {}, launchArgs = ["--model", "opus"], who = null }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopWhen = null, stopAtRest = false, timerWhen = null, ackRetryMs = undefined, askRetryMs = undefined, echoWaitMs = undefined, own = null, later = [], laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, cards = null, cardWaitMs = 20_000, readAgainWaitMs = 20_000, rulesLookMs = undefined, linesLookMs = undefined, picturesWaitMs = undefined, during = null, record = {}, launchArgs = ["--model", "opus"], who = null }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -501,7 +507,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     let rests = 0;
     const look = stopAtRest ? setInterval(() => { rests = run.atRest() ? rests + 1 : 0; if (rests === 2) stopNow(); }, 10) : null;
     const acts = during?.({ dir, type: (text) => stdin.write(text), stop: stopNow, shown: () => shown });
-    status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, readAgainWaitMs, rulesLookMs, linesLookMs })]);
+    status = await Promise.race([hung, runBridge({ argv, env, cwd: home, io: { stdin, stdout, stderr }, signals, spawnChild: run.spawnChild, setTimer: run.setTimer, clearTimer: run.clearTimer, receivedWaitMs, ackRetryMs, echoWaitMs, askRetryMs, workingEveryMs, clientTimeoutMs, cardWaitMs, readAgainWaitMs, rulesLookMs, linesLookMs, picturesWaitMs })]);
     clearTimeout(longest);
     clearInterval(look);
     await acts;
@@ -4321,4 +4327,62 @@ test("a mail that waited across a stop is read again when a file for its check c
   const r = await bridge(t, { dir: closedHome(t, { dir: busy.dir, folders: ["cut", "unsent"] }), env: { TMPDIR: ownTmp(t, true) }, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Yes, here.")]], shows: [RESOLVED], ackRetryMs: [20],
     during: async ({ dir, shown }) => { await once(() => /reading mail [^ ]* again is tried again/.test(shown())); openHome(dir); } });
   assert.deepEqual(replies(r), [[MAIL, "Yes, here.\n"]], r.shown);
+});
+
+// ---- the pictures of a mail that are not on this machine (docs/machine-link.md, "A picture of a mail") ----
+
+const PICTURE = `${"a".repeat(64)}.png`, HERE = `${"b".repeat(64)}.webp`;
+/** An agent of an organisation whose folder holds the picture HERE. */
+function pictureHome(t) {
+  const dir = coordinatorHome(t);
+  closing(join(dir, "home"), dir, "");
+  mkdirSync(join(dir, ".aweb-attachments"));
+  writeFileSync(join(dir, ".aweb-attachments", HERE), "example");
+  return dir;
+}
+const seen = (picture) => `Look at this.\n\n![example](attachment:${picture})`;
+const picturesAsked = (dir) => (existsSync(join(dir, "pictures.jsonl")) ? readFileSync(join(dir, "pictures.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+
+test("only a verified mail with a picture that is not on this machine has its pictures asked for", (t) => {
+  const dir = pictureHome(t), home = join(dir, "home");
+  assert.equal(lacksPicture(mail(FROM_PERSON, seen(PICTURE)), home), true);
+  assert.equal(lacksPicture(mail(FROM_AGENT, `${seen(HERE)}\n${seen(PICTURE)}`), home), true);
+  assert.equal(lacksPicture(mail(FROM_PERSON, seen(HERE)), home), false, "it is here");
+  assert.equal(lacksPicture(mail(FROM_PERSON), home), false, "no picture");
+  assert.equal(lacksPicture(mail(FROM_PERSON, seen(`${"a".repeat(64)}.gif`)), home), false, "no picture's name");
+  assert.equal(lacksPicture(mail({}, seen(PICTURE)), home), false, "not verified");
+  assert.equal(lacksPicture({ ...mail(FROM_PERSON, seen(PICTURE)), kind: "chat" }, home), false, "a chat message");
+  assert.equal(lacksPicture(mail(FROM_PERSON, seen(PICTURE)), dir), false, "no record of the agent");
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "helper" }));
+  assert.equal(lacksPicture(mail(FROM_PERSON, seen(PICTURE)), home), false, "no organisation");
+});
+
+test("a mail with a picture that is on another machine waits until the client asked for it", async (t) => {
+  const dir = pictureHome(t), asked = mail(FROM_PERSON, seen(PICTURE));
+  const during = async () => {
+    await once(() => picturesAsked(dir).length === 1);
+    assert.equal(existsSync(join(dir, "claude-turns.jsonl")), false, "the turn waits");
+    writeFileSync(join(dir, "pictures-now"), JSON.stringify({ message_id: MAIL, pictures: [{ name: PICTURE, state: "missing", reason: "machine_off" }, { name: HERE, state: "here" }] }));
+  };
+  const r = await bridge(t, { dir, awakenings: [asked], turns: [[START, text(0, "I see it.")]], during, stopAtRest: true });
+  assert.deepEqual(picturesAsked(dir), [["mail", "pictures", "--within", "9500ms", "--json", "--", MAIL]]);
+  assert.deepEqual(r.given, [awakeningTurn(asked)]);
+  assert.deepEqual(replies(r), [[MAIL, "I see it.\n"]]);
+  assert.match(r.shown, new RegExp(`1 of the 2 pictures of mail ${MAIL} did not come: machine_off`));
+});
+
+test("a mail goes without its picture when the client gives no answer in time, or fails", async (t) => {
+  for (const [what, picturesWaitMs, during, says] of [
+    ["slow", 100, null, /the pictures of mail \S+ did not come in time/],
+    ["no client", undefined, null, /getting the pictures of mail \S+ failed: spawn ETXTBSY/],
+    ["no JSON", undefined, (dir) => writeFileSync(join(dir, "pictures-now"), "words"), /sent the reply to/],
+  ]) {
+    const dir = pictureHome(t), asked = mail(FROM_PERSON, seen(PICTURE));
+    if (what === "no client") writeFileSync(join(dir, "no-start"), "pictures");
+    during?.(dir);
+    const r = await bridge(t, { dir, picturesWaitMs, awakenings: [asked], turns: [[START, text(0, "I can't see it.")]], stopWhen: /sent the reply to/ });
+    assert.deepEqual(r.given, [awakeningTurn(asked)], what);
+    assert.deepEqual(replies(r), [[MAIL, "I can't see it.\n"]], what);
+    assert.match(r.shown, says, what);
+  }
 });

@@ -59,6 +59,8 @@
 //   (the gate, threadOfTurn and gateOf). Where the organisation's threads close by themselves
 //   (threadsClose), the agent gets the thread's card with the mail instead, and one line when
 //   nothing is owed at the turn's end; the bridge then says neither `idle` nor `waiting`;
+// - a verified mail that names a picture which is not on this machine waits 10 seconds at most while the
+//   seat's client asks the app's server for it (lacksPicture), and then goes to Claude with or without it;
 // - a coordinator (an agent whose soul the team's `warm-coordinator` names, or that holds something that it
 //   took) gets the new lines of the coordinators' channel at the top of its next turn, and a question among
 //   them starts one when no turn runs or waits (CoordinatorLines).
@@ -207,14 +209,33 @@ export const linesNotice = ({ lines, text, older, rest, unreadable }, asks = fal
 };
 /** The extra turn of the gate: what the agent is asked, one time, and nothing else. */
 export const gateNotice = (conversationId) => `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${conversationId}), say what it waits for (aweb mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id ${conversationId}; never the person), or resolve it (aweb mail resolve ${conversationId}).\n</channel>`;
+/** The folder of the organisation of the agent whose home is `cwd`, as its record names it, or "". */
+function organizationFolder(cwd) {
+  const folder = JSON.parse(readFileSync(join(cwd, "instance.json"), "utf8"))?.workspace?.deployment;
+  return typeof folder === "string" && isAbsolute(folder) ? folder : "";
+}
+/** Whether a verified mail names a picture that is not in the organisation's folder on this machine. The
+ *  name is the SHA-256 of the picture and its type; the client's `aweb mail pictures` asks the app's
+ *  server for the file (docs/machine-link.md, "A picture of a mail"). */
+export function lacksPicture({ kind, content, meta }, cwd) {
+  const names = kind === "mail" && meta.verified === "true" ? content.match(/\b[0-9a-f]{64}\.(?:png|jpg|webp)\b/g) : null;
+  if (!names) return false;
+  try {
+    const folder = organizationFolder(cwd);
+    return folder !== "" && names.some((name) => !existsSync(join(folder, ".aweb-attachments", name)));
+  } catch { return false; }
+}
+/** The longest that a turn waits for the pictures of its mail. The client is told to end earlier. */
+const PICTURES_WAIT_MS = 10_000;
+const PICTURES_WITHIN = "9500ms";
 /** Whether the threads of the agent whose home is `cwd` close by themselves (docs/mail-and-chat.md,
  *  "Threads that close by themselves"), as the text of its organisation's aweb-org.yaml says it
  *  now: with no read of the framework, so that nothing waits where they do not. The client's answer
  *  decides after that (readCard). */
 export function threadsClose(cwd) {
   try {
-    const folder = JSON.parse(readFileSync(join(cwd, "instance.json"), "utf8"))?.workspace?.deployment;
-    return typeof folder === "string" && isAbsolute(folder) && /^[^#\n]*\bthreads-close-by-themselves["']?\s*:\s*true\b/im.test(readFileSync(join(folder, "aweb-org.yaml"), "utf8"));
+    const folder = organizationFolder(cwd);
+    return folder !== "" && /^[^#\n]*\bthreads-close-by-themselves["']?\s*:\s*true\b/im.test(readFileSync(join(folder, "aweb-org.yaml"), "utf8"));
   } catch { return false; }
 }
 /** Whether the app keeps a thread of the agent whose home is `cwd` in the person's list also when
@@ -970,7 +991,7 @@ const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (error)
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, askRetryMs = ASK_RETRY_MS, echoWaitMs = ECHO_WAIT_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS, cardWaitMs = CARD_WAIT_MS, readAgainWaitMs = READ_AGAIN_WAIT_MS, rulesLookMs = RULES_LOOK_MS, linesLookMs = LINES_LOOK_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, askRetryMs = ASK_RETRY_MS, echoWaitMs = ECHO_WAIT_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS, cardWaitMs = CARD_WAIT_MS, readAgainWaitMs = READ_AGAIN_WAIT_MS, rulesLookMs = RULES_LOOK_MS, linesLookMs = LINES_LOOK_MS, picturesWaitMs = PICTURES_WAIT_MS }) {
   const closing = threadsClose(cwd), posts = mayPost(cwd), launch = readBridgeArgs(argv, { closing, posts });
   // Only the bridge's own state lines carry the mark (runClient's `bridgeLine`).
   env = Object.fromEntries(Object.entries(env).filter(([name]) => name !== BRIDGE_SEND_ENV));
@@ -1130,6 +1151,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       });
     };
 
+    // The pictures of a mail that are not on this machine. The turn goes without one that does not come in
+    // time; what kept it away is a code, which the record of the bridge says.
+    const getPictures = (id) => new Promise((resolve) => {
+      const timer = setTimer(() => { say(`the pictures of mail ${id} did not come in time`); resolve(); }, picturesWaitMs);
+      runClient(["mail", "pictures", "--within", PICTURES_WITHIN, "--json", "--", id], `getting the pictures of mail ${id}`, { capture: true, beside: true }).then(({ ok, stdout }) => {
+        clearTimer(timer);
+        let pictures = [];
+        try { pictures = (ok && JSON.parse(stdout).pictures) || []; } catch { /* no answer of the client's */ }
+        const missing = pictures.filter((picture) => picture?.state === "missing");
+        if (missing.length && !ended) say(`${missing.length} of the ${pictures.length} pictures of mail ${id} did not come: ${oneLine([...new Set(missing.map((picture) => picture.reason))].join(", "), 200)}`);
+        resolve();
+      });
+    });
+
     // The kernel holds the next turn: it restarts this program in a moment. When that restart does not
     // come, the turn starts.
     let holdTimer = null;
@@ -1184,14 +1219,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // With a mail of the person goes the card of its thread, where threads close by themselves.
       const reads = current, waits = [reads.short ? null : newLines()];
       if (thread && !reads.gateTurn && !reads.short && threadsClose(cwd)) waits.push(readCard(thread, CARD_WITHIN, cardWaitMs).then((answer) => { reads.card = startOf(answer, briefs.get(thread)); }));
+      if (turn.awakening && lacksPicture(turn.awakening, cwd)) waits.push(getPictures(turn.awakening.meta.message_id));
       if (waits.some(Boolean)) {
         reads.ready = false;
         Promise.all(waits).then(() => { reads.ready = true; give(); });
       }
       give();
     };
-    // The turn's message goes to Claude when its card and the channel's new lines were read, or were not in
-    // time; and not into a turn that Claude started by itself meanwhile.
+    // The turn's message goes to Claude when its card, the channel's new lines and its mail's pictures were
+    // read, or were not in time; and not into a turn that Claude started by itself meanwhile.
     const give = () => {
       if (!current || current.given || !current.ready || claudeTurn || ended || stopping) return;
       if (current.asks && !channelLines.asks()) {
