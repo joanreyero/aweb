@@ -1661,12 +1661,14 @@ seat), the Task of the thread and its agents cannot be told.
 
 #### What a card keeps
 
-The row of a thread in the list says when its mail changed. It does not say all that the
-count needs: the parent, when an older client sent the line without its typed field; when the
-thread began; and whether a message of the person waits. So a card, and a resolve that looks
-for the threads under its own ("A resolve while its matter is open"), read a thread whole one
-time, keep its count, and read it again only when its row changed. This file can go when the
-rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
+The row of a thread in the list says when its mail changed. The count needs three things more:
+the parent, when the thread began, and whether a message of the person waits. A service with
+the fields of "What waits in a thread" says the last two, as its own word that nobody signed,
+and a card does not read them yet. No row says the parent when an older client sent the line
+without its typed field. So a card, and a resolve that looks for the threads under its own
+("A resolve while its matter is open"), read a thread whole one time, keep its count, and read
+it again only when its row changed. This file can go when the rows say these three things and
+a card reads them there. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 
 - **Where:** `counted-threads.json` in the directory beside the agent's seat (the seat's path
   with `-local`), private to the user. Only an agent with a record (`instance.json` beside its
