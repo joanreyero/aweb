@@ -7,7 +7,7 @@ import { canonicalJSON } from "../src/identity/signing.js";
 
 // One sender's registry, or DNS, that does not answer holds the mail of nobody else.
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 const read = (path: string) => JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
 const home = read("test-vectors/trust/identity-home-v1.json") as { stable_id: string; keys: Record<string, string>; key_seeds: Record<string, string>; logs: Record<string, unknown[]> };
 const seed = (n: number) => new Uint8Array(32).fill(n);
@@ -351,13 +351,18 @@ describe("reading and checking an answer", () => {
   }, 20_000);
 
   test("what came while the reader was held up is still read", async () => {
-    // It needs more turns of the loop than there are in five seconds.
-    const one = reads(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 100)); return new Response("{}"); });
-    const read = one.read("https://a.example/v1/did/did:aw:a/key", {}, async (answer) => answer.text());
-    const until = Date.now() + 5_200;
-    setTimeout(() => { while (Date.now() < until); }, 50);
-    expect(await read).toBe("{}");
-  }, 20_000);
+    vi.useFakeTimers();
+    try {
+      let answer = (_: Response) => {};
+      const read = reads(() => new Promise((resolve) => { answer = resolve; })).read("https://a.example/v1/did/did:aw:a/key", {}, async (response) => response.text());
+      await vi.advanceTimersByTimeAsync(50);
+      vi.setSystemTime(Date.now() + 5_200); // Nothing ran in that time.
+      await vi.advanceTimersByTimeAsync(4_950); // The time is up, before the answer could be taken.
+      await vi.advanceTimersByTimeAsync(600);
+      answer(new Response("{}"));
+      expect(await read).toBe("{}");
+    } finally { vi.useRealTimers(); }
+  });
 
   test.each([["gives nothing", () => never()], ["breaks off", () => new Promise<Response>((_, reject) => setTimeout(() => reject(new TypeError("fetch failed")), 1_000))]] as const)("a machine that slept in the middle of a question that then %s was not listening", async (_, answer) => {
     vi.useFakeTimers();
@@ -407,11 +412,13 @@ describe("reading and checking an answer", () => {
   });
 
   test("of the senders accepted before, who waited longest is asked next", async () => {
+    // Their time stands still: how fast this machine takes turns says nothing here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const order: string[] = [], free: Array<() => void> = [];
     const one = reads((url) => new Promise((resolve) => { order.push(url); free.push(() => resolve(new Response("{}"))); }));
     const all = Array.from({ length: 70 }, (_, i) => { one.asHome(`https://h${i}.example`, "did:aw:a"); return one.fetch(`https://h${i}.example/v1/did/did:aw:a/key`); });
     await vi.waitFor(() => expect(order).toHaveLength(64));
-    while (free.length) { free.shift()!(); await new Promise((resolve) => setTimeout(resolve, 0)); }
+    while (free.length) { free.shift()!(); await new Promise((resolve) => setImmediate(resolve)); }
     await Promise.all(all);
     expect(order).toEqual(Array.from({ length: 70 }, (_, i) => `https://h${i}.example/v1/did/did:aw:a/key`));
   });
@@ -442,3 +449,12 @@ test.each([["breaks off after 0.4 s", 400, false], ["answers well after 0.45 s",
   expect(mates.status).toBe("verified");
   expect(mates.at).toBeLessThan(13_000);
 }, 40_000);
+
+test.each([403, 404])("a home that gives the key and refuses its log (%i) has answered: the replaced key does not stand", async (status) => {
+  const last = home.logs["K1,K2,K5"].at(-1);
+  const { shown } = await deliver("takes the connection and never answers", [], owner("K1"), {
+    answer: (origin, path) => (origin !== GOOD || path.includes("/addresses/") ? undefined : path.endsWith("/log") ? new Response("{}", { status })
+      : Response.json({ did_aw: mate.id, current_did_key: home.keys.K5, log_head: last, id_tree: { enrolled: false } })),
+  });
+  expect(shown.map((message) => message.status)).toEqual(["verification_stale"]);
+});
