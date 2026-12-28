@@ -1527,7 +1527,8 @@ fourth value and the row carries no reason.
 
 The window a spawn or a start makes writes the exit marker,
 `.oats-start-exited`, when the harness exits; `oats instance stop` writes its
-record, `.oats-stop.json`, and so do a retire, before it ends the window
+record, `.oats-stop.json`, also for a home that it finds down however its
+session ended, and so do a retire, before it ends the window
 (0.69.2), and `oats session restart`, before it stops the harness (#1601). Both are kernel-private files of the home, not a
 contract: read `sessionEnd`. One part of the stop record is a contract: when
 `oats host run` stops a home because the host is stopping, the record says
@@ -1565,16 +1566,19 @@ delivery comes back). It refuses a home that did not lose its session
 
 No conversation found (never filed, deleted, or no receipt names where it
 went): the ordinary fresh start on `TASK.md`, answered `resumed: false` with
-the reason. **Codex is never resumed yet:** a Codex home takes that fresh
-start, reason `resume-unproven`, until a Codex resume is proven end to end on
-a signed-in host.
+the reason. Codex is resumed with `codex resume <id>`, in the conversation that
+the home opened itself, never in one of its helpers or of `codex exec`.
+That is proven with codex-cli 0.177.1 against a stand-in for its service, and
+not yet end to end on a signed-in host.
+**Antigravity is never resumed yet:** its home takes that fresh start, reason
+`resume-unproven`.
 
 #### Continuing a stopped home (`--continue`)
 
 `oats start <instance> --continue`, or `oats session start --continue --home
 <abs>`, starts a tmux home that does not run in its own last conversation, also
 when an operator stopped it. `--resume` stays for a lost session only
-(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or Antigravity, and on a
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Antigravity, and on a
 session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
 nothing: it never opens a fresh conversation in place of the one that you asked
 for. It runs under the same launch environment check as a resume (below). A
@@ -1606,7 +1610,9 @@ now the last one, so a later restart goes on with that.
 - **One lock.** The stop and the start share the home's lifecycle claim, and
   every check of the start passes before the stop. So no other command works on
   the agent between the two, and no other restart begins before this one has its
-  answer.
+  answer. **A permanent agent** is stopped after those checks too, but before its
+  launch hook, which ends the grant that its session speaks by. When the hook
+  then fails, the agent is down, and `error.details.running` is `false`.
 - **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
   it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
   the agent again. It does the same when the program ends by itself in the wait.
@@ -1649,7 +1655,7 @@ meet; each other refusal of `session start` can come too, with the same field.
 
 | Code | When | Was it stopped? |
 |---|---|---|
-| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Codex, Antigravity) or `provider-unsupported` | no |
+| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Antigravity) or `provider-unsupported` | no |
 | `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
 | `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
 | `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |

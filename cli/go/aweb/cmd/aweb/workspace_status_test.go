@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -35,7 +36,7 @@ func TestWorkspaceStatusShowsTheSelectedTeamsRoster(t *testing.T) {
 	home := world.connected(t, ctx, "seat")
 	world.connected(t, ctx, "peer")
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestWorkspaceStatusBoundsTheRoster(t *testing.T) {
 	world.connected(t, ctx, "peer")
 	world.connected(t, ctx, "other")
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 1)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 1)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -138,7 +139,7 @@ func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
 	}
 	t.Cleanup(func() { afterBindingRead = nil })
 
-	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -174,7 +175,7 @@ func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err == nil || !strings.Contains(err.Error(), "for team") {
 		t.Fatalf("status: %v, want the certificate's team to refuse it", err)
 	}
@@ -213,6 +214,52 @@ func TestWorkspaceStatusEscapesTerminalControls(t *testing.T) {
 	}
 }
 
+// Each field of a workspace is one line, in your own part and in the team's.
+func TestWorkspaceStatusPrintsEachFieldAsOneLine(t *testing.T) {
+	for field, set := range map[string]func(w *aweb.WorkspaceInfo, value string){
+		"role":     func(w *aweb.WorkspaceInfo, value string) { w.Role = &value },
+		"status":   func(w *aweb.WorkspaceInfo, value string) { w.Status = value },
+		"hostname": func(w *aweb.WorkspaceInfo, value string) { w.Hostname = &value },
+		"path":     func(w *aweb.WorkspaceInfo, value string) { w.WorkspacePath = &value },
+		"repo":     func(w *aweb.WorkspaceInfo, value string) { w.Repo = &value },
+		"branch":   func(w *aweb.WorkspaceInfo, value string) { w.Branch = &value },
+	} {
+		// The other fields of a line are there too, so each form of it is read.
+		workspace := func(value string) aweb.WorkspaceInfo {
+			role, host, path, repo, branch := "developer", "laptop", "/srv/acme", "acme.com/app", "dev"
+			w := aweb.WorkspaceInfo{Alias: "ann", Status: "active", Role: &role, Hostname: &host, WorkspacePath: &path, Repo: &repo, Branch: &branch}
+			set(&w, value)
+			return w
+		}
+		alone := func(value string) aweb.WorkspaceInfo {
+			w := aweb.WorkspaceInfo{Alias: "ann", Status: "active"}
+			set(&w, value)
+			return w
+		}
+		for part, out := range map[string]func(value string) workspaceStatusOutput{
+			"self": func(value string) workspaceStatusOutput { return workspaceStatusOutput{Workspace: workspace(value)} },
+			"team": func(value string) workspaceStatusOutput {
+				return workspaceStatusOutput{Team: []aweb.WorkspaceInfo{workspace(value)}}
+			},
+			"team, alone": func(value string) workspaceStatusOutput {
+				return workspaceStatusOutput{Team: []aweb.WorkspaceInfo{alone(value)}}
+			},
+		} {
+			t.Run(field+", "+part, func(t *testing.T) {
+				printsOneLine(t, func(value string) string { return termtext.Body(formatWorkspaceStatus(out(value))) })
+			})
+		}
+	}
+}
+
+// The time a workspace was last seen is one line too when it is shown as the
+// service gave it, as it is when it is not a time.
+func TestWorkspaceStatusPrintsTheLastSeenAsOneLine(t *testing.T) {
+	printsOneLine(t, func(value string) string {
+		return termtext.Body(formatWorkspaceStatus(workspaceStatusOutput{Team: []aweb.WorkspaceInfo{{Alias: "ann", Status: "offline", LastSeen: &value}}}))
+	})
+}
+
 // --limit is the bound status reports, so a bound the service would not
 // apply is refused before any request.
 func TestWorkspaceStatusRefusesANonpositiveLimit(t *testing.T) {
@@ -222,7 +269,7 @@ func TestWorkspaceStatusRefusesANonpositiveLimit(t *testing.T) {
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	for _, limit := range []int{0, -1} {
-		if _, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), limit); err == nil || !strings.Contains(err.Error(), "--limit") {
+		if _, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", limit); err == nil || !strings.Contains(err.Error(), "--limit") {
 			t.Fatalf("status with --limit %d: %v, want it refused", limit, err)
 		}
 	}
