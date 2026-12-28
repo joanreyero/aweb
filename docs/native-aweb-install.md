@@ -29,7 +29,8 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-An agent runs in Claude Code, Codex or Pi: you need one of them. For Claude
+An agent runs in Claude Code, Codex or Pi (0.85.1 or newer): you need one of
+them. For Claude
 Code, install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
 and sign in. For Codex or Pi, install it, run `codex` or `pi` once, and sign
@@ -180,11 +181,11 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b,
 then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
-`aweb start` stop and start one by the name `status` shows. After a restart of
-the computer an agent does not come back by itself: `aweb status` names the
-command that starts it. One that you made always on does come back; on Linux
-before you sign in only after `loginctl enable-linger NAME`, with your login's
-name.
+`aweb start` stop and start one by the name `status` shows, and `aweb restart`
+starts one again with its conversation. After a restart of the computer an
+agent does not come back by itself: `aweb status` names the command that starts
+it. One that you made always on does come back; on Linux before you sign in
+only after `loginctl enable-linger NAME`, with your login's name.
 
 You can also mail an agent, by that same name:
 
@@ -237,15 +238,9 @@ aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
 ```
 
 HOME is the agent's identity directory, the one that `aweb id create` made. SOUL,
-TEAM and NAME are as you started it. To find RUN, run this in your organization's
-directory, with the agent's address, and keep both kinds of quotes:
-
-```sh
-grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json
-```
-
-RUN is the directory's name before `/instance.json`. Check it: `retire` ends
-whichever agent you name.
+TEAM and NAME are as you started it. RUN is the name that `aweb status`, in your organization's
+directory, shows above `permanent agent DOMAIN/NAME`. With HOME in front, `retire`
+ends that agent and no other: it refuses another's RUN and names the right one.
 
 The agent keeps its name and its mail. Its notes and files don't come along: `retire`
 prints the folder where it keeps a copy. Copy what it needs into its new home.

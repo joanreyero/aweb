@@ -420,6 +420,12 @@ remedies: declare the executable's absolute path in the launch configuration,
 set `PATH` in the launch configuration, or start the server from your own
 shell. It never prints a `PATH`'s contents.
 
+A pi older than 0.85.1 is refused with `E_LAUNCH_EXECUTABLE`, by a spawn, a
+preview and a start, before a home or a session is made. The version is read
+from the `package.json` of pi's npm package that the executable belongs to; pi
+is not run for it. An executable that belongs to no such package, such as a
+wrapper of your own, is taken as it is.
+
 <a id="the-checks-read-the-pane"></a>
 **Every check of a launch reads the environment its pane will have.** The
 lookup above is one of them. The others read the account the harness will
@@ -1227,6 +1233,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
+| `oats restart <instance> [--now] [--empty]` | Starts one agent's program again with its conversation, at the end of its turn, or stops nothing; `--empty` begins an empty conversation instead ([Restart with the conversation](#restart-with-the-conversation)). |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
 | `oats retire <instance>` | Ends the session and retires the instance ([souls-and-instances.md](souls-and-instances.md#retire)). |
 
@@ -1434,7 +1441,11 @@ bounded authority. A prompt receipt does not assert receive readiness.
 
 `aweb stop <instance>` stops an agent and the agents it started, and `aweb
 start <instance>` starts it again. They are `oats instance stop`, planned and
-applied at once, and `oats session start`, by name.
+applied at once, and `oats session start`, by name. To see first what a stop would
+stop: `aweb stop <instance> --plan`, and then the same command with that plan's
+`--plan-revision <rev>` and an `--idempotency-key <key>` of your own. It stops
+only what the plan showed: when an agent started since, it is refused
+(`E_PLAN_STALE`) and nothing is stopped.
 
 `oats instance stop <instance> --plan` reports the session state, recorded
 children and uncommitted work, with a `planRevision`. `--apply --plan-revision
@@ -1577,6 +1588,97 @@ session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
 nothing: it never opens a fresh conversation in place of the one that you asked
 for. It runs under the same launch environment check as a resume (below). A
 later ordinary start opens a fresh conversation.
+
+<a id="restart-with-the-conversation"></a>
+#### Restart with the conversation (`aweb restart`)
+
+`aweb restart <agent> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`
+(feature `agent-restart`; `oats restart <instance>` is the same) starts the
+program of one agent again, with its conversation. **The conversation goes on,
+or nothing is stopped:** it looks the conversation up before it does anything
+else, and it never starts an empty one in its place.
+
+**`--empty` is the choice of an empty conversation.** The wait, the lock and the
+codes are the same, but it looks up no conversation, and the new program begins
+with the agent's task, as an ordinary start does. So it works where the
+conversation cannot go on: `E_CONTINUE_UNAVAILABLE`, `E_LAUNCH_ENV_CHANGED` and
+`E_LAUNCH_LEGACY` do not come. `E_LAUNCH_ENV_MISSING` does, because no start can
+do without the value. The old conversation is not deleted, but the new one is
+now the last one, so a later restart goes on with that.
+
+- **Only that agent.** The agents that it started run on.
+- **The turn.** It waits for the end of a turn that runs, two minutes at most,
+  and a program behind the stream bridge starts no further turn meanwhile. The
+  mail that comes then waits. A turn that does not end in that time is not cut:
+  the restart is refused (`E_TURN_RUNNING`). `--now` does not wait: it cuts the
+  turn, and the agent gets a turn after its start, so that it goes on.
+- **One lock.** The stop and the start share the home's lifecycle claim, and
+  every check of the start passes before the stop. So no other command works on
+  the agent between the two, and no other restart begins before this one has its
+  answer. **A permanent agent** is stopped after those checks too, but before its
+  launch hook, which ends the grant that its session speaks by. When the hook
+  then fails, the agent is down, and `error.details.running` is `false`.
+- **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
+  it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
+  the agent again. It does the same when the program ends by itself in the wait.
+- **The launch is the recorded one,** as for `--continue`: the restart takes no
+  model, harness or launch configuration.
+- **What a restart ends:** the agent's timers and its background commands. The
+  agent is told so, when its conversation goes on. It gets a turn for it only when it can have had one of them.
+- **An agent that does not run** is started, by the same rule, and it gets a
+  turn: what ended before can have cut one. So the
+  command can be run again after a restart that was killed.
+- **The new program must live for five seconds,** or the restart failed.
+
+**How long it takes:** two minutes at most for the turn, 20 seconds at most for
+the program to end, five seconds for the new one, and the start itself. The start
+of a Claude on its own screen, with no stream bridge, takes up to 20 seconds more
+([Prompts a resume meets](#prompts-a-resume-meets)). A program that runs the
+command allows five minutes. When it is killed in the wait,
+nothing was stopped, and the agent's next turn is held for two minutes at most.
+When it is killed after the stop, the agent is down: run the command again. For
+two minutes at most that is refused `E_LIFECYCLE_BUSY`, and `aweb start <agent>
+--continue` works at once.
+
+**The answer** (`--json`, exit code 0) is that of `session start --continue`,
+with `resume` (`resumed: true`, `sessionId`, and `waiting` when Claude's own
+dialog waits for a person), and `restart`. With `--empty` it is that of an
+ordinary `session start`, which has no `resume`, and `restart`:
+
+| Field | What it says |
+|---|---|
+| `wasRunning` | `false`: the agent did not run, and was only started |
+| `waitedMs` | how long the restart waited for the end of the turn |
+| `cut` | whether a turn was cut: `true` or `false`, or `null` when the program does not say whether one ran. Always `false` without `--now` |
+
+**A refusal** has exit code 1, `error.code`, and, from the moment that the agent
+was found, `error.details.running`: whether the agent runs now (`true`, `false`,
+or `null` when that cannot be told). Read that field, not the code, to know
+whether the agent is down. The table has the codes that a restart is expected to
+meet; each other refusal of `session start` can come too, with the same field.
+
+| Code | When | Was it stopped? |
+|---|---|---|
+| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Antigravity) or `provider-unsupported` | no |
+| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
+| `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
+| `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |
+| `E_INSTANCE_RETIRING` | A retire of the agent is at work, or is owed | no |
+| `E_SESSION_START_BUSY` | A start of the agent is at work | no |
+| `E_RESTART_SELF` | An agent asked for its own restart, from its own turn | no |
+| `E_LAUNCH_ENV_CHANGED`, `E_LAUNCH_ENV_MISSING` | A value that the launch reads from the environment or a file is another one, or gone ([below](#the-launch-environment-a-resume-runs-under)) | no |
+| `E_LAUNCH_LEGACY` | The home records no launch recipe: an earlier framework made it | no |
+| `E_SESSION_STOP_FAILED` | The program was asked to end and still runs after 20 seconds. Nothing was started | it was asked to |
+| `E_SESSION_START_FAILED` | The new program did not live for five seconds, or was stopped in them. The conversation is kept: run the command again | yes |
+| `E_SESSION_UNKNOWN` | Whether the program runs cannot be told, before the stop or after the new start; the message says which. `details.running` is `null` | see the message |
+
+Two refusals have no `details.running`: no agent has that name here
+(`E_SESSION_UNKNOWN` too), and wrong use (`E_USAGE`, `E_BAD_ARGS`). The client refuses
+one case before the framework: an agent of a machine that was removed
+(`agent_machine_removed`), as for a start.
+
+`scripts/test-agent-restart.mjs` in aweb's repository shows it with a built
+release.
 
 #### The launch environment a resume runs under
 
@@ -1920,8 +2022,8 @@ oats session attach --home /abs/home --detach-key 'C-\'
   (`paneId`), even when the person's focus is in another pane of the window.
 
   One input is sent at a time per home: an input holds the home's input lock
-  from its paste to the end of its Enter's observation, so two inputs at the
-  same moment are two messages, each with its own Enter. One that waits more
+  from its paste until the harness took it, so two inputs at the same moment
+  never become one message. One that waits more
   than 8 seconds is refused `E_SESSION_INPUT_FAILED`, nothing sent; a lock
   whose holder died is taken over, and the text that holder pasted and never
   submitted gets its own Enter before the next input's paste. The lock does
@@ -1935,38 +2037,30 @@ oats session attach --home /abs/home --detach-key 'C-\'
   Answer it in the agent's terminal or a client's prompt card. A claim
   that outlived its dialog (a refused one leaves it) refuses like a live
   one until the session's next prompt or `oats instance waiting clear`;
-  the refusal says how. Input takes
-  no other hold: it types whatever other claim is set, and its Enter can
-  answer any other open dialog (a question, a startup dialog with no claim,
-  a permission prompt that opens right at the paste), so don't run it from a
-  script or an agent at a session that may show one
-  ([A held wake](schedules.md#a-held-wake) is the scheduled path's).
+  the refusal says how.
+
+  Whatever the claims, input is typed only when the harness says that it
+  waits for a message: never over a prompt, a question or a menu, never
+  during a turn, and never where that cannot be told ([Input](desktop-cli-api.md#input)).
 
   Before Enter, a size-based floor (200 ms plus 3 ms per KiB) and read-only
   settling polls share one **monotonic 2-second observation budget**, starting
   immediately after the paste command returns, before buffer cleanup. Sleeps
   and capture timeouts are clipped to the remaining budget; a failed capture
-  or exhausted budget ends settling and proceeds to the single Enter. After
-  Enter, at most two read-only looks share a separate 1-second observation
-  budget. These deadlines do not bound the original paste/key commands, buffer
-  cleanup or OS scheduling. They authorize no further keys.
+  or exhausted budget ends settling and proceeds to the single Enter. These
+  deadlines do not bound the original paste/key commands, buffer cleanup or OS
+  scheduling. They authorize no further keys.
 
-  Successful terminal commands return `submitted: true` and `verified`, with
-  no `reason`. `verified: true` means only that the bounded display comparison
-  saw a changed look; `false` means unchanged, unreadable or exhausted
-  observation. The comparison retains its whitespace and resize/reflow
-  handling. Display movement can be unrelated output, a spinner or a dialog;
-  an unchanged display is not proof that no effects occurred or that a draft
-  is pending. **Neither value authorizes retry or proves model acceptance.**
+  `submitted: true` and `verified: true` mean that the harness took the text as
+  a message: it went on from its input line after the Enter. One that did not
+  within 5 seconds is refused `E_SESSION_INPUT_FAILED`. Neither says what the
+  model made of it.
 
   A failed paste or key command remains `E_SESSION_INPUT_FAILED`; an
   observational failure does not turn successful terminal operations into a
   refusal. Command errors may themselves be uncertain after partial effects.
-  This transport offers no exactly-once guarantee and does not guarantee that
-  a busy pane accepts the input. Wake schedules retain their existing rule:
-  any nonthrowing input answer is recorded as delivered, meaning terminal
-  operations, not model processing. Broker delivery/ack policy and harness
-  acceptance evidence remain separate contracts.
+  This transport offers no exactly-once guarantee. Wake schedules record any
+  nonthrowing input answer as delivered.
 - **attach** is interactive and takes no `--json`. It opens a temporary tmux
   session linked to the agent's window alone. The viewer shows the whole
   window, every pane. When the window has more than one pane, the viewer
