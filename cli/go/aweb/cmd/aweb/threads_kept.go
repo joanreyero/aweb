@@ -20,8 +20,9 @@ import (
 // "A thread's card"). To find the threads under a thread, a card and a resolve
 // look at each thread with activity since it began. The row of a thread in the
 // list says when its mail changed, but not all that the count needs, as a parent
-// line without the typed field, or the person's message that is not answered. So
-// a thread is read whole one time, and again when its row changed.
+// line without the typed field. What a newer service says there of when a thread
+// began and of what waits in it is not read here yet. So a thread is read whole
+// one time, and again when its row changed.
 
 const (
 	// keptThreadsFile is beside the agent's seat (standinghome.BesidePath): a
