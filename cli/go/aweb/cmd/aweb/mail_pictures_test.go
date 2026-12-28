@@ -451,3 +451,55 @@ func TestTheSignedAskForAPictureIsTheVectors(t *testing.T) {
 		t.Errorf("agent %s signs\n%s\nwant\n%s", didOf(key), body, want.String())
 	}
 }
+
+// The command itself, with the real service: it reads the mail as the agent and
+// asks the app's server with that mail's own signed envelope.
+func TestMailPicturesAsksWithTheMailOfTheService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, key, _ := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	organization, home := filepath.Dir(alice.Root), canonicalDir(t)
+	writeFileMode(t, filepath.Join(organization, orgDefinitionFile), "organization: example.com\n", 0o644)
+	name := pictureNamed(examplePNG, "png")
+	sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "a picture", Body: "See ![example](attachment:" + name + ")"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk := newPictureDesk(t, gives(examplePNG))
+	run := func(args ...string) string {
+		t.Helper()
+		r := runAweb(t, ctx, bin, home, "http://127.0.0.1:1", nil, append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail"}, args...)...)
+		if r.exit != 0 {
+			t.Fatalf("mail %v exited %d: %s%s", args, r.exit, r.stdout, r.stderr)
+		}
+		return strings.TrimSpace(string(r.stdout))
+	}
+	says := func(want string) {
+		t.Helper()
+		want = fmt.Sprintf(`{"message_id":%q,"pictures":[{"name":%q,%s}]}`, sent.MessageID, name, want)
+		if got := run("pictures", sent.MessageID, "--json"); got != want {
+			t.Errorf("it says %s, want %s", got, want)
+		}
+	}
+	says(`"state":"missing","reason":"no_app_link"`)
+	release, err := holdAppLinkRecord(filepath.Join(home, ".config", "aw", "machine"), organization, []string{desk.server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	says(`"state":"fetched"`)
+	says(`"state":"here"`)
+	if data, err := os.ReadFile(filepath.Join(organization, ".aweb-attachments", name)); err != nil || !bytes.Equal(data, examplePNG) {
+		t.Errorf("the file holds %q: %v", data, err)
+	}
+	asks := desk.asked()
+	if len(asks) != 1 || asks[0].Agent != didOf(key) || asks[0].Mail != run("show", "--message-id", sent.MessageID, "--envelope") {
+		t.Errorf("the asks are %+v", asks)
+	}
+	if got := run("inbox", "--count-only", "--json"); !strings.Contains(got, `"unread_count":1`) {
+		t.Errorf("the mail is not unread any more: %s", got)
+	}
+}
