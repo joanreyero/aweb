@@ -646,7 +646,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	}
 	// The first team is the one the creator acts in from now on.
 	for _, certificate := range memberships {
-		if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate, certificate == original.MainCertificate); err != nil {
+		if err := p.installMembership(original.Registry, certificate, certificate == original.MainCertificate); err != nil {
 			return result, err
 		}
 	}

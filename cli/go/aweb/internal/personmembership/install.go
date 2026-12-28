@@ -218,6 +218,37 @@ func KeepStanding(dir, teamID, registryURL string, certificate *awid.TeamCertifi
 	return awconfig.SaveTeamStateToIdentityHome(dir, state)
 }
 
+// KeepServiceHoldsKey records that the service of teamID holds the team's key
+// (awconfig.TeamMembership.ServiceHoldsKey), with the person's membership by
+// certificateID, which is installed. The caller has it from what the service
+// did: it let the person in, or it made the team. Recorded already, it writes
+// nothing. It makes no request.
+func KeepServiceHoldsKey(dir, teamID, certificateID string) error {
+	return Lock(dir, func() error {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+		if err != nil {
+			return err
+		}
+		changed := &Refusal{Code: "installed_membership_changed", Message: fmt.Sprintf("The membership of %s on this computer changed while it was recorded. Run the same command again.", teamID)}
+		membership := state.Membership(teamID)
+		if membership == nil {
+			return changed
+		}
+		installed, err := Certificate(dir, membership)
+		if err != nil {
+			return err
+		}
+		if installed.CertificateID != certificateID {
+			return changed
+		}
+		if membership.ServiceHoldsKey {
+			return nil
+		}
+		membership.ServiceHoldsKey = true
+		return awconfig.SaveTeamStateToIdentityHome(dir, state)
+	})
+}
+
 // Certificate is the certificate membership records in the person's record
 // directory dir.
 func Certificate(dir string, membership *awconfig.TeamMembership) (*awid.TeamCertificate, error) {

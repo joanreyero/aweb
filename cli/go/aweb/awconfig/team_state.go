@@ -26,6 +26,11 @@ type TeamMembership struct {
 	// identity's own registry when that is not the team's.
 	IdentityStanding *awid.CachedMemberStanding `yaml:"identity_standing,omitempty"`
 
+	// ServiceHoldsKey is true when the team's service is known to hold the
+	// team's key, so that it is the one who lets an agent in. False says only
+	// that nothing here says so. Only the record of a person carries it.
+	ServiceHoldsKey bool `yaml:"service_holds_key,omitempty"`
+
 	RegistryOperatorOrigin string `yaml:"registry_operator_origin"`
 	LegacyRegistryOrigin   bool   `yaml:"-"`
 }
@@ -51,6 +56,8 @@ type teamMembershipYAML struct {
 	AwebURL     string                     `yaml:"aweb_url,omitempty"`
 
 	IdentityStanding *awid.CachedMemberStanding `yaml:"identity_standing,omitempty"`
+
+	ServiceHoldsKey bool `yaml:"service_holds_key,omitempty"`
 
 	RegistryOperatorOrigin *string `yaml:"registry_operator_origin"`
 }
@@ -250,6 +257,7 @@ func (raw teamStateYAML) normalizedTeamState() TeamState {
 			TeamKey:                membership.TeamKey,
 			Standing:               membership.Standing,
 			IdentityStanding:       membership.IdentityStanding,
+			ServiceHoldsKey:        membership.ServiceHoldsKey,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,
@@ -279,6 +287,7 @@ func (s TeamState) MarshalYAML() (any, error) {
 			TeamKey:                membership.TeamKey,
 			Standing:               membership.Standing,
 			IdentityStanding:       membership.IdentityStanding,
+			ServiceHoldsKey:        membership.ServiceHoldsKey,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,

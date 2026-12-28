@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
@@ -228,6 +230,16 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	if joined.TeamID != admission.TeamID || joined.CertificateID != admission.CertificateID || joined.Alias != admission.Name {
 		return hostedJoinRefused(cmd, out, refuse("admission_target_mismatch", "the installed membership is not the admitted one"))
+	}
+	// The service let them in, so it holds the team's key: a start in the team
+	// reads that here (selectedExport). A join that finds them in already
+	// records it too.
+	record, err := awconfig.HumanRecordDir(awconfig.NormalizeDomain(person.Domain), strings.TrimSpace(person.ID))
+	if err == nil {
+		err = personMembershipRefusal(personmembership.KeepServiceHoldsKey(record, joined.TeamID, joined.CertificateID))
+	}
+	if err != nil {
+		return hostedJoinRefused(cmd, out, err)
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
 	out.Admission.Connected = connectJoined(ctx, person, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())

@@ -115,6 +115,53 @@ func newServiceTeamWorld(t *testing.T, ctx context.Context) serviceTeamWorld {
 	return w
 }
 
+// recordsWhoHoldsTheKey requires the person's record of teamID to say that the
+// team's service holds its key, or to say nothing.
+func recordsWhoHoldsTheKey(t *testing.T, person personlocal.Selection, teamID string, service bool) {
+	t.Helper()
+	dir, err := awconfig.HumanRecordDir(person.Domain, person.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil || state.Membership(teamID) == nil || state.Membership(teamID).ServiceHoldsKey != service {
+		t.Fatalf("the person's record of %s: %+v, %v; want service_holds_key %v", teamID, state, err, service)
+	}
+}
+
+// forgets takes what the person's record says of who holds teamID's key out of
+// it: a membership that an aweb before this one recorded.
+func (w serviceTeamWorld) forgets(t *testing.T, teamID string) {
+	t.Helper()
+	dir, err := awconfig.HumanRecordDir(w.selection.Domain, w.selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Membership(teamID).ServiceHoldsKey = false
+	if err := awconfig.SaveTeamStateToIdentityHome(dir, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// startReads is what a start in teamID is told of whether its service holds
+// its key.
+func (w serviceTeamWorld) startReads(t *testing.T, ctx context.Context, teamID string) bool {
+	t.Helper()
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, person, err := selectedExport(ctx, noKeychain(t, "", "", &bytes.Buffer{}), domain, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return person.HostedTeam
+}
+
 // joins has the person join the service's team with its invitation.
 func (w serviceTeamWorld) joins(t *testing.T) string {
 	t.Helper()
@@ -134,11 +181,27 @@ func TestAStartAsksWhoeverHoldsItsTeamsKey(t *testing.T) {
 	defer cancel()
 	w := newServiceTeamWorld(t, ctx)
 	w.joins(t)
+	recordsWhoHoldsTheKey(t, w.selection, w.theirs, true)
+	recordsWhoHoldsTheKey(t, w.selection, w.own, false)
+	releasedClientsReadTheTeam(t, w.selection, w.theirs)
+
+	// A membership that an older aweb recorded says nothing of the key, and a
+	// start in the team goes as it did. The same join again records it.
+	w.forgets(t, w.theirs)
+	if w.startReads(t, ctx, w.theirs) {
+		t.Fatal("a start is told that a service holds the key, and nothing recorded it")
+	}
+	w.joins(t)
+	recordsWhoHoldsTheKey(t, w.selection, w.theirs, true)
+	if !w.startReads(t, ctx, w.theirs) || w.startReads(t, ctx, w.own) {
+		t.Fatal("a start is not told which of the two teams' keys a service holds")
+	}
+
 	in := func(team, name, route string) firstFounderStart {
 		t.Helper()
 		started := founderSeatStart(t, ctx, w.founded, team, nil)(name, "false", route)
 		if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" || started.Receipt.Binding["person"] != w.selection.ID {
-			t.Fatalf("a start in %s: %+v", team, started)
+			t.Fatalf("a start in %s: %+v after %q", team, started.Result, started.Commands)
 		}
 		return started
 	}
@@ -166,4 +229,7 @@ func TestAStartAsksWhoeverHoldsItsTeamsKey(t *testing.T) {
 	if seats := w.service.seats(); len(seats) != 1 {
 		t.Fatalf("the service let in %q", seats)
 	}
+	// The starts wrote the person's record too, and kept what it says.
+	recordsWhoHoldsTheKey(t, w.selection, w.theirs, true)
+	recordsWhoHoldsTheKey(t, w.selection, w.own, false)
 }

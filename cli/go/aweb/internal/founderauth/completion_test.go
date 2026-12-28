@@ -725,6 +725,11 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	if err != nil || teams.ActiveTeam != "main:"+f.domain || teams.Membership("admin:"+f.domain) == nil || teams.Membership("main:"+f.domain) == nil {
 		t.Fatalf("installed: %+v, %v", teams, err)
 	}
+	for _, membership := range teams.Memberships {
+		if !membership.ServiceHoldsKey {
+			t.Fatalf("the record of %s does not say that the service holds its key", membership.TeamID)
+		}
+	}
 	definition, err := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml"))
 	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
 		t.Fatalf("definition: %q, %v", definition, err)

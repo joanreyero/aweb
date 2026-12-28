@@ -100,6 +100,48 @@ func TestInstall(t *testing.T) {
 	}
 }
 
+// Who holds the team's key is recorded with the membership it is of, one time,
+// and stays there through what is installed after it. Another membership than
+// the one named is refused, and nothing is written.
+func TestKeepServiceHoldsKey(t *testing.T) {
+	dir := t.TempDir()
+	const person, key, team = "did:aw:bob", "did:key:z6MkbobBobBobBobBobBobBobBobBobBobBobBobBob", "crew:acme.com"
+	install := func(cert *awid.TeamCertificate, force bool) {
+		t.Helper()
+		if _, _, err := Install(Request{RecordDir: dir, PersonID: person, PersonDIDKey: key, TeamID: cert.Team, RegistryURL: "https://registry.acme.com",
+			Certificate: cert, Force: force, Unchanged: func() error { return nil }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install(certificate("c1", person, key), false)
+	if mustMembership(t, dir).ServiceHoldsKey {
+		t.Fatal("an install says who holds the team's key")
+	}
+	before := tree(t, dir)
+	for _, other := range []struct{ team, certificate string }{{"other:acme.com", "c1"}, {team, "c2"}} {
+		var refusal *Refusal
+		if err := KeepServiceHoldsKey(dir, other.team, other.certificate); !errors.As(err, &refusal) || refusal.Code != "installed_membership_changed" || !reflect.DeepEqual(tree(t, dir), before) {
+			t.Fatalf("%s by %s: %v", other.team, other.certificate, err)
+		}
+	}
+
+	if err := KeepServiceHoldsKey(dir, team, "c1"); err != nil || !mustMembership(t, dir).ServiceHoldsKey {
+		t.Fatalf("record it: %v", err)
+	}
+	recorded := tree(t, dir)
+	if err := KeepServiceHoldsKey(dir, team, "c1"); err != nil || !reflect.DeepEqual(tree(t, dir), recorded) {
+		t.Fatalf("record it again: %v", err)
+	}
+	second := certificate("c3", person, key)
+	second.Team = "other:acme.com"
+	install(second, false)
+	install(certificate("c2", person, key), true)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil || !state.Membership(team).ServiceHoldsKey || state.Membership("other:acme.com").ServiceHoldsKey {
+		t.Fatalf("after two more installs: %+v, %v", state, err)
+	}
+}
+
 func mustMembership(t *testing.T, dir string) *awconfig.TeamMembership {
 	t.Helper()
 	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)

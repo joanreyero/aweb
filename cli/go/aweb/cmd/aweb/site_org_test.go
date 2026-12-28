@@ -559,6 +559,7 @@ func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *test
 		if err != nil || out.Status != "exported" || out.TeamID != teamID || out.CertificateID != registered.CertificateID {
 			t.Fatalf("their export of %s: %+v, %v", team, out, err)
 		}
+		recordsWhoHoldsTheKey(t, selection, teamID, true)
 	}
 	// The same command again changes nothing.
 	if exit, again := create(directory); exit != 0 || again != said {

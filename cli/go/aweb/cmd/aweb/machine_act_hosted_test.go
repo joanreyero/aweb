@@ -196,10 +196,10 @@ func (s *hostedSeatService) mint(header http.Header, body map[string]any) (int, 
 	certificate, certificateErr := awid.DecodeTeamCertificateHeader(header.Get(awid.HeaderTeamCertificate))
 	if payloadErr != nil || signatureErr != nil || keyErr != nil || certificateErr != nil ||
 		!signaturewire.Verify(signaturewire.Proof{PublicKey: key, Payload: payload, Signature: signature}) {
-		return refusedSeat(http.StatusUnauthorized, "possession_unproved")
+		return refusedSeat(http.StatusUnauthorized, "request_unauthenticated")
 	}
 	if certificate.Team != s.team || certificate.MemberDIDKey != signer || certificate.MemberDIDAW != s.owner {
-		return refusedSeat(http.StatusForbidden, "not_a_member")
+		return refusedSeat(http.StatusForbidden, "starter_not_a_current_member")
 	}
 	chain, err := awid.DecodeIDChainHeader(header.Get(awid.HeaderIDChain))
 	if err != nil {
@@ -215,7 +215,11 @@ func (s *hostedSeatService) mint(header http.Header, body map[string]any) (int, 
 	invitation := &hostedSeatInvitation{id: hostedSeatUUID(s.t), name: name, named: seat, domain: owner.Leaf().Domain()}
 	s.given[token] = invitation
 	out := s.commitment(invitation)
-	out["token"], out["token_prefix"] = token, token[:12]
+	parsed, err := awid.ParseHostedInvitationToken(token)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	out["token"], out["token_prefix"] = token, parsed.DiagnosticPrefix()
 	return http.StatusOK, out
 }
 

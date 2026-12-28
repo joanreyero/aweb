@@ -366,6 +366,8 @@ type personMembership struct {
 	// standing is the registry's statement kept with the membership by an
 	// earlier command, or nil. It is used only while it verifies and lasts.
 	standing *awid.CachedMemberStanding
+	// serviceHoldsKey is whether the team's service is known to hold its key.
+	serviceHoldsKey bool
 }
 
 func (m personMembership) same(other personMembership) bool {
@@ -428,7 +430,7 @@ func readPersonMembership(selected *humanParent, teamID string) (personMembershi
 		teamID: teamID, domain: domain, team: team,
 		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
 		pin: pin, identityRegistry: identityRegistry, awebURL: strings.TrimSpace(membership.AwebURL),
-		standing: membership.Standing,
+		standing: membership.Standing, serviceHoldsKey: membership.ServiceHoldsKey,
 	}, nil
 }
 

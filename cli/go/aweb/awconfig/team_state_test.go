@@ -492,6 +492,33 @@ func TestLoadTeamStateRejectsWhenTeamsYAMLMissing(t *testing.T) {
 	}
 }
 
+// That the team's service holds its key is said only of a team where it is
+// known: the other's record is as before.
+func TestTeamStateKeepsWhoHoldsTheKey(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	want := canonicalTeamState()
+	want.Memberships[1].ServiceHoldsKey = true
+	if err := SaveTeamState(tmp, want); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(TeamStatePath(tmp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "service_holds_key:") != 1 || !strings.Contains(string(data), "service_holds_key: true\n") {
+		t.Fatalf("teams.yaml does not say it of one team:\n%s", data)
+	}
+	got, err := LoadTeamState(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
 // A membership keeps its cross-issuer ID statement apart from its team
 // statement, under its own optional key; a membership without one writes
 // neither key, as before.

@@ -71,7 +71,7 @@ func admitFounder(ctx context.Context, resolver awid.TXTResolver, founder orgcre
 // installCreatedTeam installs the person's membership of the team name that
 // their organisation's service created at their request, as their member of
 // acting: the service admitted them to it, under the name they have in
-// acting. teamDIDKey is the new team's confirmed key.
+// acting. teamDIDKey is the new team's confirmed key, which the service holds.
 func installCreatedTeam(ctx context.Context, resolver awid.TXTResolver, selected *humanParent, acting personMembership, name, teamDIDKey string, sign awid.InteractiveSigner, unchanged func() error) error {
 	domain, pin, record, teamID := acting.domain, acting.pin, selected.record, awid.BuildTeamID(acting.domain, name)
 	registry, err := registrysel.Client(resolver, pin)
@@ -103,7 +103,10 @@ func installCreatedTeam(ctx context.Context, resolver awid.TXTResolver, selected
 		RecordDir: selected.dir, PersonID: record.StableID, PersonDIDKey: record.DIDKey,
 		TeamID: teamID, RegistryURL: pin, Certificate: certificate, Unchanged: unchanged,
 	})
-	return personMembershipRefusal(err)
+	if err != nil {
+		return personMembershipRefusal(err)
+	}
+	return personMembershipRefusal(personmembership.KeepServiceHoldsKey(selected.dir, teamID, certificate.CertificateID))
 }
 
 // checkTeamSigned checks that certificate is of the team whose key is key.

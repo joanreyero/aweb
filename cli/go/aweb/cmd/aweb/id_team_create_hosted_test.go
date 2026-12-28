@@ -502,7 +502,7 @@ func TestHostedTeamCreateRegisteredIsConfirmedAtTheRegistry(t *testing.T) {
 		t.Fatalf("answered %+v", out)
 	}
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
-	if err != nil || teams.Membership(teamID) == nil || teams.Membership(teamID).Alias != "person" || teams.ActiveTeam != w.op.teamID {
+	if err != nil || teams.Membership(teamID) == nil || teams.Membership(teamID).Alias != "person" || !teams.Membership(teamID).ServiceHoldsKey || teams.ActiveTeam != w.op.teamID {
 		t.Fatalf("the person's teams: %+v, %v", teams, err)
 	}
 	if attempt, err := readHostedTeamCreate(kept); err != nil || attempt != nil {

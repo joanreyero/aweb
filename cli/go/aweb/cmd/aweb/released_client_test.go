@@ -22,6 +22,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -176,6 +177,27 @@ func releasedClientsOpen(t *testing.T, clients map[string]string, what, root str
 func releasedClientsOpenSeat(t *testing.T, directory, name string) {
 	t.Helper()
 	releasedClientsOpen(t, releasedClientsHere(t), "the seat "+name, filepath.Join(directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat"))
+}
+
+// releasedClientsReadTheTeam fails unless every released client reads what the
+// record of the person selected in $HOME says of teamID, as a start in it does:
+// it finds their certificate there and goes on to look the person's domain up.
+// Of a team the record does not name, it says that and looks nothing up.
+func releasedClientsReadTheTeam(t *testing.T, person personlocal.Selection, teamID string) {
+	t.Helper()
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, client := range releasedClientsHere(t) {
+		for name, want := range map[string][]string{team: domainAsked(person.Domain), "absent": {"holds no certificate for absent:" + domain}} {
+			command := exec.Command(client, "id", "team", "fetch-cert", "--team", name, "--namespace", domain, "--export", filepath.Join(t.TempDir(), "membership.json"), "--json")
+			command.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/usr/bin:/bin"}
+			if said, err := command.CombinedOutput(); err == nil || !saysOneOf(said, want) {
+				t.Fatalf("aweb %s, of the person's record of %s:%s: %v: %s", version, name, domain, err, said)
+			}
+		}
+	}
 }
 
 // releasedClientsReadTheAcceptOf fails unless every released client reads the

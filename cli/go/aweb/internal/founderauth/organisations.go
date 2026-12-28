@@ -15,6 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/personmembership"
 	registryselection "github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -49,7 +50,9 @@ func organisationSlugOf(domain, issuerDomain string) string {
 
 // MadeAtService reports whether domain is an organisation that the service
 // of selection's sign-in made: one under the domain that service makes them
-// under. The service holds the keys of such an organisation's teams.
+// under. The service holds the keys of such an organisation's teams. It says
+// nothing of an organisation of a service the person does not sign in at: that
+// is in their membership's record (awconfig.TeamMembership.ServiceHoldsKey).
 func MadeAtService(selection personlocal.Selection, domain string) bool {
 	if selection.Kind != "hosted" {
 		return false
@@ -191,7 +194,7 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 			}
 		}
 		for _, certificate := range certificates {
-			if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, o.Registry, certificate.Team, p.state.Chain, certificate, certificate.Team == active); err != nil {
+			if err := p.installMembership(o.Registry, certificate, certificate.Team == active); err != nil {
 				return result, err
 			}
 		}
@@ -212,6 +215,20 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 		result.MainTeamID = awid.BuildTeamID(o.Domain, orgcreate.MainTeam)
 	}
 	return result, nil
+}
+
+// installMembership installs the person's certificate of a team of an
+// organisation that the service made, from the team's registry pin, and
+// records that the service holds the team's key.
+func (p *Profile) installMembership(pin string, certificate *awid.TeamCertificate, active bool) error {
+	if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, pin, certificate.Team, p.state.Chain, certificate, active); err != nil {
+		return err
+	}
+	dir, err := awconfig.HumanRecordDir(p.state.Domain, p.ID())
+	if err != nil {
+		return err
+	}
+	return personmembership.KeepServiceHoldsKey(dir, certificate.Team, certificate.CertificateID)
 }
 
 // CurrentMembership is the signed-in person's certificate of teamID, and the
