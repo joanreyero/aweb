@@ -1623,10 +1623,11 @@ now the last one, so a later restart goes on with that.
   the agent again. It does the same when the program ends by itself in the wait.
 - **The launch is the recorded one,** as for `--continue`: the restart takes no
   model, harness or launch configuration.
-- **What a restart ends:** the agent's timers and its background commands. The
-  agent is told so, and which ones where that is known, when its conversation
-  goes on ([The quiet restart](upgrading.md#the-quiet-restart)). It gets a turn
-  for it only when it can have had one of them.
+- **What a restart ends:** the agent's background commands, monitors and
+  wake-up. Its timers of `CronCreate` come back with the conversation. The agent
+  is told so, and which ones where that is known, when its conversation goes on
+  ([The quiet restart](upgrading.md#the-quiet-restart)). It gets a turn for it
+  only when it can have had one of them.
 - **An agent that does not run** is started, by the same rule, and it gets a
   turn: what ended before can have cut one. So the
   command can be run again after a restart that was killed.

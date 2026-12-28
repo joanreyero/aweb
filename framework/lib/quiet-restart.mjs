@@ -3,9 +3,10 @@
  *  next turn back for the caller (`aweb refresh --when-quiet`), which stops, upgrades and starts it.
  *
  *  An agent is due when it needs a restart and
- *   - is quiet: no turn for an hour, and no timer and no background command of its own, which a restart
- *     would end. What runs the agent says so (runner.json); for a program that says nothing, nobody knows
- *     whether it waits for something, and it does not count as quiet;
+ *   - is quiet: no turn for an hour, and nothing of its own that a restart would end (a background command, a
+ *     wake-up) or can lose (a timer for one time, whose time can pass while no program runs). What runs the
+ *     agent says so (runner.json); for a program that says nothing, nobody knows whether it waits for
+ *     something, and it does not count as quiet;
  *   - or has needed the restart for a day, and is between two turns;
  *   - or was stopped for its restart and does not run: that restart was killed, or its new program died
  *     (hold.json).

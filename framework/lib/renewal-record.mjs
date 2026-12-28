@@ -4,9 +4,10 @@
  *    renewal.json  the kernel's: when the home was last checked, what a restart must still bring (since
  *                  when, and which parts), and why the last renewal did not reach it
  *    runner.json   written by what runs the agent (the stream bridge): that it gives notices, whether a
- *                  turn runs and since when, what the agent waits for (timers, background commands), and
- *                  since when its own rules, which only a start gives, are old (`oldRules`).
- *                  A start removes it, so it is always of the program that runs now
+ *                  turn runs and since when, what the agent waits for (background commands, a wake-up, timers
+ *                  for one time), and since when its own rules, which only a start gives, are old (`oldRules`).
+ *                  A start removes it, so it is always of the program that runs now. It leaves only the
+ *                  timers that come back (keepTimers), with no `notices`, for the new runner's first record
  *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. The
  *                  start with the conversation marks it (`started`), and it goes when, past its time, the
  *                  program is found to run. So one that is past its time in a home where nothing runs
@@ -16,7 +17,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { oatsError } from "./errors.mjs";
-import { noticeOf } from "./home-notices.mjs";
+import { noticeOf, oneTimeTimers } from "./home-notices.mjs";
 import { LIVE_DIR } from "./live-swap.mjs";
 import { writeFileAtomic } from "./write-file-atomic.mjs";
 
@@ -94,17 +95,24 @@ export function recordUpgraded(home, stayed = null) {
   if (old) recordRenewal(home, { restart: (old.restart?.reasons ?? []).filter((reason) => ofProgram([reason])), respawn: old.respawn });
   if (stayed) recordFailure(home, stayed);
 }
-/** A start of the home's program → `{ runner, mute }`: what the last one said of itself (runner.json), or
- *  null; and whether the program is one that gives no notices, as its last start showed. */
+/** A start of the home's program → `{ runner, left, mute }`: what the last one said of itself (runner.json), or
+ *  null; the same, or what a start that brought no program left of it; and whether the program is one that gives no
+ *  notices, as its last start showed. */
 export function recordStart(home) {
-  const runner = readRunner(home), old = readRenewal(home), reasons = old?.restart?.reasons ?? [];
+  const runner = readRunner(home), left = read(home, "runner.json"), old = readRenewal(home), reasons = old?.restart?.reasons ?? [];
   rmSync(join(home, LIVE_DIR, "runner.json"), { force: true });
   const mute = !runner && Boolean(old?.mute);
   if (ofProgram(reasons) || old?.mute) {
     const { mute: _, ...rest } = old;
     write(home, "renewal.json", { ...rest, restart: restartOf(old, reasons.filter((reason) => !ofProgram([reason])), old.at), ...(runner ? {} : { mute: true }) });
   }
-  return { runner, mute };
+  return { runner, left, mute };
+}
+/** Leaves for the new program's runner the timers for one time that come back with the conversation: Claude does not
+ *  say them, and each still holds a quiet restart. */
+export function keepTimers(home, left, now = Date.now()) {
+  const timers = oneTimeTimers(left, now).back;
+  if (timers.length) write(home, "runner.json", { own: { timers } });
 }
 
 /** Holds the runner's next turn back → false when another restart holds it: one restart at a time. */

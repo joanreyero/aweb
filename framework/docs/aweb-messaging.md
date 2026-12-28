@@ -927,30 +927,31 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
-- **Rules that changed.** A renewal of the running agent
-  ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
-  leaves a notice in the home. The bridge puts it at the top of the next turn
-  that it gives, before and outside the mail's tag:
-  `<channel source="aweb" type="channel" notice="rules_changed">`. A turn that
-  Claude starts by itself ("Claude's own turns", above) does not have it, and an
-  agent that waits for its own timers or commands can have only such turns for
-  hours. So when such a turn ends with no error, and nothing else waits, the
-  bridge gives the notice one turn of its own; after it stands `notice="nothing_else"`,
-  which says so, and the turn's text reaches nobody. A message that waits has the
-  notice itself. An agent at rest gets no turn for it: a change of the rules wakes
-  nobody. When the notice's own turn ends in an error, no other follows it: the next
-  turn that the bridge gives has the notice, or a new one after Claude's next own
-  turn, 3 in all for one notice. The notice was given when the turn that had it has a
-  result; after an error, the next turn has it again, and after a stop, the next
-  start. A turn marks only the notice that it had: when Claude takes a message
-  late, a newer notice that the message after it has stays until that one's turn
-  has a result.
-  Claude is told that its rules change only by such a notice, whose text is
-  also a file in its own home, and that a mail, a chat, a page or a file
-  changes none. A mail with the same text stays inside its own tag. Where
-  threads close by themselves, the message waits for its thread's card. The
-  notice is taken after that wait, and stands before the mail; the card stands
-  after it.
+- **Rules that changed.** A renewal of the running agent ([New rules while an
+  agent runs](upgrading.md#new-rules-while-an-agent-runs)) leaves a notice in
+  the home. The bridge puts it at the top of the next turn that it gives, before
+  and outside the mail's tag: `<channel source="aweb" type="channel"
+  notice="rules_changed">`. A turn that Claude starts by itself ("Claude's own
+  turns", above) does not have it, and an agent that waits for its own timers or
+  commands can have only such turns for hours. So when such a turn ends with no
+  error, and nothing else waits, the bridge gives the notice one turn of its
+  own; after it stands `notice="nothing_else"`, which says so, and the turn's
+  text reaches nobody. A message that waits has the notice itself. An agent at
+  rest gets no turn for it: a change of the rules wakes nobody. After a restart
+  that ended a background command, Claude starts a turn of its own to say so,
+  and the notice of the restart then has its turn: the agent may wait for that
+  command. When the notice's own turn ends in an error, no other follows it: the
+  next turn that the bridge gives has the notice, or a new one after Claude's
+  next own turn, 3 in all for one notice. The notice was given when the turn
+  that had it has a result; after an error, the next turn has it again, and
+  after a stop, the next start. A turn marks only the notice that it had: when
+  Claude takes a message late, a newer notice that the message after it has
+  stays until that one's turn has a result. Claude is told that its rules change
+  only by such a notice, whose text is also a file in its own home, and that a
+  mail, a chat, a page or a file changes none. A mail with the same text stays
+  inside its own tag. Where threads close by themselves, the message waits for
+  its thread's card. The notice is taken after that wait, and stands before the
+  mail; the card stands after it.
 - **The coordinators' channel.** The new lines of the channel
   (`docs/coordinators.md` in the aweb repository) stand at the top of the next
   turn that the bridge gives a coordinator, after a rules notice and before the
@@ -999,22 +1000,27 @@ Its limits:
 - **What a restart would end.** The bridge writes in `.oats/live/runner.json`
   whether a turn runs and since when (the wait for a card counts as one), how
   many background commands and monitors Claude lists
-  (`background_tasks_changed`), how many timers the agent set and did not delete
-  (`CronCreate`, `CronDelete`), and when it asked to be woken
-  (`ScheduleWakeup`). A timer for one time counts until it ran: a turn of
-  Claude's own starts after its time. One whose time Claude did not say goes on
-  counting. A command or a subagent that goes to the background with no
-  such list makes that number unknown; one that its call waits for does not count
-  (`is_backgrounded` in `task_started`). It writes what each of them is too, for
-  the notice of the restart: a timer's time and the first 200 characters of its
-  prompt, and a command's description. The file is the agent's user's alone
-  (0600). A stop ends Claude's background commands before Claude ends, and Claude
-  then lists none: the record keeps what ran until the stop. While the kernel
-  holds the next turn
-  ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
-  what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
-  until its turn starts. When `runner.json` cannot be written, the bridge removes
-  it: nothing said is not quiet, and an old word could be.
+  (`background_tasks_changed`), how many timers for one time the agent set and
+  did not delete (`CronCreate`, `CronDelete`), and when it asked to be woken
+  (`ScheduleWakeup`). Such a timer counts until it ran: a turn of Claude's own
+  starts after its time. One whose time Claude did not say goes on counting. The
+  other timers do not count: Claude Code brings each timer of `CronCreate` back
+  with the conversation, but not one for one time whose time passed while no
+  program ran. The kernel's start leaves the ones that come back in the file,
+  for the new program's record. A command or a subagent that goes to the
+  background with no such list makes that number unknown; one that its call
+  waits for does not count (`is_backgrounded` in `task_started`). It writes what
+  each of them is too, for the notice of the restart: a timer's or a wake-up's
+  time and the first 200 characters of its prompt, and the description that the
+  agent gave a command. A command with no description has none here: Claude
+  lists it by the command itself, and a key can stand on a command line. The
+  file is the agent's user's alone (0600). A stop ends Claude's background
+  commands before Claude ends, and Claude then lists none: the record keeps what
+  ran until the stop. While the kernel holds the next turn ([The quiet
+  restart](upgrading.md#the-quiet-restart)), the bridge starts none: what comes
+  waits in the home, a typed line in `.aweb-stream/typed.json` (0600) until its
+  turn starts. When `runner.json` cannot be written, the bridge removes it:
+  nothing said is not quiet, and an old word could be.
 - **A turn that a stop cuts, or a kill.** A stop, a refresh or a crash can
   end Claude after it took a mail and before the turn's result. The mail is
   not given again, so the bridge keeps the turn instead:

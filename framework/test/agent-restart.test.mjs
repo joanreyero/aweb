@@ -22,7 +22,7 @@ function world(t) {
   const program = join(fx.env.PATH.split(":")[0], "claude-stream"), dies = join(fx.base, "dies"), names = [];
   const idle = { api: 1, notices: true, pid: 1, turn: { running: false, since: "2026-01-01T10:00:00.000Z" }, waits: { background: 0, timers: 0, wakeAt: null } };
   // Each start is a line of the home's own log: its pid, its arguments, and its prompt in brackets.
-  writeFileSync(program, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\nmkdir -p .oats/live\necho '${JSON.stringify(idle)}' > .oats/live/runner.json\necho "$$ $* [$last]" >> starts.log\n[ -e "${dies}" ] && sleep 1 && exit 1\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
+  writeFileSync(program, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\nfor last; do :; done\nmkdir -p .oats/live\nrm -f left.json; [ ! -e .oats/live/runner.json ] || cp .oats/live/runner.json left.json\necho '${JSON.stringify(idle)}' > .oats/live/runner.json\necho "$$ $* [$last]" >> starts.log\n[ -e "${dies}" ] && sleep 1 && exit 1\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
   chmodSync(program, 0o755);
   const run = (args, env = {}) => {
     const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: { ...fx.env, ...env }, encoding: "utf8" });
@@ -73,11 +73,15 @@ test("a restart keeps the conversation, and stops only the agent that it names",
   assert.equal(seat.held(), false, "its next turn is not held any more");
   assert.deepEqual([child.pid(), child.starts().length, child.runs()], [childPid, 1, true], "the agent that it started runs on");
 
-  // A timer or a command of its own ended with the program: a turn tells it, so that it can start it again.
+  // A command of its own ended with the program: a turn tells it, so that it can start it again. A timer for one
+  // time comes back, so the kernel leaves it for the new program's record.
   assert.doesNotMatch(seat.notice(), /This ended/);
-  seat.turn(false, { background: 1 }, { background: [{ kind: "local_bash", words: "the invented build" }] });
+  assert.equal(existsSync(join(seat.home, "left.json")), false);
+  const timers = [{ id: "a1", at: "2099-01-01T10:00:00.000Z", words: "Later" }];
+  seat.turn(false, { background: 1, timers: 1 }, { background: [{ kind: "local_bash", words: "the invented build" }], timers });
   ok("restart", "seat");
   assert.match(seat.notice(), /^Your program was started again at [^]*\n- a command or a monitor in the background: "the invented build"\n/);
+  assert.deepEqual(JSON.parse(readFileSync(join(seat.home, "left.json"), "utf8")), { api: 1, own: { timers } });
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
 
   // One that was stopped is started, with its conversation. It gets a turn: the stop can have cut one.

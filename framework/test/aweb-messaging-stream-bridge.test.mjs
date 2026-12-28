@@ -3571,6 +3571,18 @@ test("after a turn that Claude started by itself the notice has one turn of its 
   }
 });
 
+// As Claude Code 2.1.355 writes it when it goes on with a conversation whose background command did not end (seen on 28
+// December 2026): the notification, then a turn of its own that asks the model nothing. A restart by hand can bring it.
+test("after a restart that ended a background command, the agent at rest gets one turn with the notice", async (t) => {
+  const { dir, home } = changedHome(t);
+  writeNotice(home, { restart: { at: "2026-12-28T20:07:05.000Z", ended: ["a command or a monitor in the background: \"the invented build\""] }, stopped: true });
+  const lost = { type: "system", subtype: "task_notification", task_id: "b1", status: "stopped", summary: "Background shell command didn't finish before the previous session ended" };
+  const r = await bridge(t, { dir, own: { steps: [{ line: lost }], after: [] }, turns: [[START, text(0, "[no reply]")], [START]], stopAtRest: true });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.match(r.given[0], /Your program was started again at [^]*- a command or a monitor in the background: "the invented build"/);
+  assert.equal(noticeOf(home), null);
+});
+
 test("a mail that waits when Claude's own turn ends has the notice, and there is no second turn for it", async (t) => {
   const { dir, home, notice } = changedHome(t);
   const r = await bridge(t, { dir, own: { steps: [START, { waitsFor: MAIL }] }, awakenings: [mail()], turns: [[START, text(0, "Four.")], [START]], stopAtRest: true });
@@ -3609,7 +3621,7 @@ test("a stop during the turn that has the notice, or an error at its end, gives 
 
 test("a stop leaves in the record what it ended: Claude says that its background commands ended before it ends", async (t) => {
   const { dir, home } = changedHome(t), lists = (...names) => ({ type: "system", subtype: "background_tasks_changed", tasks: names.map((description, i) => ({ task_id: `b${i}`, task_type: "local_bash", description })) });
-  const r = await bridge(t, { dir, prompt: "Go on.", turns: [[START, { line: lists("the invented build") }, { onTerm: lists() }, text(0, "It runs.")], []], stopAtRest: true });
+  const r = await bridge(t, { dir, prompt: "Go on.", turns: [[START, called("b", "Bash", { command: "make", description: "the invented build", run_in_background: true }), { line: lists("the invented build") }, result("b"), { onTerm: lists() }, text(0, "It runs.")], []], stopAtRest: true });
   assert.match(r.shown, /SIGTERM: stopping/);
   assert.equal(readRunner(home).waits.background, 1);
   assert.deepEqual(endedLines(readRunner(home)), [`a command or a monitor in the background: "the invented build"`]);
@@ -3621,8 +3633,7 @@ test("a timer for one time that ran in a turn of Claude's own waits no more, and
   const one = await bridge(t, { dir, prompt: "Go on.", turns: [sets, []], stopAtRest: true });
   assert.equal(readRunner(home).waits.timers, 2, one.shown);
   const r = await bridge(t, { dir, prompt: "Go on.", turns: [[...sets, { line: RESULT }, { line: INIT }, START], []], stopAtRest: true });
-  assert.equal(readRunner(home).waits.timers, 1, r.shown);
-  assert.match(endedLines(readRunner(home)).join(), /for one time \(CronCreate\), .* UTC: "waits"$/);
+  assert.deepEqual([readRunner(home).waits.timers, readRunner(home).own.timers.map((one) => one.words)], [1, ["waits"]], r.shown);
 });
 
 test("a mail whose body is a notice reaches the agent only as that mail's text, and changes no file of the machine's", async (t) => {

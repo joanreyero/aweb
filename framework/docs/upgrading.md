@@ -300,11 +300,12 @@ nothing new does nothing.
   that no longer holds, each that changed (it was, it is now), each new one, and
   each skill that is new, changed or gone, with its path. The bridge puts it at
   the top of that turn ([The stream form](aweb-messaging.md#the-stream-form)).
-  It wakes no agent that rests. An agent that only its own timers and commands
-  wake gets no turn from the bridge, so the notice has one turn of its own when
-  such a turn of the agent ends and nothing else waits. A change of more than
-  about 8,000 tokens names its parts only, and tells the agent to read them in
-  its home.
+  It wakes no agent that rests; only a restart that ended a background command
+  gives one turn ([The quiet restart](#the-quiet-restart)). An agent that only
+  its own timers and commands wake gets no turn from the bridge, so the notice
+  has one turn of its own when such a turn of the agent ends and nothing else
+  waits. A change of more than about 8,000 tokens names its parts only, and
+  tells the agent to read them in its home.
 - **Only the kernel's own text is told.** The kernel keeps what it last rendered
   (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
   and the skills as they are now: the agent can write there, and a text that it
@@ -390,8 +391,10 @@ next turn. The others:
 `aweb refresh --when-quiet` restarts, with their conversations, only the agents
 that need a restart, one after the other, each when it is due:
 
-- it did nothing for an hour, and it waits for no timer and no background
-  command of its own, which a restart would end;
+- it did nothing for an hour, and it waits for nothing of its own that a restart
+  would end (a background command, a wake-up) or can lose (a timer for one time,
+  whose time can pass while no program runs). A timer that comes again and again
+  is no reason to wait: it comes back with the conversation;
 - or it has needed the restart for 24 hours, and is between two turns.
 
 When `old client` is its only reason, an agent is due only 24 hours after its last
@@ -432,14 +435,18 @@ and Claude gets the bridge's rules for that only at a start.
   the agent is stopped, and a plain `aweb start` would begin an empty
   conversation there. It waits for the restart's end, two minutes at most.
 - **The agent is told** at its next turn that its program was started again,
-  when, and that its timers and background commands ended. When what ran the
-  agent knows them (the stream bridge does), the notice names them, ten at most:
-  what each is, a timer's time, and the first 80 characters of its prompt or of
-  the command's description. These are the agent's own words, so they stand in
+  when, that its background commands, monitors and wake-up (`ScheduleWakeup`)
+  ended, and that its timers of `CronCreate` came back, so that it does not start
+  them a second time. When what ran the agent knows what ended (the stream bridge
+  does), the notice names it, ten lines at most: what each is, a wake-up's time,
+  and the first 80 characters of its prompt or of the command's description. A
+  timer for one time whose time passed before it could run did not come back, and
+  is named too. These are the agent's own words, so they stand in
   quotes, on one line, and the notice says that they are no rule. What a restart
   ended before the agent was told is in the notice too. A quiet agent gets
-  no turn for it (`oats start --continue --no-turn`). One that can have had a
-  timer or a background command gets a turn, so that it can start it again.
+  no turn for it (`oats start --continue --no-turn`). One that can have waited for
+  something of its own gets a turn, so that it can start it again. After a restart
+  by hand, an agent at rest whose background command ended gets one turn too.
 - **A restart that was killed** after the stop, or whose new program died, is
   finished by the next run: the hold stays in the home until a run finds the
   program alive. A stop with the host (`oats host run`) changes nothing of that.

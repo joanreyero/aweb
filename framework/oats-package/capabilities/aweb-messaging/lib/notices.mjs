@@ -9,8 +9,9 @@
  *                         rest is not woken for it. The bridge renames the file as it goes:
  *                         `given.json` while the turn runs, `known.json` once the turn has a result
  *   runner.json           the bridge's: that it gives notices, whether a turn runs and since when, and
- *                         what a restart would end (background commands and timers of the agent's own):
- *                         how many ("waits"), and what each is ("own"), for the notice of a restart,
+ *                         what the agent waits for that a restart ends, or can lose (background commands,
+ *                         a wake-up, timers for one time): how many ("waits"), and what each is ("own"),
+ *                         for the notice of a restart. A start leaves the timers in it that come back,
  *                         and since when the bridge's rules that Claude started with are old.
  *                         It stays when the bridge ends: the next start reads it, and removes it
  *   hold.json             the kernel's word to start no turn until a time: it is about to restart the
@@ -97,12 +98,14 @@ export class HeldLines {
   }
 }
 
-/** Tools of Claude Code whose timer lives in the program and ends with it. */
+/** Tools of Claude Code that set a timer. A wake-up ends with the program. The timers of CronCreate come back with the
+ *  conversation (seen with 2.1.355), but not one for one time whose time passes while no program runs: only those are
+ *  followed here. */
 const TIMER = "CronCreate", TIMER_GONE = "CronDelete", WAKE = "ScheduleWakeup";
 const TIMER_TOOLS = new Set([TIMER, TIMER_GONE, WAKE]);
 const WAKE_MAX_S = 3_600, WAKE_LATE_S = 60;
-/** How much of the agent's own words the record keeps of each timer and command, and of how many. The kernel
- *  makes them one short line each (lib/home-notices.mjs endedLines). */
+/** How much of the agent's own words the record keeps of each timer and command, and of how many commands. The
+ *  kernel makes them one short line each (lib/home-notices.mjs endedLines). */
 const WORDS_MAX = 200, OWN_MAX = 50;
 const words = (text) => (typeof text === "string" ? text.slice(0, WORDS_MAX) : null);
 
@@ -114,8 +117,12 @@ export class RunnerRecord {
     this.say = say;
     this.now = now;
     this.startedAt = now();
-    this.value = { notices: true, turn: { running: false, since: this.time() }, waits: { background: 0, timers: 0, wakeAt: null }, own: { timers: [], wake: null, background: [] } };
+    // The timers that came back with the conversation, as the kernel's start left them: Claude says nothing of them.
+    const left = read(join(this.dir, "runner.json")), timers = left && !left.notices && Array.isArray(left.own?.timers) ? left.own.timers : [];
+    this.value = { notices: true, turn: { running: false, since: this.time() }, waits: { background: 0, timers: timers.length, wakeAt: null }, own: { timers, wake: null, background: [] } };
     this.calls = new Map();
+    /** The descriptions of the calls that have no result yet, by call. */
+    this.described = new Map();
     this.lists = false;
     this.save();
   }
@@ -153,15 +160,15 @@ export class RunnerRecord {
     this.save();
   }
 
-  /** Claude starts a turn of its own now. A timer that runs starts one, so one for one time (and a wake-up) whose
+  /** Claude starts a turn of its own now. A timer that runs starts one, so one (and a wake-up) whose
    *  time has come ran, and waits no more. One that came due while a turn ran starts its own turn after that one, and
    *  waits until then. A timer with no known time goes on counting: unknown is not quiet. */
   ownTurn() {
     const { waits, own } = this.value, now = this.now(), due = (one) => Date.parse(one?.at) <= now;
-    const left = own.timers.filter((timer) => !(timer.once && due(timer))), ran = own.timers.length - left.length;
-    if (!ran && !due(own.wake)) return;
-    waits.timers = Math.max(0, waits.timers - ran);
+    const left = own.timers.filter((timer) => !due(timer));
+    if (left.length === own.timers.length && !due(own.wake)) return;
     own.timers = left;
+    waits.timers = left.length;
     if (due(own.wake)) own.wake = null;
     this.save();
   }
@@ -173,13 +180,16 @@ export class RunnerRecord {
     this.save();
   }
 
-  /** One line of Claude's: what the agent started that a restart would end. */
+  /** One line of Claude's: what the agent started that a restart ends, or can lose. */
   line(message) {
     const { waits, own } = this.value, before = JSON.stringify([waits, own]);
     if (message.type === "system" && message.subtype === "background_tasks_changed" && Array.isArray(message.tasks)) {
       this.lists = true;
       waits.background = message.tasks.length;
-      own.background = message.tasks.slice(0, OWN_MAX).map((task) => ({ kind: words(task?.task_type), words: words(task?.description) }));
+      // For a call with no description the list has the command itself, and a key can stand on a command line. So its
+      // words are kept only when a call gave them: the list comes before the call's result.
+      own.background = message.tasks.slice(0, OWN_MAX).map((task) => own.background.find((one) => one.id && one.id === task?.task_id)
+        ?? { id: words(task?.task_id), kind: words(task?.task_type), words: [...this.described.values()].includes(task?.description) ? words(task.description) : null });
     }
     // A task that goes to the background is in a list too. With no list, nobody knows what still runs. One that its
     // call waits for (a foreground command, a waited subagent) ends in its turn, and is in no list. (A line that does
@@ -187,6 +197,8 @@ export class RunnerRecord {
     else if (message.type === "system" && message.subtype === "task_started" && message.is_backgrounded !== false && !this.lists) waits.background = null;
     else for (const part of Array.isArray(message.message?.content) ? message.message.content : []) {
       if (part.type === "tool_use" && TIMER_TOOLS.has(part.name)) this.calls.set(part.id, part);
+      if (part.type === "tool_use" && part.input?.description) this.described.set(part.id, part.input.description);
+      if (part.type === "tool_result") this.described.delete(part.tool_use_id);
       const call = part.type === "tool_result" ? this.calls.get(part.tool_use_id) : null;
       if (!call) continue;
       this.calls.delete(part.tool_use_id);
@@ -194,18 +206,15 @@ export class RunnerRecord {
       // What the tool answered beside its text: the timer's ID, and when it runs next.
       const { input } = call, answer = message.tool_use_result ?? {};
       if (call.name === TIMER) {
-        waits.timers++;
-        // (With no ID, its end could not be told from another's: it counts, and has no name.)
-        if (typeof answer.id === "string" && own.timers.length < OWN_MAX) own.timers.push({ id: answer.id, cron: words(input?.cron), once: input?.recurring === false, at: this.timeOf(answer.nextFireAt), words: words(input?.prompt) });
-      } else if (call.name === TIMER_GONE) {
-        waits.timers = Math.max(0, waits.timers - 1);
-        own.timers = own.timers.filter((timer) => timer.id !== input?.id);
-      } else {
+        if ((answer.recurring ?? input?.recurring) === false) own.timers.push({ id: words(answer.id), at: this.timeOf(answer.nextFireAt), words: words(input?.prompt) });
+      } else if (call.name === TIMER_GONE) own.timers = own.timers.filter((timer) => timer.id === null || timer.id !== input?.id);
+      else {
         const wait = Math.min(Number(input?.delaySeconds) || WAKE_MAX_S, WAKE_MAX_S) * 1000;
         waits.wakeAt = input?.stop ? null : this.time(this.now() + wait + WAKE_LATE_S * 1000);
         own.wake = input?.stop ? null : { at: this.timeOf(answer.scheduledFor) ?? this.time(this.now() + wait), words: words(input?.prompt) };
       }
     }
+    waits.timers = own.timers.length;
     if (JSON.stringify([waits, own]) !== before) this.save();
   }
   /** A time that Claude's tool gave (ms), or null when it gave none that is one. */

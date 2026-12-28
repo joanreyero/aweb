@@ -6,9 +6,15 @@
   nothing else waits, the notice has one turn of its own. A change of the rules
   still wakes no agent that rests
   ([The stream form](../aweb-messaging.md#the-stream-form)).
-- **The notice of a restart names what ended.** It said only that each timer and
-  background command of the agent ended. Now it names those that the stream
-  bridge knew: what each is, a timer's time, and the first words of its prompt
+- **The notice of a restart says what is true, and names what ended.** It said
+  that each timer and background command of the agent ended, and told it to start
+  them again. But Claude Code brings the timers of `CronCreate` back with the
+  conversation, so an agent that did what it was told had each of them two times.
+  Now the notice says that they came back, and names what the stream bridge knew
+  of the rest: background commands and monitors, a wake-up with its time and the
+  first words of its prompt, and a timer for one time whose time passed before it
+  could run. After a restart by hand, an agent at rest whose background command
+  ended has one turn with this notice
   ([The quiet restart](../upgrading.md#the-quiet-restart)).
 - **A refresh starts nothing beside a program that did not end.** `oats stop
   --json` says in a row that a program ran on, and `aweb refresh` read only that
@@ -23,7 +29,8 @@
   line and then ended with exit 0 and `already_current`. Now it ends with the
   error `refresh_client_stays`, the reason, and the word that nothing moved
   ([The agent's client moves with `aweb.messaging`](../upgrading.md#the-agents-client-moves-with-awebmessaging)).
-- **A timer for one time that ran does not hold up a restart.** It went on
-  counting as a timer of the agent, so the agent was never quiet, and got its
-  restart only after a day. Now it counts until it ran
+- **A timer holds up a quiet restart only when the restart can lose it.** Each
+  timer that an agent had set counted, also one for one time that had run, so the
+  agent was never quiet and got its restart only after a day. Now only a timer for
+  one time counts, until it ran
   ([The quiet restart](../upgrading.md#the-quiet-restart)).
