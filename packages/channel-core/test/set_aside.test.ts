@@ -172,6 +172,14 @@ test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] 
   expect(record).not.toContain("held:");
 });
 
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s whose sender still cannot be checked stays held at each try", async (_, more) => {
+  const { shown, asked, marked, record } = await loop([row("m0", more)], { status: () => "verification_stale", steps: 3_000, until: ({ asked }) => (asked.get("m0") ?? 0) > 3 });
+  expect(asked.get("m0")).toBeGreaterThan(3);
+  expect(shown).toEqual([]);
+  expect(marked).toEqual([]);
+  expect(record).toMatch(/held:\[[^\n]*m0/);
+});
+
 test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that the agent reads itself is not shown again, nor kept", async (_, more) => {
   const { shown, asked, marked, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), meanwhile: (unread) => unread.clear(), steps: 3_000, until: ({ asked, held }) => asked.size > 0 && held === 0 });
   expect(shown).toEqual([]);
