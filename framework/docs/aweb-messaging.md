@@ -1254,7 +1254,9 @@ them, and spawn the agent again.
 
 Retire undoes the effects the seat receipt proves. After confirmation the
 kernel removes the home and the seat's key. The recovery copy excludes the
-seat identity home.
+seat identity home, and what the client keeps beside it
+(`.aweb-standing-seat-local`). It has the bridge's `.aweb-stream`, where a reply
+that could not be sent is.
 
 - It runs the client that the home's settings pin when a move set another
   client there ([Upgrade](#upgrade)) and that client's bytes are
