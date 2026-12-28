@@ -71,11 +71,16 @@ export function openFolders(trees) {
  *  stopped, so it could be started again. */
 const isRecord = (entry) => entry.name === ".oats" || (!entry.isDirectory() && (entry.name === "instance.json" || entry.name.startsWith(".oats-")));
 /** Remove the home, what the framework reads of it last: a removal that stops half-way leaves a home
- *  that is still known, and still stopped. */
+ *  that is still known, and still stopped. A `work/` that is a folder is emptied first and goes with the
+ *  home: without it, or with another in its place, a directory home is refused by its next retire. */
 export function removeHome(home) {
+  const removed = (dir, names) => { for (const name of names) rmSync(join(dir, name), { recursive: true, force: true }); };
   if (lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) {
     const others = readdirSync(home, { withFileTypes: true }).filter((entry) => !isRecord(entry));
-    for (const name of [...others.map((entry) => entry.name), ".oats"]) rmSync(join(home, name), { recursive: true, force: true });
+    const isWork = (entry) => entry.name === "work" && entry.isDirectory();
+    removed(home, others.filter((entry) => !isWork(entry)).map((entry) => entry.name));
+    if (others.some(isWork)) removed(join(home, "work"), readdirSync(join(home, "work")));
+    removed(home, [".oats"]);
   }
   rmSync(home, { recursive: true, force: true });
 }

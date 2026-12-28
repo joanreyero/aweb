@@ -176,11 +176,12 @@ test("a removal that stops half-way leaves what says how the session ended: a st
       write(join(home, mark), JSON.stringify(said));
       write(join(home, "AGENTS.md"), "briefing\n");
       write(join(home, ".oats-attachments", "a.txt"), "attached\n");
+      write(join(home, "work", "file"), "work\n");
       closedFolder(home, ".oats", "modules");
       const endOf = () => sessionEndOf(home, readJson(join(home, "instance.json")));
       assert.equal(endOf(), end, "fixture premise");
       assert.throws(() => removeHome(home), { code: "EACCES" });
-      assert.deepEqual([readdirSync(home).sort(), endOf()], [[".oats", mark, "instance.json"], end]);
+      assert.deepEqual([readdirSync(home).sort(), readdirSync(join(home, "work")), endOf()], [[".oats", mark, "instance.json", "work"], [], end]);
       openFolders([{ path: home }]);
       removeHome(home);
       assert.equal(existsSync(home), false);

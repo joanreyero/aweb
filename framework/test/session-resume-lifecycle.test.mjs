@@ -18,6 +18,7 @@ import { execFileSync, spawn as spawnChild, spawnSync } from "node:child_process
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { deferredRetireResultPath, retireClaimPath, retirePendingMarkerPath } from "../lib/core.mjs";
+import { openFolders } from "../lib/retire-removal.mjs";
 import { bootId, readBootNote, resumeSessions } from "../lib/session-resume.mjs";
 import { OUTCOME, ROW_REASON, SESSION_END } from "../lib/session-resume-contract.mjs";
 import { processStartToken } from "../lib/worktree-hooks.mjs";
@@ -178,8 +179,8 @@ test("a removal that stops half-way leaves a home that reads stopped: the sweep 
     assert.equal(f.resume(i.home).error?.code, "E_RESUME_NOT_LOST");
     assert.equal(f.launches(i.name), 1);
     const again = f.cli(["retire", i.name, "--json"]);
-    assert.deepEqual([again.ok ?? again.retired, existsSync(i.home), f.claimFiles(i)], [again.ok ?? i.name, false, []], JSON.stringify(again));
-  } finally { await run.finish(); if (existsSync(closed)) chmodSync(closed, 0o755); }
+    assert.deepEqual([again.retired, existsSync(i.home), f.claimFiles(i)], [i.name, false, []], JSON.stringify(again));
+  } finally { await run.finish(); openFolders([{ path: f.fx.base }]); } // the recovery keeps the folder's mode
 });
 
 test("a resume holds the claim: a retire that arrives is refused E_LIFECYCLE_BUSY naming the resume, and the home is left as the resume made it", TMUX, async (t) => {
