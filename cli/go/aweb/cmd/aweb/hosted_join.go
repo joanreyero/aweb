@@ -234,17 +234,19 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	// The service let them in, so it holds the team's key: a start in the team
 	// reads that here (selectedExport). A join that finds them in already
 	// records it too.
-	record, err := awconfig.HumanRecordDir(awconfig.NormalizeDomain(person.Domain), strings.TrimSpace(person.ID))
-	if err == nil {
-		err = personMembershipRefusal(personmembership.KeepServiceHoldsKey(record, joined.TeamID, joined.CertificateID))
-	}
-	if err != nil {
-		return hostedJoinRefused(cmd, out, err)
+	record, unrecorded := awconfig.HumanRecordDir(awconfig.NormalizeDomain(person.Domain), strings.TrimSpace(person.ID))
+	if unrecorded == nil {
+		unrecorded = personmembership.KeepServiceHoldsKey(record, joined.TeamID, joined.CertificateID)
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
 	out.Admission.Connected = connectJoined(ctx, person, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
 		return err
+	}
+	if unrecorded != nil {
+		// They are in, and only a start needs what is missing.
+		fmt.Fprintf(cmd.ErrOrStderr(), "You are in %s, but this computer could not record that its service holds the team's key, so an agent cannot start there yet.\nDetail: %v\nTo record it, run the same join again, with the same invitation.\n", joined.TeamID, unrecorded)
+		return &retainedResult{exit: 1, message: "who holds the team's key is not recorded"}
 	}
 	startJoined(ctx, person, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	return nil

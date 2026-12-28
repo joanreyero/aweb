@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -218,6 +221,29 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errOut.String(), "aw_inv_hostedJoinStackBearer") {
 		t.Fatal("the invitation's bearer was printed")
+	}
+
+	// When who holds the key cannot be recorded, they are told so, and not that
+	// they were not let in: here their certificate is gone once the join
+	// installed it.
+	installs := hostedJoinInstall
+	t.Cleanup(func() { hostedJoinInstall = installs })
+	hostedJoinInstall = func(ctx context.Context, p *personSelection, encoded string, resolver awid.TXTResolver) (teamJoinOutput, error) {
+		joined, err := installs(ctx, p, encoded, resolver)
+		if err == nil {
+			err = os.Remove(filepath.Join(dir, awconfig.TeamCertificateRelativePath(teamID)))
+		}
+		return joined, err
+	}
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", cert.Alias})
+	var retained *retainedResult
+	if err := root.Execute(); !errors.As(err, &retained) || retained.exit != 1 || out.String() != "You are in "+teamID+" as "+cert.Alias+".\n" ||
+		!strings.Contains(errOut.String(), "You are in "+teamID+", but this computer could not record that its service holds the team's key") || !strings.Contains(errOut.String(), "run the same join again") {
+		t.Fatalf("a join that could not record who holds the key: %v\nOUT %q\nERR %q", err, out.String(), errOut.String())
 	}
 }
 
