@@ -21,7 +21,7 @@ import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
 import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
-import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
+import { isTrustedVerificationStatus, withholdsMessageContent, type VerificationStatus } from "./identity/signing.js";
 import { signsPass } from "./identity/signed_display.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -327,7 +327,6 @@ export class DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save(): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const own = new Map(this.entries);
     // Node has no portable flock, so use a maintained atomic-directory lock
     // rather than a bespoke stale-lock protocol. A healthy owner heartbeats at
     // 10s and remains live beyond the 30s stale threshold. Each competing save,
@@ -350,7 +349,9 @@ export class DeliveryStore {
     });
     try {
       const merged = await DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      // As they are now, and with no wait until they are replaced: what was marked
+      // since this save began is in it, or else stays for the next.
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === undefined || value > existing) merged.set(key, value);
       }
@@ -882,8 +883,10 @@ async function deliverAwakening(
   options: Pick<ChannelLoopOptions, "onAwakening">,
   awakening: ChannelAwakening,
 ): Promise<void> {
+  // Every reader gets its facts here, also one that is given them apart from the text.
+  const meta = Object.fromEntries(Object.entries(awakening.meta).map(([key, value]) => [key, sanitizeSummaryComponent(value)]));
   try {
-    await options.onAwakening(awakening);
+    await options.onAwakening({ ...awakening, meta });
   } catch (error) {
     throw new RetryableAwakeningError(error);
   }
@@ -1200,7 +1203,7 @@ async function dispatchMailEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }
@@ -1269,11 +1272,11 @@ async function dispatchRoomPostEvent(
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status === "failed" || status === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status), sender);
     }
     throw new Error("room post sender verification failed");
   }
-  const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
+  const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)), 160);
   await deliverAwakening(options, {
     kind: "room",
     content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
@@ -1379,7 +1382,7 @@ async function dispatchChatEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }
@@ -1450,7 +1453,7 @@ async function commitPinStore(
  */
 function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "from_address" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1460,8 +1463,9 @@ function checkMessageSender(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
-  // The address of the row, or the one that the message signs: a claim, for the registry.
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  // The address that the message signs, else the one of its row: a claim, for the registry.
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function"
@@ -1487,7 +1491,7 @@ function checkMessageSender(
         fromDID: msg.from_did,
         // A message to a name signs a name. The address of the row then says which registry is
         // asked, and that registry whether the address is this ID's; the home says the key.
-        verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+        verificationAddress: senderAddress || fromAlias || "",
         // One check takes it: a second attempt reads again.
         earlyKeyRead,
       },
@@ -1529,7 +1533,14 @@ function checkMessageSender(
           }
           return trust;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          // The signed address was the one checked, so the row's is not shown for it. A name in a
+          // team (team:domain/name) is no address.
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? undefined : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;
@@ -1702,8 +1713,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
-  const rawType = awakening.meta.type || awakening.kind;
-  const type = awakening.kind === "app" ? sanitizeSummaryComponent(rawType) || "app" : rawType;
+  const type = sanitizeSummaryComponent(awakening.meta.type || "") || awakening.kind;
   const lines: string[] = [`aweb ${type} event received.`];
   const withheld = awakening.meta.content_withheld === "true";
   const warning = !withheld && Object.prototype.hasOwnProperty.call(awakening.meta, "trust_status")
@@ -1712,7 +1722,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
   if (warning) lines.push("", warning);
   lines.push("", "Metadata:");
   for (const [key, value] of Object.entries(awakening.meta)) {
-    const displayValue = awakening.kind === "app" ? sanitizeSummaryComponent(value) : value;
+    const displayValue = sanitizeSummaryComponent(value);
     if (displayValue) lines.push(`- ${key}: ${displayValue}`);
   }
   if (awakening.kind === "app") {
@@ -1720,8 +1730,11 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
     if (summary) lines.push("", "App event:", summary);
   } else if (withheld) {
     lines.push("", awakening.content);
-  } else if (awakening.content) {
+  } else if (awakening.kind === "room") {
+    // aweb's own words, on one line.
     lines.push("", "Message:", awakening.content);
+  } else if (awakening.content) {
+    lines.push("", 'Message (each of its lines begins with ">"):', markedLines(awakening.content));
   }
   if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
@@ -1783,8 +1796,14 @@ function formatPayloadSummaryValue(value: unknown): string {
   return truncateText(sanitizeSummaryComponent(json || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
 }
 
+/** text with a mark at the beginning of each of its lines, by whatever ends one: no line of it can be taken for one of aweb's. */
+function markedLines(text: string): string {
+  return text.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).map((line) => `> ${line}`).join("\n");
+}
+
+/** value on one line: no control character, and none that ends a line. */
 function sanitizeSummaryComponent(value: string): string {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 
 function truncateText(value: string, maxLength: number): string {

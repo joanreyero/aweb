@@ -253,17 +253,19 @@ type passer struct {
 	who    whoAnswer
 	person string
 	record *agentRecord
+	// mailbox is the one that the command was given.
+	mailbox mailSelection
 }
 
 func passOn(cmd *cobra.Command, messageID string, f passFlags) (passAnswer, error) {
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
 	ctx := commandContext(cmd)
-	c, who, err := agentsPerson(ctx, cmd, "the message", f.parent != "")
+	c, who, err := agentsPerson(ctx, cmd, personMail{what: "the message", parent: f.parent})
 	if err != nil {
 		return fail(err)
 	}
 	defer c.Close()
-	p := passer{c: c, who: who, person: *who.HumanID}
+	p := passer{c: c, who: who, person: *who.HumanID, mailbox: mailSelectionOf(cmd)}
 	if self := c.identity(); self.stableID == p.person || self.did == p.person {
 		return fail(refuse(codeNotAnAgent, "aweb thread pass is for an agent: you are the person, and write where you want; nothing was sent"))
 	}
@@ -748,7 +750,7 @@ func (p passer) toThread(ctx context.Context, message passedMail, place passPlac
 			}
 			return thread.checkTakesMessage(ctx)
 		}}
-	sent, err := mail.send(ctx, p.c, p.who)
+	sent, err := mail.send(ctx, p.c, p.who, p.mailbox)
 	if code, _ := awid.HTTPStatusCode(err); place.thread != "" && code == http.StatusNotFound {
 		return passAnswer{}, refuse(codePassNotYourThread, "you are not in thread %s. Pass the message to the agent whose thread it is: --to <agent>; nothing was sent", place.thread)
 	}
