@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
@@ -85,15 +86,25 @@ func (mail personMail) refuseActInARun(ctx context.Context, c messaging) error {
 	case mail.act == nil:
 		return nil
 	case mail.act.Act == awid.ThreadUpdate:
-		return refuseActInARun(c, "send news with this command", func() string {
-			return "Send it as an ordinary mail: aweb mail send --conversation-id " + mail.conversationID + ` --body "..."`
-		})
+		// No custody signs this one (awid.ThreadActSignRequest.Envelope).
+		if c.Home.State != standinghome.StateGrantSeat {
+			return nil
+		}
+		if c.readsAsPerson() {
+			return errReadingSeat
+		}
+		return refuse("act_not_signed_in_a_run", "A permanent agent can't send news with this command yet. Send it as an ordinary mail: aweb mail send --conversation-id %s --body \"...\"", mail.conversationID)
 	case mail.act.Act == awid.ThreadPass:
-		return refuseActInARun(c, "pass a message of the person on", func() string {
-			return "Answer it where it is, and say there where the work goes on: aweb mail reply " + mail.act.Message + ` --body "..."`
-		})
+		// No custody signs a pass either.
+		if c.Home.State != standinghome.StateGrantSeat {
+			return nil
+		}
+		if c.readsAsPerson() {
+			return errReadingSeat
+		}
+		return refuse("act_not_signed_in_a_run", "A permanent agent can't pass a message of the person on yet. Answer it where it is, and say there where the work goes on: aweb mail reply %s --body \"...\"", mail.act.Message)
 	}
-	return refuseActInARun(c, "send a question with choices", func() string {
+	return refuseActInARun(ctx, c, "send a question with choices", func() string {
 		return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
 	})
 }
