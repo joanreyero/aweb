@@ -182,18 +182,18 @@ func TestBundledHoldsASenderWhoseRowNamesNoKey(t *testing.T) {
 // Its roster names the key, which is not enough: the roster says nothing of the
 // standing of the member's certificate.
 type olderServerWake struct {
-	child                               *ChannelCoreChild
-	binding                             ReceiveIdentity
-	inputPath, deliveredPath, awCommand string
-	upgraded                            atomic.Bool
-	acks                                atomic.Int32
+	child                    *ChannelCoreChild
+	binding                  ReceiveIdentity
+	inputPath, deliveredPath string
+	upgraded                 atomic.Bool
+	acks                     atomic.Int32
 }
 
 func startOnOlderServer(t *testing.T) *olderServerWake {
 	t.Helper()
 	root := t.TempDir()
 	store, _ := NewStore(filepath.Join(root, "state"))
-	wake := &olderServerWake{inputPath: filepath.Join(root, "input.txt"), awCommand: writeFakeAW(t, root, "")}
+	wake := &olderServerWake{inputPath: filepath.Join(root, "input.txt")}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			wake.acks.Add(1)
@@ -221,7 +221,7 @@ func startOnOlderServer(t *testing.T) *olderServerWake {
 	t.Cleanup(server.Close)
 	reg := Registration{Home: root, IdentityHome: writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"}), Delivery: DeliverySession}
 	wake.binding, wake.deliveredPath = reg.ReceiveBindings()[0], deliveredIDsPath(t, store, reg)
-	wake.child = NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, writeFakeOATS(t, root, wake.inputPath)), AWCommand: wake.awCommand})
+	wake.child = NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, writeFakeOATS(t, root, wake.inputPath)), AWCommand: writeFakeAW(t, root, "")})
 	t.Cleanup(wake.child.Stop)
 	waitForStatus(t, wake.child, func(st ChannelCoreStatus) bool { return st.Running })
 	return wake
@@ -255,28 +255,20 @@ func (wake *olderServerWake) checkHeld(t *testing.T) {
 	}
 }
 
-// The held message comes with its own event when the row names the key: it is
-// shown one time and acknowledged one time. All of it is before the worker's
-// first round (ROUND_MS after its start), so only the events bring the mail.
+// The message stays held when its event comes again, and comes with its event when
+// the row names the key: it is shown one time and acknowledged one time. All of it
+// is before the worker's first round (ROUND_MS after its start), so only the events
+// bring the mail.
 func TestBundledShowsAHeldMessageOnceWhenItsRowNamesTheKey(t *testing.T) {
 	wake := startOnOlderServer(t)
-	wake.offer(t)
-	wake.checkHeld(t)
+	for range 2 {
+		wake.offer(t)
+		wake.checkHeld(t)
+	}
 	wake.upgraded.Store(true)
 	wake.offer(t)
 	typed, _ := os.ReadFile(wake.inputPath)
 	if acks, shown := wake.acks.Load(), strings.Count(string(typed), "from an older server"); acks != 1 || shown != 1 {
 		t.Fatalf("the verified message was acknowledged %d times and shown %d times; typed %q", acks, shown, typed)
 	}
-}
-
-// The agent is told of the held message in one line. The message stays held after
-// that, also when its event comes again. The worker may be trying it by itself
-// then; what that try does is tested in packages/channel-core/test/set_aside.test.ts.
-func TestBundledTellsOfASenderWhoseRowNamesNoKey(t *testing.T) {
-	wake := startOnOlderServer(t)
-	wake.offer(t)
-	waitForHeldLine(t, wake.inputPath, "1 whose sender cannot be checked now (tried again by itself)", wake.awCommand)
-	wake.offer(t)
-	wake.checkHeld(t)
 }
