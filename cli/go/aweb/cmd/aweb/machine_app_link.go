@@ -372,6 +372,11 @@ func newMachineAppLinkCommand() *cobra.Command {
 					}
 					return watchLinkedAgents(ctx, framework, dir, say)
 				}}
+			if release, err := holdAppLinkRecord(root, dir, apps); err != nil {
+				logf("app-link: the agents here get no picture of their mail through this link: %v", err)
+			} else {
+				defer release()
+			}
 			logf("app-link: %s tells %v which agents of %s it has", name, apps, dir)
 			link.run(ctx, apps)
 			return nil

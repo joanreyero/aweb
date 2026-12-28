@@ -1,0 +1,14 @@
+{
+  "description": "One ask of an agent for a picture of its mail to the app's server (docs/machine-link.md): body is the call's body, signed with the key of seed_hex over signature_prefix and the bytes of body.ask. The mail is invented, and its own signature is not a real one.",
+  "signature_prefix": "aweb.machine-link.picture-get/1\n",
+  "seed_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+  "agent": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+  "picture": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+  "service_url": "https://app.example.com:4445",
+  "made_at": "2026-12-28T10:00:00.000Z",
+  "mail": "{\"v\":1,\"type\":\"aweb.message-envelope\",\"signed_payload\":\"{\\\"type\\\":\\\"mail\\\",\\\"to_did\\\":\\\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\\\",\\\"subject\\\":\\\"Example\\\",\\\"body\\\":\\\"Look at this.\\\\n\\\\n![example](attachment:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png)\\\\n\\\"}\",\"signature\":\"example\",\"id_chain\":[]}",
+  "body": {
+    "ask": "{\"agent\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"picture\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png\",\"service_url\":\"https://app.example.com:4445\",\"made_at\":\"2026-12-28T10:00:00.000Z\",\"mail\":\"{\\\"v\\\":1,\\\"type\\\":\\\"aweb.message-envelope\\\",\\\"signed_payload\\\":\\\"{\\\\\\\"type\\\\\\\":\\\\\\\"mail\\\\\\\",\\\\\\\"to_did\\\\\\\":\\\\\\\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\\\\\\\",\\\\\\\"subject\\\\\\\":\\\\\\\"Example\\\\\\\",\\\\\\\"body\\\\\\\":\\\\\\\"Look at this.\\\\\\\\n\\\\\\\\n![example](attachment:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png)\\\\\\\\n\\\\\\\"}\\\",\\\"signature\\\":\\\"example\\\",\\\"id_chain\\\":[]}\"}",
+    "signature": "Non2ewaO5vJQlIqvwMQoVWAqktw1/ZRQO+uU2jxX+/ypPjIHzStqRBYufHCXMp9QZkKIDKJtb836HSzRGOkwDw"
+  }
+}

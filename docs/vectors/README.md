@@ -999,6 +999,16 @@ its signature. One agent has every field and one has only those that are always
 there. Read by `cli/go/aweb/cmd/aweb/machine_app_link_test.go`, which makes
 `body` again from the fields, byte for byte.
 
+### `machine-link-picture-get-v1.json`
+
+One ask of an agent for a picture of its mail, to the app's server (task-d13-47;
+contract in [`machine-link.md`](../machine-link.md)). The file carries the
+signature's prefix, the seed of the agent's key, the fields of the ask, and
+`body`, the call's body: the ask's exact text and its signature. The mail in it is
+invented, and its own signature is not a real one. Read by
+`cli/go/aweb/cmd/aweb/mail_pictures_test.go`, which makes `body` again from the
+fields, byte for byte.
+
 ### `owner-act-v1.json`
 
 The `aweb.owner-act/1` artifact, signed by a team's current controller key
@@ -1270,6 +1280,7 @@ reference duplication are mutation-tested failures.
 | `machine-act-v1.json` | Go AWID in the aweb client, `machineact_test.go` |
 | `machine-act-seal-v1.json` | Go AWID in the aweb client, `machineact_seal_test.go` |
 | `machine-link-agent-states-v1.json` | The aweb client's `machine_app_link_test.go`; the aweb app's server keeps a copy for its own test |
+| `machine-link-picture-get-v1.json` | The aweb client's `mail_pictures_test.go`; the aweb app's server keeps a copy for its own test |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |

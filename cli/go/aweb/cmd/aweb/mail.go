@@ -37,6 +37,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailAskCmd())
 	mail.AddCommand(newMailAnswerCmd())
 	mail.AddCommand(newMailAnsweredCmd())
+	mail.AddCommand(newMailPicturesCmd())
 	mail.AddCommand(newMailWithdrawCmd())
 	mail.AddCommand(newMailResolveCmd(false))
 	mail.AddCommand(newMailResolveCmd(true))

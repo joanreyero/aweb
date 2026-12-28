@@ -1,22 +1,25 @@
 # The link from a machine to the app's server
 
-Status: round 1, the report. Task task-d13-47.
+Status: the report, and the pictures of a mail. Task task-d13-47.
 
 A person's app runs on one machine, beside a server of its own (the app's
 server). The person's agents run on several machines. Each machine runs a small
 service, `aweb machine app-link`, that calls the app's server and says which
-agents it has and what each one does. Nothing here goes to the hosted service.
+agents it has and what each one does. An agent there also asks that server for
+the pictures of its mail ([below](#a-picture-of-a-mail)). Nothing here goes to
+the hosted service.
 
 ## Limits
 
 1. **Outward only.** The machine calls; no port opens on it, and the app's
    server never opens a connection to a machine. What a machine gets, it gets as
    the answer to its own call.
-2. **The report is data.** The answer holds one number and nothing that the
-   machine carries out. Of a refusal the machine reads the status and a code of
-   the table below; it ignores any other code and every other field, and there is
+2. **What goes over the link is data.** The answer to a report holds one number,
+   the answer to an ask for a picture is a file, and neither holds anything that
+   the machine carries out. Of a refusal the machine reads the status and a code of
+   the tables below; it ignores any other code and every other field, and there is
    none for free text.
-3. **Names and states only.** The fields below are all of them, and the server
+3. **A report holds names and states only.** The fields below are all of them, and the server
    drops any other. No text of a session or of a task, no path, no secret, no
    private key and no certificate. A new field needs the word of the machines'
    lead first.
@@ -164,12 +167,86 @@ It reads the agents from the framework's `status --json --watch --rows`, which
 looks every 2 seconds. When that says nothing for 2 minutes because it fails,
 each agent's state is `null`.
 
+**Its servers are those that the agents of the directory ask for pictures.** It
+writes them into `~/.config/aw/app-link/<SHA-256 of the directory's path>.json`
+and holds the lock beside that file for as long as it runs. The file of a service
+that does not run says nothing. When it cannot write it, or a second service of
+the directory runs, it says so and goes on with the reports.
+
 `scripts/test-machine-link-two-homes.mjs` shows all of it with a built release: two
 homes that stand for two machines, and a stand-in for the app's server.
 
+## A picture of a mail
+
+A mail holds the name of a picture: the SHA-256 of its bytes, a dot, and `png`,
+`jpg` or `webp`. The file is in `.aweb-attachments` of the organisation's
+directory on the machine of the app's server. So an agent on another machine asks
+that server for it.
+
+`aweb mail pictures MESSAGE_ID [--within 10s] [--json]` does that. The stream
+bridge runs it before the turn on a verified mail that names a picture which is
+not in the machine's own `.aweb-attachments`. The turn waits 10 seconds at most,
+and begins also without a picture. An agent can run it again later.
+
+`POST /machines/v1/pictures/get`, `Content-Type: application/json`, no `Origin`,
+no redirect, at most 262,144 bytes:
+
+```json
+{"ask": "<the exact JSON text below>", "signature": "<by the agent's key>"}
+```
+
+```json
+{"agent": "did:key:…", "picture": "<64 hex characters>.png",
+ "service_url": "https://app.example.com:4445", "made_at": "2026-12-28T10:00:00.000Z",
+ "mail": "<the answer of aweb mail show --message-id ID --envelope>"}
+```
+
+- **The signature** is Ed25519 by the agent's own key, the one that its mail is
+  addressed to, in the form of a report's. It covers
+  `aweb.machine-link.picture-get/1`, a newline and the exact bytes of the ask's
+  text.
+- **The proof is the signed mail.** The server gives a picture only to the agent
+  that a mail of the app's person, or of an agent that answers to them, is
+  addressed to, and only one that the mail's signed text names. The yes of
+  `aweb machine check` is for a report and is no proof here.
+- **Each ask counts one time,** within 30 seconds of its `made_at`. A new try has
+  a new `made_at`.
+- **The text of the mail goes to the app's server and nowhere else.** The server
+  keeps it nowhere.
+
+The answer is 200 with the bytes of the file, or a code:
+
+| Status and `code` | What the client does |
+|---|---|
+| 409 `machine_off`, 503 `cannot_check` | asks again each second until its time is over: the machine has not reported yet, or the registry did not answer |
+| 404 `pictures_off`, or a 404 without a code of this table | asks the next server of the link: this one gives no pictures |
+| 404 `picture_gone`, 403 `refused`, 413 `too_large`, 400 `malformed` | asks the next server, and gives up |
+
+**What the client takes.** The bytes are written only when their SHA-256 is the
+name that it asked for, their first bytes are those of the name's type, and they
+are at most 5 MiB. The file goes into `.aweb-attachments` with mode 600, in a
+folder of mode 700 that is no link. The server names no path. When the client
+writes a picture, it deletes those that are older than 30 days.
+
+The command says for each picture `here`, `fetched` or `missing`, and ends with 0
+also when one is missing. `reason` is a code of the table, or one of these:
+
+| `reason` | Why nobody was asked, or nothing was taken |
+|---|---|
+| `no_app_link` | no `aweb machine app-link` runs for this directory |
+| `no_organization_directory` | the agent's home is in no organisation's directory |
+| `permanent_agent` | a run of a permanent agent holds a grant and not the agent's own key, so it cannot sign the ask. Not built yet |
+| `encrypted_mail` | the server cannot read which picture an encrypted mail names. Not built yet |
+| `not_reached` | the server did not answer in time, or not in the agreed form |
+| `not_the_picture` | the bytes were not that picture |
+| `not_written` | the file could not be written |
+
 ## Left for later
+
+A picture that an agent on another machine sends to the person does not reach the
+app: only the way to the agent is built.
 
 Round 2 gives a machine acts as the answer to its call, under `/machines/` too.
 An act then carries a proof of the person's tap that the machine checks itself,
-and has its own switch, off by default. Nothing of it is built, and the answer
-above has no place for it.
+and has its own switch, off by default. Nothing of it is built, and no answer
+above has a place for it.
