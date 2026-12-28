@@ -43,7 +43,7 @@ func TestAPassCarriesTheWordsAndTheirSignature(t *testing.T) {
 		FromStableID: "did:aw:person", ToStableID: "did:aw:first", Subject: "Re: The count"})
 
 	carry := func(key ed25519.PrivateKey, mail InboxMessage, note string, back bool) InboxMessage {
-		act, body, err := PassOf(mail, note, back)
+		act, body, err := PassOf(mail, PassSays{Note: note, Back: back})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func TestAPassCarriesTheWordsAndTheirSignature(t *testing.T) {
 	}
 
 	hop := carry(first, said, "Yours, I think.", false)
-	if hop.Body != "Yours, I think.\n\n"+words {
+	if hop.Body != "Note of the agent that passed this on: Yours, I think.\n\n"+words {
 		t.Fatalf("the body is %q", hop.Body)
 	}
 	passed := check(hop, "Yours, I think.", false)
@@ -75,7 +75,8 @@ func TestAPassCarriesTheWordsAndTheirSignature(t *testing.T) {
 		"a word changed":      strings.Replace(hop.Body, "más", "menos", 1),
 		"cut":                 hop.Body[:len(hop.Body)-1],
 		"more after it":       hop.Body + "And more.",
-		"another note before": "Not the note.\n\n" + words,
+		"another note before": "Note of the agent that passed this on: Not the note.\n\n" + words,
+		"a note as no note":   "Yours, I think.\n\n" + words,
 	} {
 		act := *hop.ThreadAct()
 		act.Body = body
@@ -93,7 +94,7 @@ func TestAPassCarriesTheWordsAndTheirSignature(t *testing.T) {
 // What is no pass is ordinary mail, and what nobody signed is not passed on.
 func TestWhatIsNoPass(t *testing.T) {
 	said := signedMail(t, newKey(t), MessageEnvelope{MessageID: passMessage, ConversationID: passThread, Body: "Go."})
-	good, _, err := PassOf(said, "", false)
+	good, _, err := PassOf(said, PassSays{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,8 @@ func TestWhatIsNoPass(t *testing.T) {
 		"not canonical":         func(a *ThreadAct) { a.Original = append(json.RawMessage(" "), a.Original...) },
 		"back with no reason":   func(a *ThreadAct) { a.Back = true },
 		"a note of two lines":   func(a *ThreadAct) { a.Note = "One\ntwo" },
-		"a long note":           func(a *ThreadAct) { a.Note = strings.Repeat("a", maxThreadNoteRunes+1) },
+		"a long note":           func(a *ThreadAct) { a.Note = strings.Repeat("a", MaxPassNoteRunes+1) },
+		"a question, no answer": func(a *ThreadAct) { a.Asked = "Go?" },
 	} {
 		act := *good
 		change(&act)
@@ -119,8 +121,40 @@ func TestWhatIsNoPass(t *testing.T) {
 	encrypted := said
 	encrypted.ContentMode = ContentModeEncryptedV2
 	for name, mail := range map[string]InboxMessage{"unsigned": unsigned, "encrypted": encrypted} {
-		if _, _, err := PassOf(mail, "", false); err == nil {
+		if _, _, err := PassOf(mail, PassSays{}); err == nil {
 			t.Errorf("%s: it was passed on", name)
+		}
+	}
+}
+
+// The words that answer a question carry it: its ID by the person's signature,
+// and what it asked by the agent's.
+func TestAPassSaysWhatTheWordsAnswer(t *testing.T) {
+	answer := signedMail(t, newKey(t), MessageEnvelope{MessageID: passMessage, ConversationID: passThread, Body: "2. Later",
+		ThreadAct: &ThreadAct{Act: ThreadAnswer, Question: placeMessage, Choice: 2, Text: "Later"}})
+	asked := PassAsked("The page is ready.\n\nShall it go out?\n\n1. Now\n2. Later\n")
+	if asked != "The page is ready. Shall it go out? 1. Now 2. Later" {
+		t.Fatalf("the question on one line: %q", asked)
+	}
+	act, body, err := PassOf(answer, PassSays{Asked: asked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := signedMail(t, newKey(t), MessageEnvelope{MessageID: placeMessage, ConversationID: placeThread, Body: body, ThreadAct: act}).ThreadAct()
+	if read == nil || read.Asked != asked || read.Passed() == nil || read.Passed().Answers != placeMessage || read.Passed().Body != "2. Later" {
+		t.Fatalf("read as %+v", read)
+	}
+	// A long question keeps its end, and is still one that a pass can have.
+	long := PassAsked(strings.Repeat("Because of this. ", 200) + "\u200b\n\nShall it go out?")
+	if got := []rune(long); len(got) != maxPassAskedRunes || got[0] != '…' || !strings.HasSuffix(long, "this. Shall it go out?") {
+		t.Fatalf("a long question: %d, %q", len(got), long)
+	}
+	if _, _, err := PassOf(answer, PassSays{Asked: long}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"Two\nlines", long + "?"} {
+		if _, _, err := PassOf(answer, PassSays{Asked: bad}); err == nil {
+			t.Errorf("a pass has the question %q", bad)
 		}
 	}
 }

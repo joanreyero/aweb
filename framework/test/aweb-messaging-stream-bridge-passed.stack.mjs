@@ -35,8 +35,9 @@ test("the agent gets whose words came back, and their thread says first that the
   assert.equal(status, 0, shown);
   const given = readFileSync(join(dir, "claude-turns.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).message.content);
   assert.equal(given.length, 1, shown);
-  assert.match(given[0], new RegExp(`message_id="${WORLD.back}"[^>]* thread_act="pass"[^>]*>\nIt is your count\\.\n\nIs the sum right\\?\n</channel>\n`), given[0]);
-  assert.ok(given[0].endsWith(passedNotice(`Written by the person you answer to, verified: message ${WORLD.message} of thread ${WORLD.thread}. chief gave it back to you: answer it in that thread, or pass this mail to another place.`)), given[0]);
+  assert.match(given[0], new RegExp(`message_id="${WORLD.back}"[^>]* thread_act="pass"[^>]*>\nNote of the agent that passed this on: It is your count\\.\n\nIs the sum right\\?\n</channel>\n`), given[0]);
+  const notice = given[0].slice(given[0].indexOf('<channel source="aweb" type="channel" notice="passed_words">')), at = /, on \d{4}-\d\d-\d\d at \d\d:\d\d UTC: /.exec(notice)?.[0];
+  assert.equal(notice, passedNotice(`The first line is chief's own note. The rest was written by the person you answer to, verified${at}message ${WORLD.message} of thread ${WORLD.thread}. chief gave it back to you: answer it in that thread, or pass this mail to another place.`));
 
   const r = spawnSync(WORLD.client, ["--identity-home", WORLD.seat, "mail", "show", "--conversation-id", WORLD.thread, "--json"], { env: CLIENT_ENV, encoding: "utf8", timeout: 60_000 });
   const bodies = JSON.parse(r.stdout).messages.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).map((m) => m.body.trimEnd());

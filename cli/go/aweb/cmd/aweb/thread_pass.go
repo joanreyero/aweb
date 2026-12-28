@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,7 +45,6 @@ const (
 	passedSubjectPrefix    = "Passed on: "
 	passPlacesNamedBy      = "aweb coordinators holds and aweb coordinators warm name the agents that take one"
 	passRunAgain           = "run the same command again: it sends nothing twice"
-	passNoteMax            = 500
 	passPlaceFlags         = "--to <agent>, --to-thread <conversation_id>, --new-thread or --back"
 	passNewThreadFlagsText = "--title \"<title>\" --parent <conversation_id|none> --task <slug|none>"
 )
@@ -125,7 +125,7 @@ func (f *passFlags) check(changed func(string) bool) error {
 		return nil
 	}
 	if !awid.ValidPassNote(f.note) {
-		return usage("--note is one line of plain text, at most %d characters", passNoteMax)
+		return usage("--note is one line of plain text, at most %d characters", awid.MaxPassNoteRunes)
 	}
 	return checkMessageText(f.note)
 }
@@ -147,9 +147,10 @@ func newThreadPassCommand() *cobra.Command {
 			"  --back --note \"<why>\"  to the agent that passed it to you\n\n" +
 			"A message has one place: a second one is refused, and the refusal names the first. The same\n" +
 			"command again sends nothing twice.\n\n" +
-			"When a message came back to you, answer it in its thread, or pass the mail that brought it\n" +
-			"back to another place. --to-thread with its own thread says there that it is back; the stream\n" +
-			"bridge does that for its agent.",
+			"When a message came back to you, answer it in its thread, or pass it to another place. When the\n" +
+			"agent that you passed it to has ended, the message is yours again in the same way. --to-thread\n" +
+			"with the thread where the person wrote it takes it back, and says so there; the stream bridge\n" +
+			"does that for its agent when a message comes back.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return usage("give the person's message, or the mail that brought it to you: aweb thread pass <message-id>")
@@ -226,6 +227,21 @@ type passedMail struct {
 	sender  threadIdentity
 	// mine: the person wrote it to this agent.
 	mine bool
+	// carrier is the mail of this agent that took the message to the place where
+	// it is now, or nil: then this agent has it (follow).
+	carrier *awid.InboxMessage
+	// next is the ID that the ID of its next carrier comes from, and returned
+	// that of the line which says in its thread that it is back, or "" for a
+	// message that never left.
+	next, returned string
+}
+
+// broughtBy is the message as row, a mail that carries it to this agent, brings
+// it.
+func (m passedMail) broughtBy(row awid.InboxMessage) passedMail {
+	m.given, m.carried, m.sender = row, true, threadIdentity{row.FromDID, row.FromStableID}
+	m.next, m.returned = row.MessageID, lineMessageID(row.MessageID, returnedLineMessageID)
+	return m
 }
 
 // thread is where the person wrote the message.
@@ -258,7 +274,10 @@ func passOn(cmd *cobra.Command, messageID string, f passFlags) (passAnswer, erro
 	if err != nil {
 		return fail(err)
 	}
-	if message.mine && message.carried && f.toThread == message.thread() {
+	if message, err = p.follow(ctx, message); err != nil {
+		return fail(err)
+	}
+	if message.mine && f.toThread == message.thread() && message.carrier == nil && message.returned != "" {
 		return p.takeBack(ctx, message)
 	}
 	place, err := p.place(message, f)
@@ -320,8 +339,12 @@ func (p passer) messageIn(ctx context.Context, row *awid.InboxMessage) (passedMa
 		}
 		return fail(notThePersonsRefusal(messageID, "you wrote it"))
 	}
-	if err := passSender(*row, messageID); err != nil {
-		return fail(err)
+	// An agent that ended reads as an identity mismatch. The words that it passed
+	// on have the person's own signature, whatever became of it since.
+	if ended := carries && row.VerificationStatus == awid.IdentityMismatch; !ended {
+		if err := passSender(*row, messageID); err != nil {
+			return fail(err)
+		}
 	}
 	if !carries {
 		if !isPersonSender(*row, p.person) {
@@ -330,7 +353,7 @@ func (p passer) messageIn(ctx context.Context, row *awid.InboxMessage) (passedMa
 		if noWords(*row, act) {
 			return fail(refuse(codePassNoWords, "message %s says no words of the person: it is a rename, a resolve or a check of the app; nothing was sent", messageID))
 		}
-		return passedMail{original: *row, given: *row, mine: true}, nil
+		return passedMail{original: *row, given: *row, mine: true, next: row.MessageID}, nil
 	}
 	words := p.c.passedWords(ctx, act)
 	switch words.ByPerson {
@@ -342,7 +365,91 @@ func (p passer) messageIn(ctx context.Context, row *awid.InboxMessage) (passedMa
 	}
 	original := act.Passed()
 	to := threadIdentity{original.ToDID, original.ToStableID}
-	return passedMail{original: original.Mail(), given: *row, carried: true, sender: threadIdentity{row.FromDID, row.FromStableID}, mine: self.is(to)}, nil
+	return passedMail{original: original.Mail(), mine: self.is(to)}.broughtBy(*row), nil
+}
+
+// follow finds who has message now, by the mails of this agent: the carrier
+// that it sent, then the mail that gave the message back, or the end of the
+// agent that got it. Each of these two makes it this agent's again, and the
+// next carrier follows. So each ID that ever named the message to this agent,
+// the person's own first, says the same newest place.
+func (p passer) follow(ctx context.Context, message passedMail) (passedMail, error) {
+	for {
+		var err error
+		if message.carrier, err = p.carrierOf(ctx, message); err != nil || message.carrier == nil {
+			return message, err
+		}
+		if p.placeOf(*message.carrier).Kind == passedKindThread {
+			return message, nil
+		}
+		back, err := p.givenBack(ctx, message)
+		if err != nil {
+			return message, err
+		}
+		if back != nil {
+			message = message.broughtBy(*back)
+			continue
+		}
+		if ended, err := p.ended(ctx, *message.carrier); err != nil || !ended {
+			return message, err
+		}
+		message.next = lineMessageID(message.carrier.MessageID, returnedLineMessageID)
+		message.returned = message.next
+	}
+}
+
+// carrierOf is this agent's own mail that took message on from where it has it,
+// or nil when there is none.
+func (p passer) carrierOf(ctx context.Context, message passedMail) (*awid.InboxMessage, error) {
+	id := lineMessageID(message.next, passMessageIDName)
+	row, err := p.mailByID(ctx, id)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	if act := row.ThreadAct(); act != nil && act.Act == awid.ThreadPass && act.Message == message.original.MessageID && isMessageFrom(*row, p.c.identity()) {
+		return row, nil
+	}
+	return nil, refuse(messageIDConflictCode, "message %s cannot be passed on: another mail, which is not yours, has the ID %s that the pass would have. Answer the message where it is, and say there where the work goes on; nothing was sent", message.original.MessageID, id)
+}
+
+// givenBack is the mail with which the agent that got message by its carrier
+// gave it back, or nil. It counts by the key that signed it, also when that
+// agent ended since.
+func (p passer) givenBack(ctx context.Context, message passedMail) (*awid.InboxMessage, error) {
+	rows, _, err := readThread(ctx, p.c, message.carrier.ConversationID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read the thread in which the message went to %s: %w; nothing was sent", message.carrier.ToAlias, err)
+	}
+	return givenBackIn(rows, *message.carrier, message.original.MessageID), nil
+}
+
+func givenBackIn(rows []awid.InboxMessage, carrier awid.InboxMessage, message string) *awid.InboxMessage {
+	got, after := threadIdentity{carrier.ToDID, carrier.ToStableID}, false
+	for i, row := range rows {
+		if row.MessageID == carrier.MessageID {
+			after = true
+			continue
+		}
+		act := row.ThreadAct()
+		if after && act != nil && act.Act == awid.ThreadPass && act.Back && act.Message == message &&
+			row.VerificationStatus != awid.Failed && isMessageFrom(row, got) && act.Passed() != nil {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// ended tells whether the agent that got carrier is no member of the team any
+// more: awid.Client.TeamMemberByDID, the client's one read for that, on whatever
+// machine the agent was. One that only stopped still is a member: it has the
+// message, and can be started again.
+func (p passer) ended(ctx context.Context, carrier awid.InboxMessage) (bool, error) {
+	_, member, err := p.c.Client.Client.TeamMemberByDID(ctx, cmp.Or(carrier.ToStableID, carrier.ToDID))
+	if err != nil {
+		return false, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
+			message: "whether " + carrier.ToAlias + ", which has the message, has ended could not be read now (" + oneLineError(err) + "); nothing was sent; run the command again"}
+	}
+	return !member, nil
 }
 
 // notThePersonsRefusal refuses a mail with no words of the person, and says
@@ -381,14 +488,14 @@ type passPlace struct {
 	own, back bool
 }
 
-// place is the place that f gives message, before anything is read for it.
+// place is the place that f gives message.
 func (p passer) place(message passedMail, f passFlags) (passPlace, error) {
 	fail := func(err error) (passPlace, error) { return passPlace{}, err }
 	switch {
 	case f.newThread:
 		return passPlace{}, nil
 	case f.toThread != "":
-		if f.toThread == message.given.ConversationID {
+		if f.toThread == message.given.ConversationID && message.carrier == nil {
 			return fail(refuse(codePassHereAlready, "message %s is in thread %s already: answer it there; nothing was sent", message.given.MessageID, f.toThread))
 		}
 		return passPlace{thread: f.toThread}, nil
@@ -419,34 +526,31 @@ func (p passer) place(message passedMail, f passFlags) (passPlace, error) {
 // nothing twice.
 func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f passFlags) (passAnswer, error) {
 	fail := func(err error) (passAnswer, error) { return passAnswer{}, err }
-	act, body, err := awid.PassOf(message.original, f.note, f.back)
-	if err != nil {
-		return fail(refuse(codePassNotThePersons, "message %s cannot be passed on: %v; nothing was sent", message.given.MessageID, err))
-	}
-	carrierID := lineMessageID(message.given.MessageID, passMessageIDName)
-	stored, err := p.mailByID(ctx, carrierID)
-	if err != nil {
-		return fail(err)
-	}
+	carrierID := lineMessageID(message.next, passMessageIDName)
 	answer := passAnswer{Passed: message.original.MessageID}
-	if stored != nil {
+	if stored := message.carrier; stored != nil {
 		answer.To = p.placeOf(*stored)
 		if !place.is(*stored, answer.To, message, f) {
-			r := refuse(codeAlreadyPassed, "the person's message %s has its place already: %s (message %s). A message has one place; nothing was sent", message.original.MessageID, answer.To, stored.MessageID)
-			r.fields = map[string]any{"to": answer.To, "message_id": stored.MessageID, "conversation_id": stored.ConversationID}
-			return fail(r)
+			return fail(alreadyPassed(message, answer.To))
 		}
 		answer.MessageID, answer.ConversationID, answer.Result = stored.MessageID, stored.ConversationID, resultSentBefore
 	}
 	title := message.given.Subject
+	var first personThread
 	var line *awid.SendMessageRequest
 	if message.mine {
 		// The thread takes the line, or nothing is sent.
-		if line, title, err = p.firstThread(ctx, message); err != nil {
+		var err error
+		if first, line, err = p.firstThread(ctx, message); err != nil {
 			return fail(err)
 		}
+		title = threadTitle(first.rows, threadLines(p.person, first.state.partyPair(), p.c.identity()))
 	}
-	if stored == nil {
+	if message.carrier == nil {
+		act, body, err := awid.PassOf(message.original, awid.PassSays{Note: f.note, Asked: askedOf(message, first.rows, p.c.identity()), Back: f.back})
+		if err != nil {
+			return fail(refuse(codePassNotThePersons, "message %s cannot be passed on: %v; nothing was sent", message.given.MessageID, err))
+		}
 		switch {
 		case place.agent != "":
 			answer, err = p.toAgent(ctx, message, place, passedSubject(title), act, body, carrierID)
@@ -467,6 +571,37 @@ func (p passer) pass(ctx context.Context, message passedMail, place passPlace, f
 		answer.LineIn = message.thread()
 	}
 	return answer, nil
+}
+
+// alreadyPassed refuses a second place for message, which is at to, and says who
+// can change that.
+func alreadyPassed(message passedMail, to waitOn) error {
+	stored, more := message.carrier, "Answer it there"
+	if to.Kind == passedKindAgent {
+		more = fmt.Sprintf("%s has it, and has not ended, so only %s can give it back: aweb thread pass %s --back --note \"<why>\"", to.ID, to.ID, stored.MessageID)
+	}
+	r := refuse(codeAlreadyPassed, "the person's message %s has its place already: %s (message %s). A message has one place. %s; nothing was sent", message.original.MessageID, to, stored.MessageID, more)
+	r.fields = map[string]any{"to": to, "message_id": stored.MessageID, "conversation_id": stored.ConversationID}
+	return r
+}
+
+// askedOf is the question that message answers, or "": self's own one in rows,
+// the thread where the person wrote the message, or else what the agent that
+// passed the message said of it.
+func askedOf(message passedMail, rows []awid.InboxMessage, self threadIdentity) string {
+	act := message.original.ThreadAct()
+	if act == nil || act.Act != awid.ThreadAnswer {
+		return ""
+	}
+	for _, row := range rows {
+		if row.MessageID == act.Question && isMessageFrom(row, self) {
+			return awid.PassAsked(row.Body)
+		}
+	}
+	if passed := message.given.ThreadAct(); passed != nil {
+		return passed.Asked
+	}
+	return ""
 }
 
 // placeOf is where carrier, a mail of this agent that carries a message, took
@@ -491,15 +626,15 @@ func (place passPlace) is(carrier awid.InboxMessage, to waitOn, message passedMa
 	return to.Kind == passedKindThread && replySubject("", carrier.Subject) == replySubject("", f.title)
 }
 
-// firstThread is the mail that the line about message is in the thread where
-// the person wrote it, with no body yet, and that thread's title.
-func (p passer) firstThread(ctx context.Context, message passedMail) (*awid.SendMessageRequest, string, error) {
-	rows, state, err := readThread(ctx, p.c, message.thread(), nil)
+// firstThread is the thread where the person wrote message, and the mail that
+// the line about it is there, with no body yet.
+func (p passer) firstThread(ctx context.Context, message passedMail) (personThread, *awid.SendMessageRequest, error) {
+	thread, err := readPersonThread(ctx, p.c, p.person, message.thread())
 	if err != nil {
-		return nil, "", fmt.Errorf("read the thread where the person wrote the message: %w; nothing was sent", err)
+		return thread, nil, fmt.Errorf("read the thread where the person wrote the message: %w; nothing was sent", err)
 	}
-	line, err := threadMail(message.thread(), rows, nil, "")
-	return line, threadTitle(rows, threadLines(p.person, state.partyPair(), p.c.identity())), err
+	line, err := threadMail(message.thread(), thread.rows, nil, "")
+	return thread, line, err
 }
 
 // passedSubject is the title of the thread between two agents in which one
@@ -538,6 +673,8 @@ func (p passer) toAgent(ctx context.Context, message passedMail, place passPlace
 		return fail(refuse(codePassToSelf, "%s is you: answer the message, or put it in a thread of yours with --to-thread or --new-thread; nothing was sent", place.agent))
 	case to.stableID == p.person:
 		return fail(refuse(codePassToPerson, "%s is the person who wrote the message. To answer it in another thread with them: --to-thread <conversation_id>, or --new-thread %s; nothing was sent", place.agent, passNewThreadFlagsText))
+	case message.mine && message.carried && to.is(message.sender):
+		return fail(refuse(codePassUseBack, "%s gave this message back to you: it is in thread %s, where the person wrote it. Answer it there, or pass it to another place. To send it to %s again, say why in one line: --back --note \"<why>\"; nothing was sent", place.agent, message.thread(), place.agent))
 	case message.carried && to.is(message.sender):
 		return fail(refuse(codePassUseBack, "%s passed this message to you. To give it back, say why in one line: --back --note \"<why>\"; nothing was sent", place.agent))
 	}
@@ -586,7 +723,7 @@ func (p passer) toThread(ctx context.Context, message passedMail, place passPlac
 			if !personInThread(thread.rows, thread.person) {
 				return refuse(codePassNotYourThread, "thread %s is not with the person, so they would not see the answer there. To pass the message to an agent: --to <agent>; nothing was sent", thread.conversationID)
 			}
-			return thread.checkStands(ctx, "the message")
+			return thread.checkTakesMessage(ctx)
 		}}
 	sent, err := mail.send(ctx, p.c, p.who)
 	if code, _ := awid.HTTPStatusCode(err); place.thread != "" && code == http.StatusNotFound {
@@ -604,15 +741,21 @@ func (p passer) carried(message passedMail, resp *awid.SendMessageResponse, to w
 }
 
 // takeBack says, in the thread where the person wrote the message, that it is
-// back there: it is owed there again until this agent answers it.
+// back there: it is owed there again until this agent answers it. The agent
+// that had it gave it back, or ended.
 func (p passer) takeBack(ctx context.Context, message passedMail) (passAnswer, error) {
 	here := waitOn{Kind: passedKindThread, ID: message.thread()}
-	line, _, err := p.firstThread(ctx, message)
+	thread, line, err := p.firstThread(ctx, message)
 	if err != nil {
 		return passAnswer{}, err
 	}
-	if err := p.sayWhere(ctx, line, message, here, lineMessageID(message.given.MessageID, returnedLineMessageID)); err != nil {
-		return passAnswer{}, err
+	if !inThread(thread.rows, message.returned) {
+		if err := thread.checkTakesMessage(ctx); err != nil {
+			return passAnswer{}, err
+		}
+		if err := p.sayWhere(ctx, line, message, here, message.returned); err != nil {
+			return passAnswer{}, err
+		}
 	}
 	return passAnswer{ConversationID: here.ID, Passed: message.original.MessageID, To: here, LineIn: here.ID}, nil
 }
@@ -671,8 +814,9 @@ func readPassTakers(ctx context.Context, record *agentRecord) (passTakers, error
 	return takers, nil
 }
 
-// takes tells whether the agent of row is a coordinator or a lead. A lead is an
-// agent whose soul says that it holds no top-level thread. A coordinator holds
+// takes tells whether the agent of row is a coordinator or a lead. A lead is
+// known by a soul that says that it holds no top-level thread; so is an agent
+// that leads nothing and says the same. A coordinator holds
 // them, and is of the soul that the team keeps warm, where it names one: another
 // soul that holds them works for no team's threads.
 func (t passTakers) takes(row statusRow) bool {

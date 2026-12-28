@@ -74,12 +74,12 @@ type ThreadAct struct {
 	Answers []ThreadQuestionAnswer
 	// Message and Conversation are the message that a pass carries, and the
 	// thread where the person wrote it. Original is what the person signed,
-	// without its body, and Signature their signature. Note is the line of the
-	// agent that passes it, and Back says that it returns (thread_pass.go).
-	Message, Conversation string
-	Original              json.RawMessage
-	Signature, Note       string
-	Back                  bool
+	// without its body, and Signature their signature. Note, Asked and Back are
+	// what the agent that passes it says beside it (PassSays).
+	Message, Conversation  string
+	Original               json.RawMessage
+	Signature, Note, Asked string
+	Back                   bool
 }
 
 // ThreadQuestion is one question of an ask of several.

@@ -163,15 +163,9 @@ func (t personThread) checkStands(ctx context.Context, what string) error {
 	if !agentThreadsClose(ctx, t.c.Home) {
 		return nil
 	}
-	side := personSideOf(t.conversationID, t.rows, t.person, t.state.partyPair(), t.c.identity(), time.Now())
+	side := t.side()
 	if side.archived {
-		parent := "none"
-		if t.state.ParentConversationID != "" {
-			parent = t.state.ParentConversationID
-		}
-		r := refuse(codeThreadArchived, "the person archived this thread, and would not see %s in it. Open a new thread under the same parent: aweb thread open --title \"<title>\" --parent %s --task <slug|none>; nothing was sent", what, parent)
-		r.fields = map[string]any{"parent_conversation_id": nullable(t.state.ParentConversationID)}
-		return r
+		return t.archivedRefusal(what, "Open a new thread under the same parent: aweb thread open")
 	}
 	if moved := side.movedTo(); moved != "" {
 		r := refuse(codeThreadMoved, "the matter of this thread moved to thread %s, and the person would not see %s here. Send it there, with --conversation-id %s; nothing was sent", moved, what, moved)
@@ -179,6 +173,28 @@ func (t personThread) checkStands(ctx context.Context, what string) error {
 		return r
 	}
 	return nil
+}
+
+// checkTakesMessage refuses to pass a message of the person into the thread
+// where checkStands does, and into an archived one in each organisation: no
+// message that comes after the archive is owed there, so it would be lost.
+func (t personThread) checkTakesMessage(ctx context.Context) error {
+	if t.side().archived {
+		return t.archivedRefusal("the message", "Pass it into a new one under the same parent: --new-thread")
+	}
+	return t.checkStands(ctx, "the message")
+}
+
+func (t personThread) side() personSide {
+	return personSideOf(t.conversationID, t.rows, t.person, t.state.partyPair(), t.c.identity(), time.Now())
+}
+
+// archivedRefusal refuses what in a thread that the person archived. open says
+// how a new thread is opened, up to its flags.
+func (t personThread) archivedRefusal(what, open string) error {
+	r := refuse(codeThreadArchived, "the person archived this thread, and would not see %s in it. %s --title \"<title>\" --parent %s --task <slug|none>; nothing was sent", what, open, cmp.Or(t.state.ParentConversationID, "none"))
+	r.fields = map[string]any{"parent_conversation_id": nullable(t.state.ParentConversationID)}
+	return r
 }
 
 // checkSpawnForThread refuses a start for a thread that is closed by the

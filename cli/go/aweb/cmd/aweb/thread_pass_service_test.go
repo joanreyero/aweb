@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -29,9 +30,9 @@ type passAgent struct {
 	mail, thread func(...string) commandRun
 }
 
-func newPassWorld(t *testing.T) passWorld {
+func newPassWorld(t *testing.T, serviceEnv ...string) passWorld {
 	t.Helper()
-	h := newHelperWorld(t, t.Context())
+	h := newHelperWorld(t, t.Context(), serviceEnv...)
 	o := newCoordinatorsOrg(t, "planner")
 	w := passWorld{helperWorld: h, t: t, org: o, agents: map[string]passAgent{}}
 	resolver := h.w.op.stack.TXTResolver()
@@ -57,6 +58,38 @@ func newPassWorld(t *testing.T) passWorld {
 	}
 	o.answer(t, "rows", rows)
 	return w
+}
+
+// endingAgents are the settings of a service that soon sees that an agent ended:
+// with member standing off, as the hosted service runs.
+var endingAgents = []string{"AWEB_MEMBER_STANDING=false", shortEvidenceSetting}
+
+// ends takes the agent name out of the team, as its retirement does, and waits
+// until the service says so (endingAgents).
+func (w passWorld) ends(name string) {
+	w.t.Helper()
+	op := w.w.op
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(w.agents[name].seat.Root, op.teamID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := op.registry(w.t).RevokeCertificate(w.t.Context(), op.stack.RegistryURL, op.domain, "crew", cert.CertificateID, op.teamKey(w.t)); err != nil {
+		w.t.Fatal(err)
+	}
+	defer withTeamServiceResolver(op.stack.TXTResolver())()
+	client, _, err := newTeamClient(w.t.Context(), w.agents["friend"].seat, op.teamID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for since := time.Now(); ; time.Sleep(200 * time.Millisecond) {
+		_, member, err := client.TeamMemberByAlias(w.t.Context(), name)
+		if err == nil && !member {
+			return
+		}
+		if time.Since(since) > shortEvidence+slowMachine {
+			w.t.Fatalf("a long time after its end, %s is a member: %v, %v", name, member, err)
+		}
+	}
 }
 
 // opens is a new thread of the agent name with the person.
@@ -163,9 +196,13 @@ func TestAPassOfTwoHopsOnTheService(t *testing.T) {
 	}
 
 	carried := w.shown("chief", hop.MessageID)
-	if carried.Body != "This is for another app.\n\n"+qaWords || carried.Subject != "Passed on: The count" ||
-		carried.Passed == nil || *carried.Passed != (passedWords{MessageID: message, ConversationID: first, ByPerson: byPersonVerified,
-		Text: "Written by the person you answer to, verified: message " + message + " of thread " + first + ". dev passed it on."}) {
+	var signed struct{ Timestamp time.Time }
+	if err := json.Unmarshal(carried.ThreadAct.Original, &signed); err != nil || time.Since(signed.Timestamp) > time.Hour {
+		t.Fatalf("when the person wrote it: %v, %v", signed.Timestamp, err)
+	}
+	if carried.Body != "Note of the agent that passed this on: This is for another app.\n\n"+qaWords || carried.Subject != "Passed on: The count" ||
+		carried.Passed == nil || *carried.Passed != (passedWords{MessageID: message, ConversationID: first, ByPerson: byPersonVerified, WrittenAt: signed.Timestamp.Format(time.RFC3339),
+		Text: "The first line is dev's own note. The rest was written by the person you answer to, verified, on " + signed.Timestamp.Format("2006-01-02 at 15:04 UTC") + ": message " + message + " of thread " + first + ". dev passed it on."}) {
 		t.Fatalf("what the coordinator reads: %+v, %+v", carried.InboxMessage, carried.Passed)
 	}
 
@@ -218,6 +255,99 @@ func TestAPassOfTwoHopsOnTheService(t *testing.T) {
 	}
 }
 
+// On the real service: an answer goes on with the question that it answers,
+// through two hops.
+func TestAPassOfAnAnswerOnTheService(t *testing.T) {
+	w := newPassWorld(t)
+	first := w.opens("dev", "The count")
+	asked := w.agents["dev"].mail("ask", "--conversation-id", first, "--body", "The sum is off.\n\nWhich one is right?", "--choice", "Ours", "--choice", "Theirs").thread(t).MessageID
+	answer := w.person("answer", asked, "2").thread(t).MessageID
+	hop := w.passes("dev", answer, "--note", "This changes your part.")
+	on := w.passes("chief", hop.MessageID, "--to", "expert")
+	for _, c := range []struct{ reader, from, mail, body string }{
+		{"chief", "dev", hop.MessageID, "Note of the agent that passed this on: This changes your part.\n\n2. Theirs"}, {"expert", "chief", on.MessageID, "2. Theirs"},
+	} {
+		got := w.shown(c.reader, c.mail)
+		if want := ` It answers this question, as ` + c.from + ` gives it: "The sum is off. Which one is right? 1. Ours 2. Theirs" ` + c.from + ` passed it on.`; got.Body != c.body || got.Passed == nil || got.Passed.Answers != asked || !strings.HasSuffix(got.Passed.Text, want) {
+			t.Fatalf("%s reads %+v, %+v", c.reader, got.InboxMessage, got.Passed)
+		}
+	}
+}
+
+// On the real service: when the agent that has a message ended, the message is
+// again with the agent that passed it, which takes it back or gives it another
+// place, by the same ID. While that agent is there, nobody else moves it.
+func TestAPassToAnAgentThatEndedOnTheService(t *testing.T) {
+	w := newPassWorld(t, endingAgents...)
+	first := w.opens("dev", "The count")
+	one, two, three := w.says(first, "Is the sum right?"), w.says(first, "And the table?"), w.says(first, "And the page?")
+	hop := w.passes("dev", one)
+	w.passes("dev", two, "--to", "expert")
+	third := w.passes("dev", three)
+	w.refused("dev", codeAlreadyPassed, "only expert can give it back", two, "--to-thread", first)
+	w.refused("dev", codeAlreadyPassed, "expert has it, and has not ended", two)
+
+	// It goes from an agent that ended to another place, and to that one only.
+	w.ends("expert")
+	on := w.passes("dev", two, "--to", "chief")
+	if on.To != (waitOn{passedKindAgent, "chief"}) || on.LineIn != first || w.lastLine("dev", first, two) != "state: read\npassed: agent:chief" {
+		t.Fatalf("passed on from an agent that ended: %+v", on)
+	}
+	if again := w.passes("dev", two); again.Result != resultSentBefore || again.MessageID != on.MessageID {
+		t.Fatalf("the same place again: %+v", again)
+	}
+	w.refused("dev", codeAlreadyPassed, "only chief can give it back", two, "--to-thread", first)
+
+	// It is taken back, once, and its answer closes the thread. One came back
+	// before its agent ended, and is still the agent's to answer.
+	back := w.passes("chief", on.MessageID, "--back", "--note", "It is your table.")
+	w.ends("chief")
+	sent := len(w.mails("dev", first))
+	for range 2 {
+		if here := w.passes("dev", one, "--to-thread", first); here.MessageID != "" || here.To != (waitOn{passedKindThread, first}) || here.LineIn != first {
+			t.Fatalf("taken back from an agent that ended: %+v", here)
+		}
+	}
+	if got := w.lastLine("dev", first, one); got != "state: read\npassed: thread:"+first || len(w.mails("dev", first)) != sent+1 {
+		t.Fatalf("the line of a message that was taken back: %q", got)
+	}
+	if got := w.owed("dev", first); got != "message "+one+", ?message, ?message" {
+		t.Fatalf("owed when one of three is back: %q", got)
+	}
+	for _, id := range []string{two, back.MessageID} {
+		if here := w.passes("dev", id, "--to-thread", first); here.To != (waitOn{passedKindThread, first}) {
+			t.Fatalf("back in its thread by %s: %+v", id, here)
+		}
+	}
+	w.passes("dev", three, "--to-thread", first)
+	if got := len(w.mails("dev", first)); got != sent+3 {
+		t.Fatalf("three messages are back by %d lines", got-sent)
+	}
+	w.agents["dev"].mail("send", "--conversation-id", first, "--body", "All three are right now.").thread(t)
+	if got := w.owed("dev", first); got != "" {
+		t.Fatalf("owed after the answer: %q", got)
+	}
+	if hop.MessageID == third.MessageID {
+		t.Fatal("two messages went in one mail")
+	}
+}
+
+// On the real service: the words that an agent passed on before it ended still
+// go on to their place.
+func TestAPassFromAnAgentThatEndedOnTheService(t *testing.T) {
+	w := newPassWorld(t, endingAgents...)
+	first := w.opens("dev", "The count")
+	hop := w.passes("dev", w.says(first, "Is the sum right?"), "--note", "Yours.")
+	w.ends("dev")
+	if got := w.shown("chief", hop.MessageID).VerificationStatus; got != awid.IdentityMismatch {
+		t.Fatalf("a mail of an agent that ended is %s", got)
+	}
+	on := w.passes("chief", hop.MessageID, "--to", "expert")
+	if got := w.shown("expert", on.MessageID); got.Body != "Is the sum right?" || got.Passed == nil || got.Passed.ByPerson != byPersonVerified {
+		t.Fatalf("what the lead reads: %+v, %+v", got.InboxMessage, got.Passed)
+	}
+}
+
 // On the real service: a message that comes back is owed in its thread again,
 // until it is answered there or goes on.
 func TestAPassThatComesBackOnTheService(t *testing.T) {
@@ -230,7 +360,7 @@ func TestAPassThatComesBackOnTheService(t *testing.T) {
 	if back.To != (waitOn{passedKindAgent, "dev"}) || back.ConversationID != hop.ConversationID || back.LineIn != "" {
 		t.Fatalf("given back: %+v", back)
 	}
-	if got := w.shown("dev", back.MessageID); got.Body != "It is your count: answer it there.\n\nIs the sum right?" || got.ThreadAct == nil || !got.ThreadAct.Back || got.Passed == nil || got.Passed.ByPerson != byPersonVerified ||
+	if got := w.shown("dev", back.MessageID); got.Body != "Note of the agent that passed this on: It is your count: answer it there.\n\nIs the sum right?" || got.ThreadAct == nil || !got.ThreadAct.Back || got.Passed == nil || got.Passed.ByPerson != byPersonVerified ||
 		!got.Passed.CameBack || !strings.HasSuffix(got.Passed.Text, " chief gave it back to you: answer it in that thread, or pass this mail to another place.") {
 		t.Fatalf("what comes back: %+v, %+v", got.InboxMessage, got.Passed)
 	}
@@ -246,8 +376,20 @@ func TestAPassThatComesBackOnTheService(t *testing.T) {
 	if got := w.owed("dev", first); got != "message "+message {
 		t.Fatalf("owed when it came back: %q", got)
 	}
-	// It goes on to another place, from the mail that brought it back.
-	on := w.passes("dev", back.MessageID, "--to", "expert")
+	// The person's own message says the same newest place as the mail that
+	// brought it back.
+	sent := len(w.mails("dev", first))
+	w.refused("dev", codePassUseBack, "chief gave this message back to you: it is in thread "+first, message)
+	if here := w.passes("dev", message, "--to-thread", first); here.To != (waitOn{passedKindThread, first}) || len(w.mails("dev", first)) != sent {
+		t.Fatalf("back in its thread, by its own ID: %+v", here)
+	}
+	// It goes on to another place, by either ID, and only one time.
+	on := w.passes("dev", message, "--to", "expert")
+	if again := w.passes("dev", back.MessageID, "--to", "expert"); again.Result != resultSentBefore || again.MessageID != on.MessageID {
+		t.Fatalf("passed on by the other ID: %+v", again)
+	}
+	w.refused("dev", codeAlreadyPassed, "agent:expert", back.MessageID, "--to-thread", first)
+	w.refused("dev", codeAlreadyPassed, "agent:expert", message)
 	if on.To != (waitOn{passedKindAgent, "expert"}) || w.lastLine("dev", first, message) != "state: read\npassed: agent:expert" || w.owed("dev", first) != "?message" {
 		t.Fatalf("passed on after it came back: %+v, owed %q", on, w.owed("dev", first))
 	}
@@ -281,6 +423,11 @@ func TestThePassRefusalsOnTheService(t *testing.T) {
 	foreign, agents := w.opens("chief", "Top"), w.agents["dev"].mail("send", "--to", "chief", "--subject", "Help", "--body", "Hello.").thread(t).ConversationID
 	top := w.says(foreign, "Do this.")
 	person := w.agents["dev"].mail("show", "--message-id", message).thread(t).Messages[0].FromAlias
+	// The person archived a thread, in an organisation whose threads do not
+	// close by themselves. Another agent took the ID of a pass first.
+	archived, taken := w.opens("dev", "The old count"), w.says(first, "And this?")
+	w.person("resolve", archived).ok(t)
+	w.agents["chief"].mail("send", "--to", "dev", "--subject", "First", "--body", "Hello.", "--message-id", lineMessageID(taken, passMessageIDName)).thread(t)
 	before := len(w.mails("dev", first))
 	for _, c := range []struct {
 		by, code, says string
@@ -296,6 +443,8 @@ func TestThePassRefusalsOnTheService(t *testing.T) {
 		{"dev", codePassNothingToBack, "no agent to give it back to", []string{message, "--back", "--note", "No."}},
 		{"dev", codePassNotYourThread, "you are not in thread", []string{message, "--to-thread", foreign}},
 		{"dev", codePassNotYourThread, "is not with the person", []string{message, "--to-thread", agents}},
+		{"dev", codeThreadArchived, "--new-thread --title", []string{message, "--to-thread", archived}},
+		{"dev", messageIDConflictCode, "another mail, which is not yours", []string{taken}},
 		{"dev", codePassNoPlace, "aweb coordinators holds", []string{message, "--to", "friend"}},
 		{"dev", codePassNoPlace, "friend is no coordinator and no lead", []string{message, "--to", "friend"}},
 		{"dev", codePassAgentNotThere, "does not run now", []string{message, "--to", "ended"}},

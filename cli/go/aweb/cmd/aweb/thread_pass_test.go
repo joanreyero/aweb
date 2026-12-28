@@ -38,7 +38,7 @@ func TestPassRefusesAWrongUse(t *testing.T) {
 		"a new thread, no title":  {[]string{passedMessage, "--new-thread", "--parent", "none", "--task", "none"}, "give the thread's title"},
 		"a new thread, no parent": {[]string{passedMessage, "--new-thread", "--title", "The count", "--task", "none"}, "--parent <conversation_id|none>"},
 		"a note of two lines":     {[]string{passedMessage, "--note", "One.\nTwo."}, "--note is one line"},
-		"a long note":             {[]string{passedMessage, "--note", strings.Repeat("a", passNoteMax+1)}, "at most 500 characters"},
+		"a long note":             {[]string{passedMessage, "--note", strings.Repeat("a", awid.MaxPassNoteRunes+1)}, "at most 500 characters"},
 		"a note that is a line":   {[]string{passedMessage, "--note", "title: The count"}, "the text starts with `title:`"},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -97,6 +97,8 @@ func TestPassPlace(t *testing.T) {
 	}
 	given := passedMail{given: awid.InboxMessage{MessageID: passedMessage, ConversationID: passFirstThread}, mine: true}
 	carried := passedMail{given: awid.InboxMessage{MessageID: passCarrier, ConversationID: passOtherThread}, carried: true}
+	away := given
+	away.carrier = &awid.InboxMessage{MessageID: passCarrier, ConversationID: passOtherThread}
 	for name, c := range map[string]struct {
 		record  *agentRecord
 		message passedMail
@@ -114,6 +116,7 @@ func TestPassPlace(t *testing.T) {
 		"to itself":                      {record(&yes, "", ""), given, passFlags{to: "dev"}, passPlace{}, codePassToSelf},
 		"to a thread":                    {record(&yes, "", ""), given, passFlags{toThread: passOtherThread}, passPlace{thread: passOtherThread}, ""},
 		"to the thread that it is in":    {record(&yes, "", ""), given, passFlags{toThread: passFirstThread}, passPlace{}, codePassHereAlready},
+		"to the thread that it left":     {record(&yes, "", ""), away, passFlags{toThread: passFirstThread}, passPlace{thread: passFirstThread}, ""},
 		"to a new thread":                {record(&yes, "", ""), given, passFlags{newThread: true, title: "T"}, passPlace{}, ""},
 		"back, to no agent":              {record(&yes, "", ""), given, passFlags{back: true}, passPlace{}, codePassNothingToBack},
 		"back":                           {record(&yes, "", ""), carried, passFlags{back: true}, passPlace{back: true}, ""},
@@ -200,7 +203,7 @@ func (from signedParty) mail(t *testing.T, to signedParty, id, thread, body stri
 // passes is a mail of from that carries mail on.
 func (from signedParty) passes(t *testing.T, to signedParty, mail awid.InboxMessage, note string, back bool) awid.InboxMessage {
 	t.Helper()
-	act, body, err := awid.PassOf(mail, note, back)
+	act, body, err := awid.PassOf(mail, awid.PassSays{Note: note, Back: back})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +267,9 @@ func TestWhoseWordsAPassCarries(t *testing.T) {
 		"passed, and the key is not read":   {self: second, mail: pass, key: func() (string, error) { return "", errors.New("no\nregistry") }, by: byPersonUnknown, code: codePassSenderUnknown},
 		"passed, and the person is no team": {self: second, mail: pass, key: func() (string, error) { return "", refuse("person_not_in_team", "no") }, by: byPersonUnknown, code: codePassSenderUnknown},
 		"passed, by a sender not proved":    {self: second, mail: with(pass, func(m *awid.InboxMessage) { m.VerificationStatus = awid.VerificationStale }), code: codePassSenderUnknown},
+		"passed, by an agent that ended":    {self: second, mail: with(pass, func(m *awid.InboxMessage) { m.VerificationStatus = awid.IdentityMismatch })},
+		"changed, by an agent that ended":   {self: second, mail: with(changed, func(m *awid.InboxMessage) { m.VerificationStatus = awid.IdentityMismatch }), code: codePassNotThePersons},
+		"an agent's own, which ended":       {self: first, mail: with(stranger.mail(t, first, passedMessage, passFirstThread, "Do it.", nil), func(m *awid.InboxMessage) { m.VerificationStatus = awid.IdentityMismatch }), code: codePassNotThePersons},
 	} {
 		if c.key == nil {
 			c.key = now
@@ -274,7 +280,7 @@ func TestWhoseWordsAPassCarries(t *testing.T) {
 			t.Errorf("%s: %+v, %v; want %q", name, got, err, c.code)
 		}
 		if err == nil {
-			if _, _, err := awid.PassOf(got.original, "On.", false); err != nil {
+			if _, _, err := awid.PassOf(got.original, awid.PassSays{Note: "On."}); err != nil {
 				t.Errorf("%s: it cannot be passed on: %v", name, err)
 			}
 		}
@@ -296,8 +302,104 @@ func TestWhoseWordsAPassCarries(t *testing.T) {
 			t.Errorf("%s: written by the person: %q; want %q", name, by, c.by)
 		}
 	}
-	if got := (&passedWords{MessageID: "m", ConversationID: "t", ByPerson: byPersonVerified}).said("first"); got != "Written by the person you answer to, verified: message m of thread t. first passed it on." {
-		t.Errorf("said: %q", got)
+}
+
+// The reader sees which words are whose, when the person wrote theirs, and what
+// they answer.
+func TestWhatAReaderIsToldOfThePassedWords(t *testing.T) {
+	verified := func(change func(*passedWords)) passedWords {
+		words := passedWords{MessageID: "m", ConversationID: "t", ByPerson: byPersonVerified, WrittenAt: "2026-12-28T02:30:00+01:00"}
+		change(&words)
+		return words
+	}
+	for want, words := range map[string]passedWords{
+		"Written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message m of thread t. first passed it on.": verified(func(*passedWords) {}),
+		"The first line is first's own note. The rest was written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message m of thread t. " +
+			"first gave it back to you: answer it in that thread, or pass this mail to another place.": verified(func(w *passedWords) { w.noted, w.CameBack = true, true }),
+		"Written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message m of thread t. " +
+			`It answers this question, as first gives it: "Go? 1. Yes" first passed it on.`: verified(func(w *passedWords) { w.Answers, w.asked = "q", "Go? 1. Yes" }),
+		"Written by the person you answer to, verified, on 2026-12-28 at 01:30 UTC: message m of thread t. It answers a question that is not shown here. first passed it on.": verified(func(w *passedWords) { w.Answers = "q" }),
+		"Written by the person you answer to, verified: message m of thread t. first passed it on.":                                                                           verified(func(w *passedWords) { w.WrittenAt = "today" }),
+		"first says that the person you answer to wrote all but the first line, message m of thread t. That cannot be checked now: no key.":                                   {MessageID: "m", ConversationID: "t", ByPerson: byPersonUnknown, Why: "no key", noted: true},
+	} {
+		if got := words.said("first"); got != want {
+			t.Errorf("said: %q; want %q", got, want)
+		}
+	}
+	// It is read from the mail: the time and the question's ID by the person's
+	// signature, and the question itself as the agent that passes it gives it.
+	person, first, second := newSignedParty(t, "did:aw:person"), newSignedParty(t, "did:aw:first"), newSignedParty(t, "did:aw:second")
+	answer := person.mail(t, first, passedMessage, passFirstThread, "1. Yes", &awid.ThreadAct{Act: awid.ThreadAnswer, Question: passCarrier, Choice: 1, Text: "Yes"})
+	rows := []awid.InboxMessage{first.mail(t, person, passCarrier, passFirstThread, "Go?\n\n1. Yes\n", nil), answer}
+	asked := askedOf(passedMail{original: answer, given: answer}, rows, first.threadIdentity)
+	act, body, err := awid.PassOf(answer, awid.PassSays{Note: "Yours.", Asked: asked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := first.mail(t, second, passCarrier, passOtherThread, body, act)
+	words := passReader(t, second, person, func() (string, error) { return person.did, nil }).passedWordsOf(t.Context(), mail)
+	if words == nil || words.WrittenAt != "2026-12-28T01:00:00Z" || words.Answers != passCarrier || !strings.HasPrefix(words.Text, "The first line is ") || !strings.Contains(words.Text, ` gives it: "Go? 1. Yes" `) {
+		t.Fatalf("read as %+v", words)
+	}
+	// The next agent has the question from that mail, and a message that is no
+	// answer has none.
+	if got := askedOf(passedMail{original: passedIn(t, mail).Mail(), given: mail, carried: true}, nil, second.threadIdentity); got != "Go? 1. Yes" {
+		t.Errorf("the question for the next one: %q", got)
+	}
+	if got := askedOf(passedMail{original: rows[0], given: mail}, rows, first.threadIdentity); got != "" {
+		t.Errorf("a message that is no answer has the question %q", got)
+	}
+}
+
+func passedIn(t *testing.T, mail awid.InboxMessage) *awid.PassedMail {
+	t.Helper()
+	passed := mail.ThreadAct().Passed()
+	if passed == nil {
+		t.Fatal("the mail carries no message")
+	}
+	return passed
+}
+
+// The mail that gave a message back is the one of the agent that got it, after
+// it got it, whatever became of that agent since.
+func TestTheMailThatGaveAMessageBack(t *testing.T) {
+	person, first, second, stranger := newSignedParty(t, "did:aw:person"), newSignedParty(t, "did:aw:first"), newSignedParty(t, ""), newSignedParty(t, "")
+	said := person.mail(t, first, passedMessage, passFirstThread, "Is the sum right?", nil)
+	carrier := first.passes(t, second, said, "", false)
+	carrier.ToDID = second.did
+	back := func(from signedParty, id string, status awid.VerificationStatus, gives bool) awid.InboxMessage {
+		act, body, err := awid.PassOf(said, awid.PassSays{Note: "Not mine.", Back: gives})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mail := from.mail(t, first, id, passOtherThread, body, act)
+		mail.VerificationStatus = status
+		return mail
+	}
+	good := back(second, "b1", awid.Verified, true)
+	for name, c := range map[string]struct {
+		rows []awid.InboxMessage
+		want string
+	}{
+		"given back":                          {[]awid.InboxMessage{carrier, second.mail(t, first, "w", passOtherThread, "One moment.", nil), good}, "b1"},
+		"the agent ended since":               {[]awid.InboxMessage{carrier, back(second, "b1", awid.IdentityMismatch, true)}, "b1"},
+		"twice: the first one after it":       {[]awid.InboxMessage{back(second, "b0", awid.Verified, true), carrier, good, back(second, "b2", awid.Verified, true)}, "b1"},
+		"before it was passed this time":      {[]awid.InboxMessage{good, carrier}, ""},
+		"not given back":                      {[]awid.InboxMessage{carrier}, ""},
+		"passed to it, and not given back":    {[]awid.InboxMessage{carrier, back(second, "b1", awid.Verified, false)}, ""},
+		"by another one":                      {[]awid.InboxMessage{carrier, back(stranger, "b1", awid.Verified, true)}, ""},
+		"with a signature that does not hold": {[]awid.InboxMessage{carrier, back(second, "b1", awid.Failed, true)}, ""},
+	} {
+		got := ""
+		if row := givenBackIn(c.rows, carrier, passedMessage); row != nil {
+			got = row.MessageID
+		}
+		if got != c.want {
+			t.Errorf("%s: %q; want %q", name, got, c.want)
+		}
+	}
+	if row := givenBackIn([]awid.InboxMessage{carrier, good}, carrier, passCarrier); row != nil {
+		t.Errorf("another message came back by %s", row.MessageID)
 	}
 }
 

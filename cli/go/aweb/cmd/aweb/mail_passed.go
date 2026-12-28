@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -32,11 +33,19 @@ type passedWords struct {
 	ConversationID string `json:"conversation_id"`
 	ByPerson       string `json:"by_person"`
 	Why            string `json:"why,omitempty"`
+	// WrittenAt is when the person wrote it, and Answers the ID of the
+	// question that it answers, both by the person's own signature.
+	WrittenAt string `json:"written_at,omitempty"`
+	Answers   string `json:"answers,omitempty"`
 	// CameBack: the person wrote it to this reader, who passed it on, and the
 	// mail gives it back. It is owed in ConversationID again.
 	CameBack bool `json:"came_back,omitempty"`
 	// Text is all that in one line, for the reader.
 	Text string `json:"text"`
+	// noted: the first line of the mail is its sender's own. asked is the
+	// question that the words answer, as that sender gives it, or "".
+	noted bool
+	asked string
 }
 
 // passedWords checks the words that act, a pass in a mail whose own sender is
@@ -68,6 +77,7 @@ func (m messaging) passedWords(ctx context.Context, act *awid.SignedThreadAct) p
 	case key != original.FromDID:
 		return say(byPersonUnknown, "the key that signed them is not the person's current one")
 	}
+	words.WrittenAt, words.Answers = original.Timestamp, original.Answers
 	return say(byPersonVerified, "")
 }
 
@@ -97,6 +107,7 @@ func (m messaging) passedWordsOf(ctx context.Context, mail awid.InboxMessage) *p
 	}
 	act, self := mail.ThreadAct(), m.identity()
 	words := m.passedWords(ctx, act)
+	words.noted, words.asked = act.Note != "", act.Asked
 	if original := act.Passed(); act.Back && words.ByPerson == byPersonVerified && !isMessageFrom(mail, self) {
 		words.CameBack = self.is(threadIdentity{original.ToDID, original.ToStableID})
 	}
@@ -104,7 +115,9 @@ func (m messaging) passedWordsOf(ctx context.Context, mail awid.InboxMessage) *p
 	return &words
 }
 
-// said is what a reader is told under a mail of from that carries a message.
+// said is what a reader is told under a mail of from that carries a message:
+// which of its words are whose, when the person wrote theirs, and what these
+// answer.
 func (w passedWords) said(from string) string {
 	from = termtext.Line(strings.TrimSpace(from))
 	if from == "" {
@@ -113,12 +126,31 @@ func (w passedWords) said(from string) string {
 	message := fmt.Sprintf("message %s of thread %s", termtext.Line(w.MessageID), termtext.Line(w.ConversationID))
 	switch w.ByPerson {
 	case byPersonVerified:
-		if w.CameBack {
-			return "Written by the person you answer to, verified: " + message + ". " + from + " gave it back to you: answer it in that thread, or pass this mail to another place."
+		said := "Written by the person you answer to, verified"
+		if w.noted {
+			said = "The first line is " + from + "'s own note. The rest was written by the person you answer to, verified"
 		}
-		return "Written by the person you answer to, verified: " + message + ". " + from + " passed it on."
+		if at, err := time.Parse(time.RFC3339, w.WrittenAt); err == nil {
+			said += at.UTC().Format(", on 2006-01-02 at 15:04 UTC")
+		}
+		said += ": " + message + ". "
+		switch {
+		case w.Answers == "":
+		case w.asked == "":
+			said += "It answers a question that is not shown here. "
+		default:
+			said += "It answers this question, as " + from + " gives it: \"" + termtext.Line(w.asked) + "\" "
+		}
+		if w.CameBack {
+			return said + from + " gave it back to you: answer it in that thread, or pass this mail to another place."
+		}
+		return said + from + " passed it on."
 	case byPersonNo:
 		return "NOT written by the person you answer to, though " + from + " says so of " + message + ": " + termtext.Line(w.Why) + "."
 	}
-	return from + " says that the person you answer to wrote this, " + message + ". That cannot be checked now: " + termtext.Line(w.Why) + "."
+	what := "this"
+	if w.noted {
+		what = "all but the first line"
+	}
+	return from + " says that the person you answer to wrote " + what + ", " + message + ". That cannot be checked now: " + termtext.Line(w.Why) + "."
 }
