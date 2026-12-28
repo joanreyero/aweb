@@ -1111,9 +1111,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const readCard = (conversationId, within, waitMs) => readForTurn(["thread", "card", "--turn", "--json", "--within", within, "--conversation-id", conversationId], `the card of ${conversationId}`, waitMs);
     // Whose words a mail carries. A message that came back is said to be back in its thread first, so that
     // what the agent then writes there comes after that line and answers it. A line that did not go leaves
-    // the thread as it was: the agent has the message, and the thread stays open.
+    // the thread as it was: the agent has the message, and the thread stays open. A card of that
+    // thread that is still being read does not have the message, and closes nothing.
     const readPassed = async ({ meta: { message_id: id } }) => {
       const { text, back } = passedOf(await readForTurn(["mail", "show", `--message-id=${id}`, "--json"], `whose words mail ${id} carries`, passedWaitMs), id);
+      if (back && threadsClose(cwd)) for (const waits of gates) if (waits.thread === back) waits.late = true;
       if (back && !ended && !stopping) await runClient(["thread", "pass", id, "--to-thread", back], `saying in the thread ${back} that its message came back`);
       return text;
     };
@@ -1417,7 +1419,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // ---- a thread's state (U3, U4): a state line is a mail into the thread's conversation, never
     // a reply, and goes in the client's order, so a reply comes after every working line before it.
     // A send that fails is said on the terminal and not tried again. ----
-    // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since.
+    // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since,
+    // or a message came back to it (readPassed).
     const gates = new Set();
     const sendState = (conversationId, line, what) => {
       return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", BODY], what, { bridgeLine: true, body: `${line}\n` }).then((result) => {

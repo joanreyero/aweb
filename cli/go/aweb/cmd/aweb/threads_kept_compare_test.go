@@ -23,7 +23,7 @@ type madeThreads struct {
 	// the newest mail, whose time is newestAt.
 	now, newestAt time.Duration
 	newest        int
-	// asks and words are, of each thread, its questions and the person's mails.
+	// asks and words are, of each thread, its questions and the person's messages.
 	asks, words map[int][]string
 	// said is what happened, for a test that fails.
 	said []string
@@ -134,10 +134,40 @@ func (m *madeThreads) happens(t *testing.T, home standinghome.Home) {
 	if mail.act != nil && mail.act.Act == awid.ThreadAsk {
 		m.asks[n] = append(m.asks[n], id)
 	}
-	if mail.fromPerson {
+	if mail.fromPerson && (mail.act == nil || mail.act.Act != awid.ThreadResolve) {
 		m.words[n] = append(m.words[n], id)
 	}
 	m.said = append(m.said, fmt.Sprintf("now %s: thread %d, at %s: %q, person %t, act %+v, typed %t", m.now, n, mail.after, mail.body, mail.fromPerson, mail.act, mail.line != nil))
+}
+
+// receipt puts a receipt into a thread, but the oldest, that has a message of the
+// person and whose kept count holds: the one mail that a kept count can miss. It
+// can say where the message went (docs/mail-and-chat.md, "A message that is
+// passed on"): to an agent, back into this thread, or to another one. The answer is
+// the thread, or 0 when there is none.
+func (m *madeThreads) receipt(t *testing.T, home standinghome.Home) int {
+	t.Helper()
+	var kept []int
+	file := readKeptThreads(home.Root, time.Now())
+	for n := 1; n < len(m.listed); n++ {
+		if count, ok := file.Threads[threadID(n)]; ok && count.Row == markOf(m.listed[n]) && len(m.words[n]) > 0 {
+			kept = append(kept, n)
+		}
+	}
+	if len(kept) == 0 {
+		return 0
+	}
+	n := kept[m.chance.IntN(len(kept))]
+	agent, here := passedLine(waitOn{Kind: passedKindAgent, ID: "chief"}), passedLine(waitOn{Kind: passedKindThread, ID: threadID(n)})
+	body := m.one([]string{"state: read", agent, agent, here, here, passedLine(waitOn{Kind: passedKindThread, ID: threadID(m.thread())})})
+	line := readReceipt(body, m.one(m.words[n]))
+	// It goes through the client, which takes the count out.
+	if _, err := m.messaging(home).SendMessageByIdentity(t.Context(), &awid.SendMessageRequest{ConversationID: threadID(n), Body: body, ThreadLine: line}); err == nil {
+		t.Fatal("the test's service took a mail")
+	}
+	m.put(t, n, madeMail{after: m.now, to: m.person, body: body, line: line})
+	m.said = append(m.said, fmt.Sprintf("now %s: thread %d: %q", m.now, n, body))
+	return n
 }
 
 // passes is time that goes by: the times that home keeps are then older.
@@ -240,11 +270,15 @@ func TestAMessageThatIsVerifiedLaterIsOwed(t *testing.T) {
 // For many made-up threads, what a card and a resolve say with the kept counts
 // is what they say by whole reads: a line of an older client, a message that
 // waits, a reopen, a new thread under one that was counted, a mail that comes
-// late, a sender whose mails are verified only later, a receipt, and what a Task
-// and an agent do meanwhile.
+// late, a sender whose mails are verified only later, a receipt, a message that
+// was passed on or came back, and what a Task and an agent do meanwhile.
 func TestKeptCountsSayWhatWholeReadsSay(t *testing.T) {
 	const worlds, steps = 8, 30
 	withKept, withNone, verdicts := 0, 0, map[string]int{}
+	// Receipts after which it cannot be told whether the message is owed, as an
+	// agent has it, and after which it is owed, as it came back. The thread's
+	// count was kept before, with neither.
+	withAgent, back := 0, 0
 	for seed := range uint64(worlds) {
 		w := newKeptWorld(t)
 		w.newestFirst = true
@@ -268,18 +302,27 @@ func TestKeptCountsSayWhatWholeReadsSay(t *testing.T) {
 				agents = append(agents, agent)
 			}
 			n, resolve := m.thread(), step%4 == 0
+			passed := m.receipt(t, home)
+			if passed > 0 {
+				n = 0 // The oldest thread sees each other one, and so what the receipt changed.
+			}
 			got, reads := m.walk(t, home, n, resolve)
 			want, whole := m.walk(t, none, n, resolve)
 			withKept, withNone = withKept+reads, withNone+whole
 			said, right := got.verdict(tasks, agents), want.verdict(tasks, agents)
 			verdicts[right]++
+			for _, thread := range want.threads {
+				if passed > 0 && thread.id == threadID(passed) {
+					withAgent, back = withAgent+len(thread.with), back+min(len(thread.message), 1)
+				}
+			}
 			if said != right || !reflect.DeepEqual(got, want) {
 				t.Fatalf("world %d, the thread %d: with the kept counts %q, by whole reads %q\n%+v\n%+v\n%s", seed, n, said, right, got, want, strings.Join(m.said, "\n"))
 			}
 		}
 	}
-	t.Logf("%d whole reads with the kept counts, %d with none; nothing owed %d times, and %d other verdicts", withKept, withNone, verdicts["nothing is owed"], len(verdicts)-1)
-	if withKept*5 > withNone*4 || verdicts["nothing is owed"] < 2*worlds || len(verdicts) < 2*worlds {
+	t.Logf("%d whole reads with the kept counts, %d with none; nothing owed %d times, and %d other verdicts; %d messages with an agent, and %d back", withKept, withNone, verdicts["nothing is owed"], len(verdicts)-1, withAgent, back)
+	if withAgent == 0 || back == 0 || withKept*5 > withNone*4 || verdicts["nothing is owed"] < 2*worlds || len(verdicts) < 2*worlds {
 		t.Error("the threads show too little")
 	}
 }

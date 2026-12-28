@@ -242,9 +242,10 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 	return state
 }
 
-// stateActOf is the act of message, or nil. An update is an agent's message, and
-// a pass carries one of the person: they do nothing to a thread's questions or
-// its resolution.
+// stateActOf is the act of message that a thread's questions and its resolution
+// know, or nil. An update and a pass count there as a plain mail of their sender.
+// Only an agent sends one; an update that the person signed would close a v1
+// question, as their words do.
 func stateActOf(message awid.InboxMessage) *awid.SignedThreadAct {
 	act := message.ThreadAct()
 	if act != nil && (act.Act == awid.ThreadUpdate || act.Act == awid.ThreadPass) {

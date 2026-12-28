@@ -4379,6 +4379,20 @@ test("a message that came back is said to be back in its thread before the agent
   assert.deepEqual(runs(r), [`thread pass ${MAIL} --to-thread ${PASSED_FROM}`, `ack ${MAIL}`], "the line goes before Claude takes the mail");
 });
 
+test("a card that is read while a message comes back to its thread closes nothing", async (t) => {
+  const said = (answer) => [START, text(0, answer)];
+  // The card of the first turn's end comes only when a turn on another thread reads its own: after the message came back.
+  const run = (back) => bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail(PASSES, "Not mine.\n\nThe count is wrong."), mail({ ...FROM_PERSON, ...ELSEWHERE, message_id: SECOND }, "And the list?")],
+    turns: [said("Fixed."), said("[no reply]"), said("That too."), ...(back ? [] : [said("Noted.")]), []], stopAtRest: true, again: carries(passedWords({ came_back: back, conversation_id: THREAD })),
+    cards: [{ card: startCard() }, { card: cardAnswer(false), until: 3 }, { card: startCard() }, { card: cardAnswer(true) }],
+  });
+  const [back, stays] = await Promise.all([run(true), run(false)]);
+  assert.equal(back.given.length, 3, back.shown);
+  assert.ok(!back.given.includes(CLOSES_NOTICE), back.shown);
+  assert.deepEqual([stays.given.length, stays.given[3]], [4, CLOSES_NOTICE], stays.shown);
+});
+
 test("whose words a mail carries is not read, or late: the agent gets the mail, and how to read it", async (t) => {
   const [failed, late, outside] = await Promise.all([
     bridge(t, { awakenings: [mail(PASSES)], turns: [[START, text(0, "[no reply]")]], again: { [MAIL]: { fails: 1 } } }),

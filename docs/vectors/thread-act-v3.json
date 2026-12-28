@@ -755,6 +755,36 @@
       "signed_payload": "{\"body\":\"The build runs.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002d\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"update\",\"v\":3},\"timestamp\":\"2026-12-24T12:45:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
       "signature": "q+dGjDZi3ishcP7j+TJDGpjllUq0aRbfV4HyoeTvODVArG/nOPIKdKC5B9PxAdIS31nQY8gGuf9Z3wtCSANOCw",
       "act": null
+    },
+    {
+      "name": "a v1 question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002e",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002e\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"]},\"timestamp\":\"2026-12-24T12:46:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "9bLpKrH8siDX3BQqdqepE0MzuRDX+yBHp1AFZu0KX7X6y2YS1SV5x9V9ebf+CMzX/liGxa8/20APeubol/1CCg",
+      "act": {
+        "act": "ask",
+        "choices": [
+          "Red",
+          "Blue"
+        ]
+      }
+    },
+    {
+      "name": "an update of the person",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002f",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Blue, please.",
+      "signed_payload": "{\"body\":\"Blue, please.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002f\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"update\"},\"timestamp\":\"2026-12-24T12:47:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "z5U+KKexrLvrUkR8rY8F/VZWSq+irRp1KcIvSUGAeICPD8jMxWkPK7cIBQiGgVpgsISpIIa1QLcYlmJpU0ROAw",
+      "act": {
+        "act": "update"
+      }
     }
   ],
   "threads": [
@@ -1429,6 +1459,33 @@
         }
       ],
       "questions": [],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an update of the person closes a v1 question, as their words do",
+      "mail": [
+        {
+          "message": "a v1 question",
+          "status": "verified"
+        },
+        {
+          "message": "an update of the person",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002e",
+          "v": 1,
+          "state": "answered",
+          "choice": null,
+          "answers": null,
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002f",
+          "answered_by_act": null
+        }
+      ],
       "resolved": false,
       "resolved_by": null,
       "unknown": false

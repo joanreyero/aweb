@@ -956,9 +956,11 @@ one form.
   more in the thread. So an app that draws the questions goes first: before it,
   the person can answer only in words.
 
-**News that ends no turn.** `aweb thread update` signs `{"act":"update"}`. It
-changes no question and no resolution, and an app shows it as the ordinary
-message that it is: neither as a question nor as a line. It says one thing, to
+**News that ends no turn.** `aweb thread update` signs `{"act":"update"}`. For
+the questions of a thread and its resolution an `update` counts as a plain mail
+of its sender, and only an agent sends one: so it closes no question. An app
+shows it as the ordinary message that it is: neither as a question nor as a
+line. It says one thing, to
 the count of what is owed ("A thread's card"): the agent answered nothing with
 this mail, so a message of the person that waits still waits. A plain
 `aweb mail send` of the agent in the middle of its turn does end the person's
@@ -1803,14 +1805,14 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 - **What is never kept:** whether a Task is in progress and whether an agent runs. Each card
   reads both.
 - **Which thread is not kept,** so that each card reads it: one in which a message of the
-  person waits, one whose state or parent line cannot be checked now, and one with a mail that
+  person waits, one whose message an agent has ("A message that is passed on"), one whose state or parent line cannot be checked now, and one with a mail that
   is not verified or not decrypted, as it can be so later.
 - **When a thread is kept:** the client takes the row's time as the time of the newest mail.
   So a count is kept only when the thread's newest activity is 2 minutes older than the newest
   in the list, which is longer than any send takes.
 - **When a count is dropped:** when the row has another last mail, another newest line, another
   first mail or other parties; after a day; and when the agent sends `state: read` into the
-  thread, the one line that can change a count and that no row shows. That is written before
+  thread, alone or with where the message went (`passed: `), the one line that can change a count and that no row shows. That is written before
   the line is sent, and a count that a command began to read before it is not kept either.
 - **What it can miss, for up to a day:** a mail that was verified when it was read stays
   counted as it was, also when it is not verified any more, as when the certificate of its

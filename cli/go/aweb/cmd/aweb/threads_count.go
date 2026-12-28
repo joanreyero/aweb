@@ -203,6 +203,9 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 			}
 		}
 	}
+	if len(side.with) == 0 {
+		side.with = nil // As in a thread that never passed one on (keepThread).
+	}
 	side.archived = archived > said
 	switch {
 	case side.archived || said < 0 || (said <= ended && worked <= last):
