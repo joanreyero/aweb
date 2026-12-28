@@ -485,7 +485,7 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	}
 	unseen := asking == nil && out.Holder == "" && !seatEvidenceNow().Before(made.Add(keyHolderUnseen))
 	if unseen {
-		if out.Holder, err = withdrawAdmission(ctx, base, effect, member.cert.TeamDIDKey, machine.self.key, made); err != nil {
+		if out.Holder, err = withdrawAdmission(ctx, base, effect, member.cert.TeamDIDKey, machine.self.key, signed, made); err != nil {
 			return guardedAdmitOutput{}, err
 		}
 	}
@@ -500,7 +500,7 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer for this admission: %s did not answer within %.0fs. Its key holder is off, or cannot reach the team's service. On that computer, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it. Retry the same admission with --expected-binding-file %q once it runs. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, teamAdmissionRequestLife.Seconds(), file)
 }
 
-// withdrawAdmission takes back the request for effect's agent, first made at
+// withdrawAdmission takes back signed, the request for effect's agent, made at
 // asked, and is what the holder that has asked for the team by then calls
 // itself, "" for none. The service keeps one request for an agent, and a new
 // one takes the place of the old: one that has ended already is given to no
@@ -513,30 +513,30 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 // machine's says. The service took a request made at asked, so by its clock
 // that was teamAdmissionRequestSkew ahead at the most; and it refuses one made
 // longer ago than that. So the first of these has ended, and each next one,
-// made withdrawStep later than one refused as too old, has ended too.
-func withdrawAdmission(ctx context.Context, base string, effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, asked time.Time) (string, error) {
-	latest := seatEvidenceNow().Add(teamAdmissionRequestSkew)
-	for made := asked.Add(-teamAdmissionRequestSkew - withdrawStep/2); made.Before(latest); made = made.Add(withdrawStep) {
+// made withdrawStep later than one refused as too old, has ended too. When the
+// last before the old one's end is refused as too old, the old one has ended.
+func withdrawAdmission(ctx context.Context, base string, effect seatBindingEffect, teamDIDKey string, machine ed25519.PrivateKey, signed []byte, asked time.Time) (string, error) {
+	last := signed
+	for made := asked.Add(-teamAdmissionRequestSkew - withdrawStep/2); made.Before(asked.Add(teamAdmissionRequestLife)); made = made.Add(withdrawStep) {
 		ended, err := signTeamAdmissionRequestFor(effect, teamDIDKey, machine, made, withdrawnLife)
 		if err != nil {
 			return "", err
 		}
-		var out teamAdmissionAsked
-		err = askService(ctx, base, ended, &out)
+		err = askService(ctx, base, ended, &teamAdmissionAsked{})
 		if refused := (*refusal)(nil); errors.As(err, &refused) && refused.code == codeClockWrong {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		// That answer names the holder of before the new request was kept.
-		out = teamAdmissionAsked{}
-		if err := askService(ctx, base, ended, &out); err != nil {
-			return "", err
-		}
-		return out.Holder, nil
+		last = ended
+		break
 	}
-	return "", seatBindingUnavailable("the team's service took no withdrawal of this agent's request: it says that this computer's clock is wrong")
+	// The service reads the holder's name before it keeps a new request, so
+	// only the next answer names one that asked until then.
+	var out teamAdmissionAsked
+	err := askService(ctx, base, last, &out)
+	return out.Holder, err
 }
 
 // teamAdmissionAsked is the service's answer to a request.

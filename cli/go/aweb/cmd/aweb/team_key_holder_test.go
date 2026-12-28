@@ -3,18 +3,22 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -752,11 +756,12 @@ func TestAnAdmissionNoHolderHasAskedForIsTakenBack(t *testing.T) {
 			noneAsked(t)
 			asked := time.Now().Add(off)
 			var out teamAdmissionAsked
-			if err := askService(ctx, w.op.base, w.asks(t, effect, asked), &out); err != nil {
+			live := w.asks(t, effect, asked)
+			if err := askService(ctx, w.op.base, live, &out); err != nil {
 				t.Fatalf("%s off, asked: %v", off, err)
 			}
 			seatEvidenceNow = func() time.Time { return time.Now().Add(off) }
-			named, err := withdrawAdmission(ctx, w.op.base, effect, w.teamKey, w.machineKey, asked)
+			named, err := withdrawAdmission(ctx, w.op.base, effect, w.teamKey, w.machineKey, live, asked)
 			seatEvidenceNow = time.Now
 			if err != nil || named != "" {
 				t.Fatalf("%s off: withdrawn with %q, %v", off, named, err)
@@ -770,18 +775,126 @@ func TestAnAdmissionNoHolderHasAskedForIsTakenBack(t *testing.T) {
 		}
 	})
 
+	// The service reads the holder's name, and then keeps the request that takes
+	// the place of the live one: a holder that asks for the first time in between
+	// is given the live one, and the answer to that request does not name it.
+	t.Run("a holder that asks while the service takes the new request is named", func(t *testing.T) {
+		_, file := w.newAgent(t, "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		effect, err := readSeatBindingEffect(file, "admit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		noneAsked(t)
+		asked := time.Now()
+		live := w.asks(t, effect, asked)
+		var out teamAdmissionAsked
+		if err := askService(ctx, w.op.base, live, &out); err != nil || out.Holder != "" {
+			t.Fatalf("asked: %+v, %v", out, err)
+		}
+		// Reads of the requests pass, and a change of them waits.
+		release := lockTable(t, ctx, w.op.stack, "aweb.team_admission_requests")
+		type answer struct {
+			holder string
+			err    error
+		}
+		withdrawn := make(chan answer, 1)
+		go func() {
+			holder, err := withdrawAdmission(ctx, w.op.base, effect, w.teamKey, w.machineKey, live, asked)
+			withdrawn <- answer{holder, err}
+		}()
+		for stackSQL(t, ctx, w.op.stack, `SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'aweb.team_admission_requests'::regclass;`) == "0" {
+			select {
+			case got := <-withdrawn:
+				t.Fatalf("the withdrawal did not wait: %+v", got)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if got := given(t); !slices.Equal(got, []string{string(live)}) {
+			t.Fatalf("the holder is given %q", got)
+		}
+		release()
+		if got := <-withdrawn; got.err != nil || got.holder != "founder" {
+			t.Fatalf("a holder has the live request, and the withdrawal says %+v", got)
+		}
+	})
+
+	// A start that was killed, and what it left is ended much later: its
+	// request has ended, so a few asks show it, and it is left as it is.
+	t.Run("a request that ended long ago needs no withdrawal", func(t *testing.T) {
+		key, file := w.newAgent(t, "8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+		effect, err := readSeatBindingEffect(file, "admit")
+		if err != nil {
+			t.Fatal(err)
+		}
+		noneAsked(t)
+		asked := time.Now().Add(-50 * time.Minute)
+		old := w.asks(t, effect, asked)
+		stackSQL(t, ctx, w.op.stack, `INSERT INTO aweb.team_admission_requests (team_id, agent_did_key, request_sha256, request, ends_at)
+			VALUES (:'team', :'agent', :'digest', :'request', now() - interval '49 minutes');`,
+			"team="+teamID, "agent="+key, "digest="+fmt.Sprintf("%x", sha256.Sum256(old)), "request="+string(old))
+		posts := func() int {
+			raw, err := os.ReadFile(receipts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bytes.Count(raw, []byte(`"path": "/api`+teamAdmissionPath+`"`))
+		}
+		before := posts()
+		named, err := withdrawAdmission(ctx, w.op.base, effect, w.teamKey, w.machineKey, old, asked)
+		if err != nil || named != "" {
+			t.Fatalf("it says %q, %v", named, err)
+		}
+		if sent := posts() - before; sent != 6 {
+			t.Errorf("%d requests to the service", sent)
+		}
+		if kept := stackSQL(t, ctx, w.op.stack, `SELECT request = :'request' FROM aweb.team_admission_requests WHERE agent_did_key = :'agent';`, "agent="+key, "request="+string(old)); kept != "t" {
+			t.Errorf("the service still has it: %q", kept)
+		}
+	})
+
 	t.Run("a service that cannot be asked takes nothing back, and says so", func(t *testing.T) {
 		key, file := w.newAgent(t, "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
 		effect, err := readSeatBindingEffect(file, "admit")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = withdrawAdmission(ctx, "http://localhost:1/api", effect, w.teamKey, w.machineKey, time.Now())
+		_, err = withdrawAdmission(ctx, "http://localhost:1/api", effect, w.teamKey, w.machineKey, w.asks(t, effect, time.Now()), time.Now())
 		var refused *refusal
 		if !errors.As(err, &refused) || refused.code != codeSeatBindingUnavailable {
 			t.Fatalf("%s: %v", key, err)
 		}
 	})
+}
+
+// lockTable holds table so that its rows can be read and not changed, until
+// release.
+func lockTable(t *testing.T, ctx context.Context, stack realStack, table string) (release func()) {
+	t.Helper()
+	command := exec.CommandContext(ctx, "psql", "-X", "-qAt", "-d", stack.Database, "-v", "ON_ERROR_STOP=1")
+	statements, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	says, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// With its statements at an end psql ends, and its lock with it.
+	release = sync.OnceFunc(func() {
+		statements.Close()
+		if err := command.Wait(); err != nil {
+			t.Errorf("the lock of %s: %v", table, err)
+		}
+	})
+	t.Cleanup(release)
+	fmt.Fprintf(statements, "BEGIN;\nLOCK TABLE %s IN SHARE MODE;\n\\echo locked\n", table)
+	if line, err := bufio.NewReader(says).ReadString('\n'); line != "locked\n" {
+		t.Fatalf("lock %s: %q, %v", table, line, err)
+	}
+	return release
 }
 
 // countingResolver counts the lookups that each of the holder's questions to a
