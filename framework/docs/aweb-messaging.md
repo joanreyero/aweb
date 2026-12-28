@@ -248,9 +248,9 @@ start with `seat_binding_unavailable`, admit `intended`.
 
 An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
 selected person's founder home is on this computer and holds the team's key: that
-home admits the seat here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
-own-domain team, and the service's invitation for a hosted team. With
-`team_key_holder`, the machine requests admission for its seat, and a refusal
+home admits the seat here, and no key holder is asked. Otherwise it uses
+`team_key_holder` for an own-domain team, and the service's invitation for a
+hosted team. With `team_key_holder`, the machine requests admission for its seat, and a refusal
 or unavailable holder ends the attempt through that route. The founder's
 computer keeps the local admission for now, so a start there needs no holder
 that answers.
