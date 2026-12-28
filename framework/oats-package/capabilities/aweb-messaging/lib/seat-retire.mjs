@@ -7,7 +7,7 @@
 // certificate of the team, the revoked ones too, and this agent is known there by its own key. A
 // registry that gives no answer says nothing, and never that there is no certificate.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runNative } from "./native.mjs";
 import { pairClient } from "./permanent-run.mjs";
@@ -50,6 +50,14 @@ function pinnedArtifact(home, step, kind, ref) {
 /** Whether the file that a step pins at its fixed path is not there: a removal of the home that stopped
  *  half-way took it. One that is there with other bytes is not lost, and nothing is read in its place. */
 const lost = (home, step, kind, ref) => typeof ref?.sha256 === "string" && ref.path === artifactRefs(home)[kind](step) && !existsSync(ref.path);
+
+/** Whether the founder's home that let an agent in holds no key of its team any more: the key moved to
+ *  another computer. The client's own rule (standinghome.TeamKeyExists): a key that cannot be looked for, or
+ *  that waits for the registry to confirm it, is not absent. The founding itself holds the admin team's. */
+function keyMoved(founder, { name, namespace }) {
+  const file = join(founder, "team-keys", namespace, `${name}.key`);
+  try { return name !== "admin" && [file, `${file}.unconfirmed`].every((path) => !lstatSync(path, { throwIfNoEntry: false })); } catch { return false; }
+}
 
 /** The client a retire runs. A move of this module (lib/seat-upgrade.mjs) sets the agent's client in its
  *  settings, and the binding keeps the client of the start: the settings' client runs when it is another
@@ -192,7 +200,10 @@ function undo(receipt, home, env, run, now, sleep, program) {
   const { team } = binding, hosted = team.admission === "hosted";
   const name = env.OATS_INSTANCE ?? basename(home);
   const again = program ? "run this again" : `run \`aweb retire ${name}\` again`, later = `${again} in ${ASK_ENDS_MS / 60_000} minutes`;
-  const founder = s.team_founder_home, keyHolder = s.team_key_holder;
+  // The key holder takes off the team whoever asks with the agent's own key, whoever let the agent in: so
+  // it ends an agent of a founder's home that no longer holds the team's key.
+  const moved = !hosted && !!s.team_founder_home && keyMoved(s.team_founder_home, team);
+  const founder = moved ? undefined : s.team_founder_home, keyHolder = s.team_key_holder || moved;
   const controller = keyHolder ? ["--key-holder"] : ["--founder-home", founder];
   // Who can end a member that this retire cannot, and with what: the team's key signs it.
   const key = founder || !team.admission_home ? ["aweb", ` --founder-home ${founder ? shellQuoted(founder) : "<the home with the team's key>"}`] : [`aweb --identity-home ${shellQuoted(team.admission_home)}`, ""];
@@ -216,7 +227,7 @@ function undo(receipt, home, env, run, now, sleep, program) {
   const unverified = () => lost(home, "admit", "intent", steps.admit.intent) ? unsettled("its request is gone from the home") : incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
   if (member) {
     // The registry names this agent's own certificate: it is released below.
-  } else if (steps.admit.state === "intended" && !hosted && (keyHolder || (founder && team.admission === "handoff"))) {
+  } else if (steps.admit.state === "intended" && !hosted && !moved && (keyHolder || (founder && team.admission === "handoff"))) {
     // Who was asked is asked the same again (docs/design/aweb-cli.md, the guarded admission: the same
     // request file F continues its attempt). The key holder says whether it answered in its short time;
     // a founder home answers from its own record of this attempt, and where the start kept none it
@@ -271,8 +282,9 @@ function undo(receipt, home, env, run, now, sleep, program) {
       member = registry.member;
     }
   } else if (steps.admit.state === "intended") {
-    // Nobody on this computer can be asked again: the registry says it, once the request has ended.
-    return pinnedArtifact(home, "admit", "intent", steps.admit.intent) ? unsettled("its request was not answered") : unverified();
+    // Nobody on this computer can be asked again: the registry says it, once the request has ended. Nor is
+    // the key holder asked what a founder's home was: it would let the agent in, only to take it off again.
+    return pinnedArtifact(home, "admit", "intent", steps.admit.intent) ? unsettled(moved ? `${s.team_founder_home} was asked, and no longer holds the team's key` : "its request was not answered") : unverified();
   }
   if (steps.admit.state === "done") {
     member = admittedMember(receipt, home);
@@ -294,6 +306,9 @@ function undo(receipt, home, env, run, now, sleep, program) {
   const hasEnded = (list) => !!list.members?.some((m) => m.certificate_id === certificate && m.member_did_key === member.member_did_key && m.revoked_at);
   const leftBehind = (why) => ({ ...RETIRED, warning: `aweb.messaging: ${why}; ${team.id} can show its workspace for a while` });
   const connected = steps.connect.state !== "unstarted";
+  /** What ends an agent that signs nothing itself: its own key is gone, or the team's key is elsewhere. */
+  const endedByKey = (what, why) => stuck("seat_member", `this agent is a member of ${team.id}, certificate ${certificate}, and ${what} (${why}); the home is kept. To end it, ${endIt(certificate)}, then ${again}`);
+  const KEY_GONE = "its key is gone from the home, so it cannot leave by itself";
 
   const keyless = !existsSync(join(home, SEAT_HOME)), elsewhere = !founder && !keyHolder && !hosted;
   if (elsewhere || (keyless && (hosted || keyHolder || connected))) {
@@ -309,7 +324,7 @@ function undo(receipt, home, env, run, now, sleep, program) {
     const list = teamList(receipt, run);
     if (hasEnded(list)) return RETIRED;
     const why = answer?.json?.error?.message ?? list.why ?? "the team's registry does not show it as revoked";
-    return stuck("seat_member", `this agent is a member of ${team.id}, certificate ${certificate}, and ${elsewhere ? "this retire has no founder home to remove it with" : "its key is gone from the home, so it cannot leave by itself"} (${why}); the home is kept. To end it, ${endIt(certificate)}, then ${again}`);
+    return endedByKey(elsewhere ? "this retire has no founder home to remove it with" : KEY_GONE, why);
   }
 
   if (!hosted && connected) {
@@ -336,6 +351,8 @@ function undo(receipt, home, env, run, now, sleep, program) {
       return { ...RETIRED, ...(answer.json.member_key_gone === true
         ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) };
     }
+    // The key holder acts on what the agent signed, and nothing can sign that now.
+    if (release?.code === "retired_key_holder_required" && answer.json.member_key_gone === true) return endedByKey(KEY_GONE, "ending it needs the team's key");
     const next = release?.next_step || answer.json?.error?.message || "exact workspace cleanup and revocation were not confirmed";
     return incomplete("seat_workspace_unsettled", `${next}; the home and its retirement evidence are kept`);
   }
@@ -363,6 +380,7 @@ function undo(receipt, home, env, run, now, sleep, program) {
   // A leave that is refused or not answered: somebody else can have ended the member.
   if (leave && result?.status !== "pending" && hasEnded(teamList(receipt, run))) return RETIRED;
   const said = result?.error?.message;
+  if (keyHolder && !existsSync(join(home, SEAT_HOME, "signing.key"))) return endedByKey(KEY_GONE, said ?? "the leave was not signed");
   const why = said || (result?.status === "pending" ? "the team's service has recorded the leave and revocation is pending" : "the exact certificate revocation was not confirmed");
   return { ...incomplete("seat_member", `aweb id team ${leave ? "leave" : "remove-member"}: ${why}; the home is kept`),
     ...(keyHolder && said ? { refusal: said } : {}) };

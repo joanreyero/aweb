@@ -6,7 +6,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SEAT_HOME, STEPS, artifactRefs, initialReceipt, withStep } from "../oats-package/capabilities/aweb-messaging/lib/receipt.mjs";
@@ -678,6 +678,100 @@ test("the key of an agent whose team's key is elsewhere is gone: the registry sh
     assert.deepEqual([kept.ran, kept.meta.reason], [[list()], "seat_member"], what);
     assert.match(kept.refusal, new RegExp(`To end it, run .aweb id team remove-member .*--cert-id ${CERTIFICATE}`), what);
   }
+});
+
+// ---- the team's key moved to another computer ----
+
+/** A founder's home on this computer, with what is left there of the team's key: "held", "moved", or another state. */
+function founderHome(h, state) {
+  const root = join(h, "..", `founder-${state.replaceAll(" ", "-")}`), keys = join(root, "team-keys", "acme.example"), file = join(keys, "main.key");
+  if (state === "no folder at all") return root;
+  mkdirSync(keys, { recursive: true });
+  // Other keys that it keeps are no key of this team.
+  writeFileSync(join(keys, "crew.key"), "invented");
+  if (state === "held") writeFileSync(file, "invented");
+  if (state === "a link that leads nowhere") symlinkSync(join(root, "gone"), file);
+  if (state === "not confirmed yet") writeFileSync(`${file}.unconfirmed`, "invented");
+  if (state === "a file in the place of its folder") { rmSync(keys, { recursive: true }); writeFileSync(keys, ""); }
+  return root;
+}
+const MAIN = { id: "main:acme.example", name: "main" };
+const ofMain = (argv) => { const { status, json } = nativeSuccess(argv); return { status, json: { ...json, ...(json.team_id ? { team_id: MAIN.id } : {}), ...(json.release ? { release: { ...json.release, team_id: MAIN.id } } : {}) } }; };
+const inMain = (rows, other = ofMain) => (argv) => argv.includes("members") ? { status: 0, json: { team_id: MAIN.id, members: [{ ...PERSON, team_id: MAIN.id }, ...rows.map((m) => ({ ...m, team_id: MAIN.id }))] } } : other(argv);
+const letInBy = (founder) => ({ OATS_SETTINGS: JSON.stringify({ team_founder_home: founder }) });
+const MAIN_LIST = ["/pair/aweb", "id", "team", "members", "--team-id", MAIN.id, "--include-revoked", "--json"];
+const mainLeaves = (h) => ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "main", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", BASE, "--key-holder", "--json"];
+const mainRemoves = (founder) => ["/pair/aweb", "id", "team", "remove-member", "--team", "main", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--founder-home", founder, "--json"];
+
+test("an agent that a founder's home let in leaves through the team's key holder once that home has no key of the team, and as before while it has", (t) => {
+  for (const state of ["moved", "no folder at all"]) {
+    const h = home(t), env = letInBy(founderHome(h, state));
+    const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: ofMain });
+    assert.deepEqual([connected.ran, connected.meta], [[deregister(h), exactRetire(h, "--key-holder")], { retired: true }], state);
+    const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: ofMain });
+    assert.deepEqual([admitted.ran, admitted.meta], [[mainLeaves(h)], { retired: true }], state);
+  }
+  // Only a key that is not there is a key that moved: one that cannot be read, or looked for, stays with the client.
+  for (const state of ["held", "a link that leads nowhere", "not confirmed yet", "a file in the place of its folder"]) {
+    const h = home(t), founder = founderHome(h, state), env = letInBy(founder);
+    const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: ofMain });
+    assert.deepEqual([connected.ran, connected.meta], [[deregister(h), exactRetire(h, "--founder-home", founder)], { retired: true }], state);
+    const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: ofMain });
+    assert.deepEqual([admitted.ran, admitted.meta], [[mainRemoves(founder)], { retired: true }], state);
+    const refused = retire(h, startedSeat(h, "admit", MAIN), { env, answer: () => ({ status: 2, json: { error: { message: "the key cannot be used" } } }) });
+    assert.deepEqual([refused.ran, refused.meta.reason], [[mainRemoves(founder)], "seat_member"], state);
+  }
+  // The founding itself keeps the admin team's key, in another file, and no key holder answers for that team.
+  const h = home(t), founder = founderHome(h, "moved");
+  assert.deepEqual(retire(h, startedSeat(h, "wake"), { env: letInBy(founder) }).ran, [deregister(h), exactRetire(h, "--founder-home", founder)]);
+});
+
+test("the key holder does not answer, or refuses: the home of an agent whose team's key moved is kept, with what it said", (t) => {
+  const h = home(t), env = letInBy(founderHome(h, "moved")), waiting = "Waiting for Ada's computer to take this agent off main. Retire the agent again when it is on.";
+  const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: (argv) => argv.includes("delete") ? { status: 1, json: { release: { outcome: "pending", code: "retired_key_holder_required", next_step: waiting } } } : ofMain(argv) });
+  assert.deepEqual([connected.ran.length, connected.meta], [2, { retired: false, reason: "seat_workspace_unsettled" }]);
+  assert.match(connected.warning, /Waiting for Ada's computer.*the home and its retirement evidence are kept/);
+  writeFileSync(join(h, SEAT_HOME, "signing.key"), "invented");
+  const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: inMain([member()], () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: waiting } } })) });
+  assert.deepEqual([admitted.ran, admitted.meta, admitted.refusal], [[mainLeaves(h), MAIN_LIST], { retired: false, reason: "seat_member" }, waiting]);
+});
+
+test("a founder's home that was asked and has no key of the team any more: nobody is asked to let the agent in, and the registry says what came of it", (t) => {
+  const h = home(t), { asked } = askedSeat(h, { ...MAIN, admission: "handoff" }), founder = founderHome(h, "moved"), env = letInBy(founder);
+  const young = retire(h, asked, { env, answer: inMain([]) });
+  assert.deepEqual([young.ran, young.meta], [[], { retired: false, reason: "seat_admission_unsettled" }]);
+  assert.ok(young.refusal.includes(`(${founder} was asked, and no longer holds the team's key); the home is kept`) && young.refusal.endsWith("run `aweb retire dev-1` again in 10 minutes, when the team's registry can say it"), young.refusal);
+  longAgo(h);
+  const others = member({ certificate_id: "22222222-2222-4222-8222-222222222222", member_did_key: "did:key:z6MkOther" });
+  const never = retire(h, asked, { env, answer: inMain([others]) });
+  assert.deepEqual([never.ran, never.meta], [[MAIN_LIST], { retired: true }]);
+  const joined = retire(h, asked, { env, answer: inMain([others, member()]) });
+  assert.deepEqual([joined.ran, joined.meta], [[MAIN_LIST, mainLeaves(h)], { retired: true }]);
+  const silent = retire(h, asked, { env, answer: () => NO_LIST["an error"] });
+  assert.deepEqual([silent.ran, silent.meta.reason], [[MAIN_LIST], "seat_admission_unsettled"]);
+  assert.match(silent.refusal, /the team's registry gave no answer: the registry cannot be reached/);
+});
+
+test("an agent without its own key cannot ask the key holder: the answer names the command for the home that has the team's key", (t) => {
+  const command = new RegExp(`its key is gone from the home, so it cannot leave by itself.*the home is kept. To end it, run .aweb id team remove-member --team main --namespace acme.example --cert-id ${CERTIFICATE} --founder-home <the home with the team's key>., then run .aweb retire dev-1. again$`);
+  const h = home(t), env = letInBy(founderHome(h, "moved"));
+  // The client found no key to sign with; and it says so in both of its ways.
+  const unsigned = (argv) => argv.includes("delete") ? { status: 1, json: { member_key_gone: true, release: { outcome: "pending", code: "retired_key_holder_required", next_step: "Retain this identity home" } } }
+    : { status: 1, json: { error: { message: "read signing.key: no such file" } } };
+  const connected = retire(h, startedSeat(h, "connect", MAIN), { env, answer: unsigned });
+  assert.deepEqual([connected.ran, connected.meta.reason], [[exactRetire(h, "--key-holder")], "seat_member"]);
+  assert.match(connected.refusal, command);
+  const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: inMain([member()], unsigned) });
+  assert.deepEqual([admitted.ran, admitted.meta.reason], [[mainLeaves(h), MAIN_LIST], "seat_member"]);
+  assert.match(admitted.refusal, command);
+  // The whole seat is gone from the home.
+  const done = startedSeat(h, "connect", MAIN);
+  rmSync(join(h, SEAT_HOME), { recursive: true });
+  const kept = retire(h, done, { env, answer: inMain([member()]) });
+  assert.deepEqual([kept.ran, kept.meta.reason], [[MAIN_LIST], "seat_member"]);
+  assert.match(kept.refusal, command);
+  const ended = retire(h, done, { env, answer: inMain([member({ revoked_at: "2026-01-02T03:04:05Z" })]) });
+  assert.deepEqual([ended.ran, ended.meta], [[MAIN_LIST], { retired: true }]);
 });
 
 test("a seat home with no started step is an incomplete cleanup", (t) => {
