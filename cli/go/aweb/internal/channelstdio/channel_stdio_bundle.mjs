@@ -12393,7 +12393,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir2(dirname3(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -12412,7 +12411,7 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }

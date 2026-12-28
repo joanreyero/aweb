@@ -326,7 +326,6 @@ export class DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save(): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const own = new Map(this.entries);
     // Node has no portable flock, so use a maintained atomic-directory lock
     // rather than a bespoke stale-lock protocol. A healthy owner heartbeats at
     // 10s and remains live beyond the 30s stale threshold. Each competing save,
@@ -349,7 +348,9 @@ export class DeliveryStore {
     });
     try {
       const merged = await DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      // What is here now, and no copy from before: another save of this store may
+      // end meanwhile, and what is marked while this one waits is not lost with it.
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === undefined || value > existing) merged.set(key, value);
       }
