@@ -254,6 +254,8 @@ registration, which names no client.
   read by the new client, the client is not the bytes its digest pins, or the
   running build has no client: the plan names `aweb.messaging` in `kept`, with
   the reason, and the rest applies. The agent starts with the client it had.
+  When nothing else moves, `aweb refresh` ends with an error that has the
+  reason and says that nothing moved (`refresh_client_stays`).
   A package downgrade is refused whole, as before (`E_UPGRADE_DOWNGRADE`).
 - **A check that fails in the apply rolls the move back whole.** The kernel
   answers `E_UPGRADE_REFUSED` with `details.capability`, `details.phase:
@@ -298,8 +300,12 @@ nothing new does nothing.
   that no longer holds, each that changed (it was, it is now), each new one, and
   each skill that is new, changed or gone, with its path. The bridge puts it at
   the top of that turn ([The stream form](aweb-messaging.md#the-stream-form)).
-  It wakes no agent. A change of more than about 8,000 tokens names its parts
-  only, and tells the agent to read them in its home.
+  It wakes no agent that rests; only a restart that ended a background command
+  gives one turn ([The quiet restart](#the-quiet-restart)). An agent that only
+  its own timers and commands wake gets no turn from the bridge, so the notice
+  has one turn of its own when such a turn of the agent ends and nothing else
+  waits. A change of more than about 8,000 tokens names its parts only, and
+  tells the agent to read them in its home.
 - **Only the kernel's own text is told.** The kernel keeps what it last rendered
   (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
   and the skills as they are now: the agent can write there, and a text that it
@@ -318,7 +324,9 @@ nothing new does nothing.
   baseline as it is. A renewed home counts as changed since its spawn, and its
   retire keeps a recovery copy.
 - **There is no undo.** To go back, take the change of the rules back and run
-  it again. A renewal also ends the undo of the home's last upgrade.
+  it again. A renewal also ends the undo of the home's last upgrade: a plan of an
+  upgrade says that there is one (`undoable`), and the renewal's row that it is
+  gone (`undo: "gone"`).
 - **An agent whose soul is from a package** gets the new rules of its member
   capabilities too; the soul itself stays at its recorded commit. When the
   workspace no longer offers that soul, they cannot move, and the agent is
@@ -327,7 +335,7 @@ nothing new does nothing.
   `sources unreachable: …`, and the next run catches up.
 
 The answer names each agent, `{status, code?, behind?, agents: [{agent, status,
-reason?, told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed`
+reason?, told?, restart?, respawn?, undo?}]}`. `status` is `done`, `nothing` or `failed`
 (for one agent or more: the others are done, and the exit status is 1). An agent's
 is `renewed`, `current`, `behind` or `failed`. `behind` counts the agents with that
 status. They do not fail a run over every agent, because no next run mends them; a
@@ -383,8 +391,10 @@ next turn. The others:
 `aweb refresh --when-quiet` restarts, with their conversations, only the agents
 that need a restart, one after the other, each when it is due:
 
-- it did nothing for an hour, and it waits for no timer and no background
-  command of its own, which a restart would end;
+- it did nothing for an hour, and it waits for nothing of its own that a restart
+  would end (a background command, a wake-up) or can lose (a timer for one time,
+  whose time can pass while no program runs). A timer that comes again and again
+  is no reason to wait: it comes back with the conversation;
 - or it has needed the restart for 24 hours, and is between two turns.
 
 When `old client` is its only reason, an agent is due only 24 hours after its last
@@ -425,12 +435,34 @@ and Claude gets the bridge's rules for that only at a start.
   the agent is stopped, and a plain `aweb start` would begin an empty
   conversation there. It waits for the restart's end, two minutes at most.
 - **The agent is told** at its next turn that its program was started again,
-  when, and that its timers and background commands ended. A quiet agent gets
-  no turn for it (`oats start --continue --no-turn`). One that can have had a
-  timer or a background command gets a turn, so that it can start it again.
+  when, that its background commands, monitors and wake-up (`ScheduleWakeup`)
+  ended, and that its timers of `CronCreate` came back, so that it does not start
+  them a second time. When what ran the agent knows what ended (the stream bridge
+  does), the notice names it, ten lines at most: what each is, a wake-up's time,
+  and the first 80 characters of its prompt or of the command's description. A
+  timer for one time whose time passed before it could run did not come back, and
+  is named too. These are the agent's own words, so they stand in
+  quotes, on one line, and the notice says that they are no rule. What a restart
+  ended before the agent was told is in the notice too. A quiet agent gets
+  no turn for it (`oats start --continue --no-turn`). One that can have waited for
+  something of its own gets a turn, so that it can start it again. After a restart
+  by hand, an agent at rest whose background command ended gets one turn too.
 - **A restart that was killed** after the stop, or whose new program died, is
   finished by the next run: the hold stays in the home until a run finds the
-  program alive. A stop by hand ends it.
+  program alive. A stop with the host (`oats host run`) changes nothing of that.
+- **A program that does not end** at the restart's stop is left as it is:
+  nothing is moved, and nothing is started beside it. The run says which program
+  runs on. When it ends late, a next run starts the agent.
+- **Somebody's stop always holds.** While the hold is in the home, only the
+  restart may stop the agent and start it again (`--for-restart` on `oats stop`
+  and `oats start --continue`, which nothing else passes). Anybody else's stop
+  removes the hold, and with that the restart is over: its own next stop or start
+  is refused (`E_RESTART_ENDED`), also when the agent was started again meanwhile.
+  The agent is left as it is, its row says `somebody stopped it`, and the run goes
+  on with the next agent. A stop that comes while a command of the restart works
+  on the agent is refused (`E_LIFECYCLE_BUSY`), and ends the restart all the same.
+  Only when that command is the restart's start can the agent still come up: stop
+  it again then.
 - **A program that does not start stops no other agent.** The new program must
   live for some seconds before the next agent is stopped. When it does not, the
   run stops nobody else, and the next run first starts that one again. While it
@@ -438,7 +470,8 @@ and Claude gets the bridge's rules for that only at a start.
   to run now, `aweb stop <agent>` ends its restart, and the others go on.
 
 `oats instance rest (<instance> | --running)` only says which agents need a
-restart, which are due, and why the others are not.
+restart, which are due, and why the others are not. Asked of one agent that does
+not run, and that no restart brings back, it says `staysStopped: true`.
 
 ## The move to the oats-project organisation
 

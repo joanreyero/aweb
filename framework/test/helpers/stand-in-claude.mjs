@@ -21,6 +21,8 @@
 // `{ works: <words> }` is a command of the turn's work, one line in the file `work` for each run: a turn runs
 // it when its message does not have those words, which tell an agent that it ran already.
 // `{ answers: <text> }` runs the command of the turn's message that sends the reply, with that text.
+// `{ onTerm: <line> }`: a SIGTERM ends Claude after that line of its own, as Claude Code 2.1.355 says that its
+// background commands ended (seen on 28 December 2026).
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
@@ -81,6 +83,7 @@ const run = async (steps) => {
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
     else if (step.until) for (let i = 0; i < 6000 && !existsSync(dir + "/" + step.until); i++) await sleep(10);
     else if (step.hold) { rests(true); while (!term) await sleep(10); rests(false); }
+    else if (step.onTerm) process.on("SIGTERM", () => { out(step.onTerm); setTimeout(() => process.exit(143), 50); });
     else if ("fails" in step) failed = step.fails === true ? "server_error" : step.fails;
     else if (step.works) { if (!last.includes(step.works)) appendFileSync(dir + "/work", "ran\\n"); }
     else if (step.answers) {
