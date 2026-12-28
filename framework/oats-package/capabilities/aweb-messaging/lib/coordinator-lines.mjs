@@ -112,9 +112,10 @@ export class CoordinatorLines {
   woke() { this.#woke = new Set(questionsOf(this.#answer)); }
   /** Asked while no turn runs or waits: whether the lines have a turn of their own now. It counts from the end of
    *  the last turn that the bridge gave, with a result or not, and from the bridge's start. So there is at most one such turn in
-   *  LINES_REST_MS, whatever becomes of it, and with no line there is none. */
+   *  LINES_REST_MS, whatever becomes of it, and with no line there is none. While the channel cannot be read, nobody
+   *  knows that: it is asked again when it can. */
   rested() {
-    if (this.#now() - this.#restsSince < LINES_REST_MS) return false;
+    if (this.#failed || this.#now() - this.#restsSince < LINES_REST_MS) return false;
     this.#restsSince = this.#now();
     return this.take() !== null;
   }

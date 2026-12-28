@@ -118,6 +118,19 @@ test("lines wait for the next turn until 55 minutes passed since the last one en
   assert.equal(lines.rested(), true);
 });
 
+test("a channel that cannot be read when the 55 minutes are over puts its lines off only until it can be read", async (t) => {
+  const { lines, runs, clock, answered, post } = await rested(t);
+  post();
+  clock.now = LINES_REST_MS;
+  lines.read();
+  await runs.at(-1).answer({ ok: false, stdout: "", diagnostic: "no answer in 60 s" });
+  assert.equal(lines.rested(), false);
+  clock.now += RETRY[0];
+  lines.read();
+  await answered([UPDATE]);
+  assert.equal(lines.rested(), true);
+});
+
 test("many lines over a day start one turn in 55 minutes at most, and each line has its turn within 55 minutes; a restart starts none before its first 55", async (t) => {
   const MINUTE = 60_000, DAY = 24 * 60 * MINUTE, RESTART = 710 * MINUTE;
   let c = await rested(t), unread = [], start = 0;
