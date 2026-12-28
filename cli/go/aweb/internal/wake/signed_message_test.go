@@ -176,3 +176,99 @@ func TestBundledHoldsASenderWhoseRowNamesNoKey(t *testing.T) {
 	// Not the status: it can still be that of the job that held the message.
 	waitForCond(t, "the read mark of the message that was shown", func() bool { return acks.Load() == 1 })
 }
+
+// olderServerWake is a worker on a server older than the member key, with one
+// unread mail of bob's. The member row names no key until the server is upgraded.
+// Its roster names the key, which is not enough: the roster says nothing of the
+// standing of the member's certificate.
+type olderServerWake struct {
+	child                    *ChannelCoreChild
+	binding                  ReceiveIdentity
+	inputPath, deliveredPath string
+	upgraded                 atomic.Bool
+	acks                     atomic.Int32
+}
+
+func startOnOlderServer(t *testing.T) *olderServerWake {
+	t.Helper()
+	root := t.TempDir()
+	store, _ := NewStore(filepath.Join(root, "state"))
+	wake := &olderServerWake{inputPath: filepath.Join(root, "input.txt")}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			wake.acks.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/agents/by-") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/v1/agents" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "agents": []map[string]any{{
+				"alias": "bob", "did_key": awid.ComputeDIDKey(wakeSenderKey.Public().(ed25519.PublicKey)), "identity_scope": "local",
+			}}})
+			return
+		}
+		message := signedWakeMessage(t, "mail", map[string]any{"message_id": "older-mail", "from_alias": "bob", "body": "from an older server", "created_at": "2026-01-01T00:00:00Z"})
+		if !wake.upgraded.Load() {
+			row := message["sender_membership"].(map[string]any)
+			delete(row, "member_did_key")
+			delete(row, "member_alias")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{message}})
+	}))
+	t.Cleanup(server.Close)
+	reg := Registration{Home: root, IdentityHome: writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"}), Delivery: DeliverySession}
+	wake.binding, wake.deliveredPath = reg.ReceiveBindings()[0], deliveredIDsPath(t, store, reg)
+	wake.child = NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), Framework: frameworktest.Write(t, writeFakeOATS(t, root, wake.inputPath)), AWCommand: writeFakeAW(t, root, "")})
+	t.Cleanup(wake.child.Stop)
+	waitForStatus(t, wake.child, func(st ChannelCoreStatus) bool { return st.Running })
+	return wake
+}
+
+// offer gives the worker the mail's event, and returns when the worker is done
+// with it. It goes by the event's own receipt: the status has only the last stage
+// of any work on a message, and the worker also tries a held one by itself.
+func (wake *olderServerWake) offer(t *testing.T) {
+	t.Helper()
+	done := make(chan bool, 1)
+	wake.child.offerWithReceipt(wake.binding, awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "older-mail"}, wakeDelivery{ctx: context.Background(), finish: func(applied bool) { done <- applied }})
+	select {
+	case applied := <-done:
+		if !applied {
+			t.Fatalf("the event was not applied; status: %+v", wake.child.Status())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the worker was not done with the event in 5 s; status: %+v", wake.child.Status())
+	}
+}
+
+// checkHeld checks that the mail is in the record of what is held and nowhere
+// else: the agent was not given it, and it is unread.
+func (wake *olderServerWake) checkHeld(t *testing.T) {
+	t.Helper()
+	typed, _ := os.ReadFile(wake.inputPath)
+	record, _ := os.ReadFile(wake.deliveredPath)
+	if acks := wake.acks.Load(); acks != 0 || strings.Contains(string(typed), "from an older server") || strings.Count(string(record), "older-mail") != 1 || strings.Count(string(record), "held:[") != 1 {
+		t.Fatalf("the mail is not held: acknowledged %d times; typed %q; record: %s", acks, typed, record)
+	}
+}
+
+// The message stays held when its event comes again, and comes with its event when
+// the row names the key: it is shown one time and acknowledged one time. All of it
+// is before the worker's first round (ROUND_MS after its start), so only the events
+// bring the mail.
+func TestBundledShowsAHeldMessageOnceWhenItsRowNamesTheKey(t *testing.T) {
+	wake := startOnOlderServer(t)
+	for range 2 {
+		wake.offer(t)
+		wake.checkHeld(t)
+	}
+	wake.upgraded.Store(true)
+	wake.offer(t)
+	typed, _ := os.ReadFile(wake.inputPath)
+	if acks, shown := wake.acks.Load(), strings.Count(string(typed), "from an older server"); acks != 1 || shown != 1 {
+		t.Fatalf("the verified message was acknowledged %d times and shown %d times; typed %q", acks, shown, typed)
+	}
+}

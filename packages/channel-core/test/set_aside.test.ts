@@ -123,7 +123,7 @@ test("the agent is told once, the two apart, and again only when it starts anew,
 });
 
 /** The loop with a side, at a service that keeps what is unread. */
-async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; failSave?: boolean; failAck?: number; unreadMore?: number; replay?: boolean; events?: string[]; lines?: string[] }) {
+async function loop(messages: Array<Record<string, any>>, given: { status: (id: string, tries: number) => string; meanwhile?: (unread: Set<string>) => void; until: (state: { shown: string[]; asked: Map<string, number>; held: number }) => boolean; slowSave?: number; steps?: number; failSave?: boolean; failAck?: number; unreadMore?: number; replay?: boolean; beside?: boolean; events?: string[]; lines?: string[] }) {
   const path = join(await mkdtemp(join(tmpdir(), "set-aside-")), "delivered.json"), store = await DeliveryStore.load(path), save = store.save.bind(store);
   let saves = 0;
   store.save = async () => { if (saves === 0 && given.failSave) { saves++; throw new Error("disk full"); } if (saves++ === 0 && given.slowSave) await new Promise((resolve) => setTimeout(resolve, given.slowSave)); await save(); };
@@ -146,12 +146,12 @@ async function loop(messages: Array<Record<string, any>>, given: { status: (id: 
   async function* events(): AsyncGenerator<AgentEvent> {
     for (const { message_id, session_id } of messages) if (given.events?.includes(message_id) ?? true) yield (session_id ? { type: "chat_message", message_id, session_id } : { type: "mail_message", message_id }) as AgentEvent;
     if (given.replay) yield { type: "mail_message", message_id: messages[0].message_id } as AgentEvent;
-    for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
+    for (let i = 0; i < (given.steps ?? 100); i++) { await new Promise((resolve) => setTimeout(resolve, 5)); if (i === 5) given.meanwhile?.(unread); if (given.beside && asked.get("m0") === 2) { given.beside = false; yield (messages[0].session_id ? { type: "chat_message", message_id: "m0", session_id: messages[0].session_id } : { type: "mail_message", message_id: "m0" }) as AgentEvent; } if (given.until({ shown, asked, held: store.heldKeys().length })) return; }
   }
   const applied: boolean[] = [];
   await consumeAgentEvents({ client, trust, pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store,
     self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
-    onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") shown.push(meta.message_id); else given.lines?.push(content); } } as never, new Set(), events(), () => {},
+    onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") { if (given.beside !== undefined) await new Promise((resolve) => setTimeout(resolve, 300)); shown.push(meta.message_id); } else given.lines?.push(content); } } as never, new Set(), events(), () => {},
     { track: (delivery: Promise<boolean>) => { void delivery.then((ok) => applied.push(ok)); } });
   return { shown, marked, asked, applied, record: await readFile(path, "utf8").catch(() => "") };
 }
@@ -170,6 +170,21 @@ test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] 
   expect(shown).toEqual(["m0"]);
   expect(marked).toEqual(["m0"]);
   expect(record).not.toContain("held:");
+});
+
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s whose event comes again while the worker's own try shows it is shown once", async (_, more) => {
+  const { shown, applied, record } = await loop([row("m0", more)], { status: (_id, tries) => (tries < 2 ? "verification_stale" : "verified"), beside: true, steps: 3_000, until: ({ shown, held }) => shown.length > 0 && held === 0 });
+  expect(applied).toEqual([true, true]);
+  expect(shown).toEqual(["m0"]);
+  expect(record).not.toContain("held:");
+});
+
+test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s whose sender still cannot be checked stays held at each try", async (_, more) => {
+  const { shown, asked, marked, record } = await loop([row("m0", more)], { status: () => "verification_stale", steps: 3_000, until: ({ asked }) => (asked.get("m0") ?? 0) > 3 });
+  expect(asked.get("m0")).toBeGreaterThan(3);
+  expect(shown).toEqual([]);
+  expect(marked).toEqual([]);
+  expect(record).toMatch(/held:\[[^\n]*m0/);
 });
 
 test.each([["mail", {}], ["chat", { session_id: "s1", conversation_id: "s1" }]] as const)("a %s that the agent reads itself is not shown again, nor kept", async (_, more) => {
