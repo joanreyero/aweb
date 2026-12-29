@@ -92,8 +92,8 @@ type teamKeyHolder struct {
 	report   func(wake.KeyHolderStatus)
 	state    wake.KeyHolderStatus
 	services map[string]heldService
-	// lasting is each failure that is not over, by the team or the founder home
-	// it is of, "" for the list of the teams (say).
+	// lasting is each failure that is not over, by what it is of: a team, a
+	// founder home or heldTeamsList (say).
 	lasting map[string]lastingFault
 	// left is when it left the answer to a request to another holder, by the
 	// signed request (sayLeft).
@@ -114,12 +114,17 @@ type lastingFault struct {
 	at   time.Time
 }
 
+// heldTeamsList is what a failure to read which teams' keys this computer
+// holds is of.
+const heldTeamsList = "the list of teams:"
+
 // holderPause is how long a holder leaves a team alone after its service or
 // registry failed it, and until when.
 type holderPause struct {
 	length time.Duration
 	until  time.Time
-	// err is what failed an invitation or its issuer (carryOutInvitations).
+	// err is what failed an invitation or its issuer when it was last asked
+	// (carryOutInvitations).
 	err error
 }
 
@@ -199,8 +204,8 @@ func (h *teamKeyHolder) announce() {
 }
 
 func (h *teamKeyHolder) answerAll(ctx context.Context) {
-	teams, err := orgcreate.HeldTeams(chosenFounding())
-	h.say("", err)
+	teams, unread := orgcreate.HeldTeams(chosenFounding())
+	h.say(heldTeamsList, unread)
 	if set := teamServerSetAt(); !set.Equal(h.serverSet) {
 		h.serverSet = set
 		clear(h.faults)
@@ -226,17 +231,20 @@ func (h *teamKeyHolder) answerAll(ctx context.Context) {
 		}
 		h.faults[team.TeamID] = pause.longer()
 	}
-	asked := map[string]bool{"": true}
+	held := map[string]bool{heldTeamsList: true}
 	for _, team := range teams {
-		asked[team.TeamID] = true
-		if !asked[team.Home] {
-			asked[team.Home] = true
+		held[team.TeamID] = true
+		if !held[team.Home] {
+			held[team.Home] = true
 			h.say(team.Home, h.carryOutInvitations(ctx, team.Home))
 		}
 	}
+	if unread != nil {
+		return // a list that was not read says of no team that it is gone
+	}
 	// What this computer holds no more cannot fail.
 	for of := range h.lasting {
-		if !asked[of] {
+		if !held[of] {
 			h.say(of, nil)
 		}
 	}
@@ -266,9 +274,9 @@ func teamServerSetAt() time.Time {
 	return info.ModTime()
 }
 
-// say logs err, the failure of a team, a founder home or, for "", the list of
-// the teams: once for as long as it lasts, and once when it is over, which a
-// nil err says. The state's last error is the latest that is not over.
+// say logs err, the failure of a team, a founder home or heldTeamsList: once
+// for as long as it lasts with the same words, and once when it is over, which
+// a nil err says. The state's last error is the latest that is not over.
 func (h *teamKeyHolder) say(of string, err error) {
 	last, failed := h.lasting[of]
 	switch {
@@ -276,7 +284,7 @@ func (h *teamKeyHolder) say(of string, err error) {
 		return
 	case err == nil:
 		delete(h.lasting, of)
-		h.logf("key holder: %s", strings.TrimSpace(of+" the last error is over"))
+		h.logf("key holder: %s the last error is over", of)
 	default:
 		h.lasting[of] = lastingFault{text: err.Error(), at: time.Now().UTC()}
 		h.logf("key holder: %s %s", of, err)
@@ -284,7 +292,7 @@ func (h *teamKeyHolder) say(of string, err error) {
 	h.state.LastError, h.state.LastErrorAt = "", time.Time{}
 	for of, fault := range h.lasting {
 		if fault.at.After(h.state.LastErrorAt) {
-			h.state.LastError, h.state.LastErrorAt = strings.TrimSpace(of+" "+fault.text), fault.at
+			h.state.LastError, h.state.LastErrorAt = of+" "+fault.text, fault.at
 		}
 	}
 	h.publish()

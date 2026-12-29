@@ -802,6 +802,108 @@ func TestKeyHolderSaysWhenAnErrorIsOver(t *testing.T) {
 	}
 }
 
+// An error lasts until what it is of is asked again without one: a round that
+// does not ask says nothing of it.
+func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
+	const team, issuer = "main:a.example", "https://issuer.example"
+	gone := errors.New("no answer from the issuer")
+	// start is a holder that never asks a server, and what it logged.
+	start := func(t *testing.T) (*teamKeyHolder, *[]string) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv(standinghome.EnvVar, "")
+		t.Setenv("AWEB_IDENTITY_HOME", "")
+		var logged []string
+		return newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }), &logged
+	}
+	over := func(logged []string) (n int) {
+		for _, line := range logged {
+			if strings.HasSuffix(line, "is over") {
+				n++
+			}
+		}
+		return n
+	}
+	invites := func(t *testing.T, home, id string, ends time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		a := inviteAdmission{InvitationID: id, Issuer: issuer, Domain: "a.example", TeamID: team, ExpiresAt: ends.UTC().Format(time.RFC3339), State: inviteAdmissionWaiting}
+		if err := a.keep(home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rests := func(h *teamKeyHolder, of string, err error) {
+		h.invited[of] = holderPause{length: keyHolderRests, until: time.Now().Add(keyHolderRests), err: err}
+	}
+
+	t.Run("the list of teams cannot be read for a round", func(t *testing.T) {
+		h, logged := start(t)
+		home, err := awconfig.PathInUserState(filepath.Join("founder", "a.example"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := filepath.Join(home, standinghome.TeamKeysDir, "a.example")
+		if err := os.MkdirAll(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		founding := filepath.Join(home, "founder.json")
+		for file, text := range map[string]string{founding: `{"completed":true,"domain":"a.example","registry":"https://127.0.0.1:9"}`, filepath.Join(keys, "main.key"): "no key"} {
+			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.answerAll(t.Context())
+		first := h.state
+		if !strings.HasPrefix(first.LastError, team+" ") {
+			t.Fatalf("with a bad key it holds %+v", first)
+		}
+		if err := errors.Join(os.Rename(founding, founding+".away"), os.Mkdir(founding, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		h.answerAll(t.Context())
+		if !strings.HasPrefix(h.state.LastError, heldTeamsList+" ") || over(*logged) != 0 {
+			t.Fatalf("with a list it could not read it holds %+v and said %q", h.state, *logged)
+		}
+		if err := errors.Join(os.Remove(founding), os.Rename(founding+".away", founding)); err != nil {
+			t.Fatal(err)
+		}
+		h.answerAll(t.Context())
+		if h.state.LastError != first.LastError || !h.state.LastErrorAt.Equal(first.LastErrorAt) || over(*logged) != 1 {
+			t.Fatalf("with the list read again it holds %+v, not %+v, and said %q", h.state, first, *logged)
+		}
+	})
+
+	t.Run("an issuer's rest is over and nobody asks it", func(t *testing.T) {
+		h, _ := start(t)
+		home := t.TempDir()
+		invites(t, home, "11111111-1111-4111-8111-111111111111", time.Now().Add(time.Hour))
+		rests(h, "11111111-1111-4111-8111-111111111111", nil)
+		h.invited[issuer] = holderPause{length: 2 * keyHolderAsks, until: time.Now(), err: gone}
+		if err := h.carryOutInvitations(t.Context(), home); err == nil || err.Error() != gone.Error() {
+			t.Fatalf("the round said %v, want %v", err, gone)
+		}
+	})
+
+	t.Run("an invitation that expired asks no issuer", func(t *testing.T) {
+		h, logged := start(t)
+		home := t.TempDir()
+		invites(t, home, "11111111-1111-4111-8111-111111111111", time.Now().Add(-time.Hour))
+		invites(t, home, "22222222-2222-4222-8222-222222222222", time.Now().Add(time.Hour))
+		rests(h, "22222222-2222-4222-8222-222222222222", nil)
+		h.invited[issuer] = holderPause{length: 2 * keyHolderAsks, until: time.Now(), err: gone}
+		for range 2 {
+			if err := h.carryOutInvitations(t.Context(), home); err == nil || err.Error() != gone.Error() {
+				t.Fatalf("the round said %v, want %v", err, gone)
+			}
+		}
+		if len(*logged) != 1 || !strings.Contains((*logged)[0], "the invitation expired") {
+			t.Fatalf("it said %q", *logged)
+		}
+	})
+}
+
 // A holder that finds no founding says so once as it starts, naming where it
 // looked, rather than polling nothing in silence.
 func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {

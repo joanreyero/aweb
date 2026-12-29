@@ -160,37 +160,24 @@ func teamToAdmitTo(ctx context.Context, p *personSelection, domain, team string,
 // for a team, once each is issued and has an address. The round that calls it
 // also answers the machines that wait for the team's key, so an issuer or a
 // registry that does not answer is waited for once, and then left alone for
-// every invitation of that issuer. What failed one is an error of each round
-// until it is asked again.
+// every invitation of that issuer. What failed an invitation or its issuer is
+// an error of each round until it is asked again.
 func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) error {
 	waiting, errs := waitingInviteAdmissions(home)
-	told := map[string]bool{}
 	for _, a := range waiting {
 		pause, away := h.invited[a.InvitationID], h.invited[a.Issuer]
-		now := time.Now()
-		rests, issuerRests := now.Before(pause.until), now.Before(away.until)
-		if rests {
-			errs = errors.Join(errs, pause.err)
-		}
-		if issuerRests && !told[a.Issuer] {
-			told[a.Issuer] = true
-			errs = errors.Join(errs, away.err)
-		}
-		if rests || issuerRests {
+		if now := time.Now(); now.Before(pause.until) || now.Before(away.until) {
 			continue
 		}
 		done, err := h.carryOut(ctx, home, a.InvitationID)
-		errs = errors.Join(errs, err)
 		// A request that got no answer, the issuer's or the registry's.
 		var unanswered *url.Error
 		if errors.As(err, &unanswered) {
-			told[a.Issuer] = true
 			away = away.longer()
-			away.err = err
-			h.invited[a.Issuer] = away
+			away.err, pause.err = err, nil
+			h.invited[a.Issuer], h.invited[a.InvitationID] = away, pause
 			continue
 		}
-		delete(h.invited, a.Issuer)
 		if done {
 			delete(h.invited, a.InvitationID)
 			continue
@@ -198,6 +185,15 @@ func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) er
 		pause = pause.longer()
 		pause.err = err
 		h.invited[a.InvitationID] = pause
+	}
+	told := map[string]bool{}
+	for _, a := range waiting {
+		for _, of := range []string{a.InvitationID, a.Issuer} {
+			if !told[of] {
+				told[of] = true
+				errs = errors.Join(errs, h.invited[of].err)
+			}
+		}
 	}
 	return errs
 }
@@ -238,6 +234,8 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 		return false, err
 	}
 	defer request.close()
+	// The issuer is asked again: what it failed before counts no more.
+	delete(h.invited, a.Issuer)
 	shown, err := showIssuanceInvitation(ctx, request, a.Issuer, a.InvitationID)
 	if err != nil {
 		return false, err

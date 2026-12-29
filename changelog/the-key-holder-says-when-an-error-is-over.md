@@ -1,0 +1,1 @@
+- The key holder says when an error is over: `aweb wake service status` and `key_holder.last_error` in `status.json` show its last error only while that lasts, and its log says once when it is over. Before, one lost call stayed there for as long as the service ran.
