@@ -557,8 +557,12 @@ func TestAPermanentRunReadsAndAnswersEncryptedMailAndChat(t *testing.T) {
 	if err := opens(*mail.Encrypted); err != nil {
 		t.Fatalf("the keeper opens the stored mail: %v", err)
 	}
+	made, err := time.Parse(time.RFC3339, mail.Encrypted.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	changed := *mail.Encrypted
-	changed.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	changed.CreatedAt = made.Add(time.Hour).UTC().Format(time.RFC3339)
 	if err := opens(changed); err == nil || !strings.Contains(err.Error(), "stored_message_mismatch") {
 		t.Errorf("the keeper given a changed envelope: %v", err)
 	}
