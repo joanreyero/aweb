@@ -160,12 +160,23 @@ func teamToAdmitTo(ctx context.Context, p *personSelection, domain, team string,
 // for a team, once each is issued and has an address. The round that calls it
 // also answers the machines that wait for the team's key, so an issuer or a
 // registry that does not answer is waited for once, and then left alone for
-// every invitation of that issuer.
+// every invitation of that issuer. What failed one is an error of each round
+// until it is asked again.
 func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) error {
 	waiting, errs := waitingInviteAdmissions(home)
+	told := map[string]bool{}
 	for _, a := range waiting {
 		pause, away := h.invited[a.InvitationID], h.invited[a.Issuer]
-		if now := time.Now(); now.Before(pause.until) || now.Before(away.until) {
+		now := time.Now()
+		rests, issuerRests := now.Before(pause.until), now.Before(away.until)
+		if rests {
+			errs = errors.Join(errs, pause.err)
+		}
+		if issuerRests && !told[a.Issuer] {
+			told[a.Issuer] = true
+			errs = errors.Join(errs, away.err)
+		}
+		if rests || issuerRests {
 			continue
 		}
 		done, err := h.carryOut(ctx, home, a.InvitationID)
@@ -173,7 +184,10 @@ func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) er
 		// A request that got no answer, the issuer's or the registry's.
 		var unanswered *url.Error
 		if errors.As(err, &unanswered) {
-			h.invited[a.Issuer] = away.longer()
+			told[a.Issuer] = true
+			away = away.longer()
+			away.err = err
+			h.invited[a.Issuer] = away
 			continue
 		}
 		delete(h.invited, a.Issuer)
@@ -181,7 +195,9 @@ func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) er
 			delete(h.invited, a.InvitationID)
 			continue
 		}
-		h.invited[a.InvitationID] = pause.longer()
+		pause = pause.longer()
+		pause.err = err
+		h.invited[a.InvitationID] = pause
 	}
 	return errs
 }

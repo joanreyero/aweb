@@ -119,6 +119,8 @@ type lastingFault struct {
 type holderPause struct {
 	length time.Duration
 	until  time.Time
+	// err is what failed an invitation or its issuer (carryOutInvitations).
+	err error
 }
 
 // longer is the pause after p: twice as long, up to keyHolderRests.
