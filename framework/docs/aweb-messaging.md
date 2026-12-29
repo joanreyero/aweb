@@ -28,7 +28,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
 | `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff`, `team_founder_home` and `team_key_holder`, or none, is refused |
-| `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
+| `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home`. Once that home holds no key of the team, a retire asks the team's key holder ([Retire](#retire)) |
 | `team_key_holder` | `true`, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
@@ -247,10 +247,10 @@ which holds the home shared while it opens. A home still held then stops the
 start with `seat_binding_unavailable`, admit `intended`.
 
 An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
-selected person's founder home is on this computer: that home admits the seat
-here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
-own-domain team, and the service's invitation for a hosted team. With
-`team_key_holder`, the machine requests admission for its seat, and a refusal
+selected person's founder home is on this computer and holds the team's key: that
+home admits the seat here, and no key holder is asked. Otherwise it uses
+`team_key_holder` for an own-domain team, and the service's invitation for a
+hosted team. With `team_key_holder`, the machine requests admission for its seat, and a refusal
 or unavailable holder ends the attempt through that route. The founder's
 computer keeps the local admission for now, so a start there needs no holder
 that answers.
@@ -1315,6 +1315,24 @@ that could not be sent is.
   request. Retire keeps the home on uncertain or pending outcomes. A retry
   with a confirmed cleanup receipt resumes revocation without a second
   delete.
+- **The team's key moved to another computer.** Retire ends an agent that a
+  founder home let in (`team_founder_home`) with the team's key in that home,
+  while the key is there. When that home holds no key of the team any more,
+  retire takes the way of an agent that the key holder let in: `--key-holder` in
+  the place of `--founder-home`, in all that follows. The key holder ends each
+  agent of the team that asks with its own key, whoever let it in, and no agent
+  can ask for another one.
+  - Only a key file that is not there counts as moved. One that cannot be read,
+    or that waits for the registry to confirm it (`.key.unconfirmed`), stays an
+    error of the founder home. The key of the team `admin` stays with the
+    founding, and no key holder answers for that team: its agents always end with
+    the founder home.
+  - The computer that has the key must run its key holder. While that one does
+    not answer, the home is kept, and the next retire asks again.
+  - A home that an earlier version made runs its own copy of this hook first,
+    which knows only the founder home. The client refuses that before it ends
+    anything, and the home is kept. Run `aweb retire` again: the second one runs
+    the installed hook, with this rule.
 - If connect began and its answer never came, retire runs it again with its
   own intent: the service has one workspace for a member, so this makes no
   second one, and the answer names the workspace to release. While no answer
@@ -1376,7 +1394,10 @@ that could not be sent is.
     home (`seat_admission_unreadable`). Any other answer keeps the home
     (`seat_admission_unsettled`) and starts the 10 minutes again. So a request
     that a holder never answers, or a certificate that a founder home signed and
-    never sent, ends at the registry.
+    never sent, ends at the registry. A founder home that no longer holds the
+    team's key is not asked again, and the key holder is not asked in its place:
+    it would let the agent in only to take it off again. The registry says what
+    came of the request, 10 minutes after the last retire.
   - **A request that was handed over as a file** (`team_admission_handoff`)
     has no end while the file is there. Retire keeps the home and names the
     file: remove it, and retire again 10 minutes later.
@@ -1388,8 +1409,9 @@ that could not be sent is.
 - A home can have lost a part of itself, when the removal of an earlier version
   stopped half-way. When what the receipt pins is gone, the registry says whether
   the agent is still a member. Without its key the agent cannot leave by itself:
-  the founder home removes the member, or the answer names the certificate and
-  the command (`seat_member`).
+  the founder home removes the member, or, when that home holds no key of the
+  team or the key holder let the agent in, the answer names the certificate and
+  the command for the home that has the team's key (`seat_member`).
 - A leave that the service or the key holder refuses is done when the registry
   shows the agent's own certificate as revoked: somebody else ended the member.
 - A step that fails keeps the home, and the next retire goes on:
