@@ -557,7 +557,7 @@ def key_holder_fields(status) -> dict:
 
 def check_key_holder(fields: dict, team: str, registry: str) -> None:
     """The founder's running wake service, as key_holder_fields keeps it: its key holder holds TEAM's key, read at
-    REGISTRY, and has logged no failure."""
+    REGISTRY, and reports no failure that lasts."""
     teams = [(t["team_id"], t["registry"]) for t in fields["teams"]]
     if (team, registry) not in teams or fields["last_error"]:
         raise Unexpected(

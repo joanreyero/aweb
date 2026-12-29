@@ -81,7 +81,8 @@ type KeyHolderStatus struct {
 	Teams []KeyHolderTeam `json:"teams"`
 	// None says why it holds no team's key, when it holds none.
 	None string `json:"none,omitempty"`
-	// LastError is the last failure it logged, and LastErrorAt when.
+	// LastError is the last failure it logged that is not over, and
+	// LastErrorAt when it logged it. Both are empty when none lasts.
 	LastError   string    `json:"last_error,omitempty"`
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
 }

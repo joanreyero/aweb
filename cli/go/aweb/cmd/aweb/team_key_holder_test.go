@@ -115,7 +115,7 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	if again, err := os.ReadFile(file + ".request"); err != nil || !bytes.Equal(again, asked) {
 		t.Fatalf("it asked anew: %v", err)
 	}
-	holder.said = map[string]string{}
+	holder.lasting = map[string]lastingFault{}
 	holder.answerAll(ctx)
 	admitted(w.askHolder(t, key, file), key)
 	admitted(w.askHolder(t, key, file), key)
@@ -445,11 +445,13 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 				failed()
 				silent.answerAll(ctx)
 				failed()
-				// A round with the silence alone.
+				// A round with the silence alone: the failure is over.
 				lock.Close()
 				silent.answerAll(ctx)
 				silent.answerAll(ctx)
-				failed()
+				if len(reported) != 2 || reported[1].LastError != "" || !reported[1].LastErrorAt.IsZero() || len(lines) != 3 || !strings.HasSuffix(lines[2], "the last error is over") {
+					t.Fatalf("after the failure it reported %+v and logged %q", reported, lines)
+				}
 				if undecided, err := secondHolder.answerTeam(ctx, second); err != nil || undecided != nil {
 					t.Fatalf("the copy: undecided %v, %v", undecided, err)
 				}
@@ -634,6 +636,13 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 		if len(reported) != 1 || !strings.HasPrefix(reported[0].LastError, w.binding.Team.ID+" ") || reported[0].LastErrorAt.IsZero() {
 			t.Fatalf("it reported %+v", reported)
 		}
+		// Until the service answers it again.
+		clear(failing.services)
+		clear(failing.faults)
+		failing.answerAll(ctx)
+		if len(reported) != 2 || reported[1].LastError != "" || !reported[1].LastErrorAt.IsZero() || len(logged) != 2 {
+			t.Fatalf("once the service answered it reported %+v and said %q", reported, logged)
+		}
 	})
 
 	t.Run("a holder says once, as it starts, which teams it holds and where", func(t *testing.T) {
@@ -746,6 +755,53 @@ func TestKeyHolderLeavesATeamWithNoServerAlone(t *testing.T) {
 	}
 }
 
+// The last error is the latest that is not over, and the holder says once when
+// one is over. A team that this computer holds no more has none.
+func TestKeyHolderSaysWhenAnErrorIsOver(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	var logged []string
+	var reported []wake.KeyHolderStatus
+	holder := newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+	refused, unreachable := errors.New("refused"), errors.New("unreachable")
+	for _, step := range []struct {
+		of        string
+		err       error
+		logs, has string
+	}{
+		{"main:a.example", nil, "", ""},
+		{"main:a.example", refused, "key holder: main:a.example refused", "main:a.example refused"},
+		{"main:a.example", refused, "", "main:a.example refused"},
+		{"main:b.example", unreachable, "key holder: main:b.example unreachable", "main:b.example unreachable"},
+		{"main:b.example", nil, "key holder: main:b.example the last error is over", "main:a.example refused"},
+		{"main:b.example", nil, "", "main:a.example refused"},
+		{"main:a.example", unreachable, "key holder: main:a.example unreachable", "main:a.example unreachable"},
+		{"main:a.example", nil, "key holder: main:a.example the last error is over", ""},
+		{"main:a.example", refused, "key holder: main:a.example refused", "main:a.example refused"},
+	} {
+		logged, reported = nil, nil
+		before := time.Now().UTC()
+		holder.say(step.of, step.err)
+		if said := strings.Join(logged, "\n"); said != step.logs || len(reported) != len(logged) {
+			t.Fatalf("%s, %v: it said %q and reported %+v, want %q", step.of, step.err, said, reported, step.logs)
+		}
+		if state := holder.state; state.LastError != step.has || state.LastErrorAt.IsZero() != (step.has == "") {
+			t.Fatalf("%s, %v: it holds %+v, want %q", step.of, step.err, state, step.has)
+		}
+		if step.err != nil && len(logged) != 0 && holder.state.LastErrorAt.Before(before) {
+			t.Fatalf("%s, %v: the error is of %s, before %s", step.of, step.err, holder.state.LastErrorAt, before)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	logged, reported = nil, nil
+	holder.answerAll(t.Context())
+	if len(logged) != 1 || len(reported) != 1 || reported[0].LastError != "" || !reported[0].LastErrorAt.IsZero() {
+		t.Fatalf("with no team it said %q and reported %+v", logged, reported)
+	}
+}
+
 // A holder that finds no founding says so once as it starts, naming where it
 // looked, rather than polling nothing in silence.
 func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {
@@ -776,7 +832,7 @@ func TestWakeServiceStatusShowsTheKeyHolder(t *testing.T) {
 		{nil, []string{"has reported nothing"}},
 		{&wake.KeyHolderStatus{None: "no completed founding under /h/.config/aw/founder"}, []string{"holds no team's key: no completed founding under /h/.config/aw/founder."}},
 		{&wake.KeyHolderStatus{Teams: []wake.KeyHolderTeam{{TeamID: "main:example.org", Registry: "https://api.example.org"}}, LastError: "main:example.org refused", LastErrorAt: at},
-			[]string{"holds main:example.org, read at https://api.example.org.", "last error, at 2026-12-19T22:00:00Z: main:example.org refused"}},
+			[]string{"holds main:example.org, read at https://api.example.org.", "last error, at 2026-12-19T22:00:00Z and not over: main:example.org refused"}},
 	} {
 		said := keyHolderLines(c.holder)
 		for _, says := range c.says {

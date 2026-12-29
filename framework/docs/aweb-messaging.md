@@ -263,7 +263,7 @@ current signing key is already held. On a supported custodian host,
 `aweb wake service install` starts the unit under the custodian account and
 `aweb wake service status` reports whether the unit is running, and which
 teams its key holder holds and at which registry, or why it holds none, with
-its last error. An existing
+its last error while that is not over. An existing
 standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
 under the operator's supervisor. The team's published service carries the
 signed request and response. Custody isolation requires a host or OS
