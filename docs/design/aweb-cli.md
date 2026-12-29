@@ -664,7 +664,8 @@ and check `aweb wake service status`, which also shows what the running
 holder reports: the teams whose keys it holds and the registry it reads each
 at, or why it holds none, and its last error that is not over, with its time.
 The holder logs what it holds once as it starts, an error once for as long as
-it has the same words, and once when it is over. The broker keeps the report in
+it has the same words, and once when it is over. An error names no invitation
+and no address of this computer. The broker keeps the report in
 `status.json` as `key_holder`: its `last_error` and `last_error_at` are there
 only while an error lasts. Without a supported manager, supervise
 `aweb wake run --framework-node <absolute-node-path>` with the installed

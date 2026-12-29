@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -766,6 +769,12 @@ func TestKeyHolderSaysWhenAnErrorIsOver(t *testing.T) {
 	holder := newTeamKeyHolder(nil, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
 	holder.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
 	refused, unreachable := errors.New("refused"), errors.New("unreachable")
+	// reset is a connection from a port of this computer that the other end closed.
+	reset := func(port int) error {
+		return &url.Error{Op: "Get", URL: "https://a.example/v1", Err: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET,
+			Source: &net.TCPAddr{IP: net.IPv6loopback, Port: port}, Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}}}
+	}
+	const wasReset = `main:a.example Get "https://a.example/v1": read tcp 192.0.2.1:443: connection reset by peer`
 	for _, step := range []struct {
 		of        string
 		err       error
@@ -779,6 +788,8 @@ func TestKeyHolderSaysWhenAnErrorIsOver(t *testing.T) {
 		{"main:b.example", nil, "", "main:a.example refused"},
 		{"main:a.example", unreachable, "key holder: main:a.example unreachable", "main:a.example unreachable"},
 		{"main:a.example", nil, "key holder: main:a.example the last error is over", ""},
+		{"main:a.example", reset(40001), "key holder: " + wasReset, wasReset},
+		{"main:a.example", reset(40002), "", wasReset},
 		{"main:a.example", refused, "key holder: main:a.example refused", "main:a.example refused"},
 	} {
 		logged, reported = nil, nil
@@ -838,8 +849,9 @@ func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
 		h.invited[of] = holderPause{length: keyHolderRests, until: time.Now().Add(keyHolderRests), err: err}
 	}
 
-	t.Run("the list of teams cannot be read for a round", func(t *testing.T) {
-		h, logged := start(t)
+	// badKey is a founder home whose team has a key that is none.
+	badKey := func(t *testing.T) (home, founding string) {
+		t.Helper()
 		home, err := awconfig.PathInUserState(filepath.Join("founder", "a.example"))
 		if err != nil {
 			t.Fatal(err)
@@ -848,12 +860,37 @@ func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
 		if err := os.MkdirAll(keys, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		founding := filepath.Join(home, "founder.json")
+		founding = filepath.Join(home, "founder.json")
 		for file, text := range map[string]string{founding: `{"completed":true,"domain":"a.example","registry":"https://127.0.0.1:9"}`, filepath.Join(keys, "main.key"): "no key"} {
 			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
+		return home, founding
+	}
+
+	t.Run("a team is held again with the same bad key", func(t *testing.T) {
+		h, _ := start(t)
+		home, _ := badKey(t)
+		h.answerAll(t.Context())
+		bad := h.state.LastError
+		if err := os.Rename(home, filepath.Join(t.TempDir(), "away")); err != nil {
+			t.Fatal(err)
+		}
+		h.answerAll(t.Context())
+		if h.state.LastError != "" {
+			t.Fatalf("with no team it holds %+v", h.state)
+		}
+		badKey(t)
+		h.answerAll(t.Context())
+		if bad == "" || h.state.LastError != bad {
+			t.Fatalf("with the team held again it holds %+v, not %q", h.state, bad)
+		}
+	})
+
+	t.Run("the list of teams cannot be read for a round", func(t *testing.T) {
+		h, logged := start(t)
+		_, founding := badKey(t)
 		h.answerAll(t.Context())
 		first := h.state
 		if !strings.HasPrefix(first.LastError, team+" ") {
@@ -902,6 +939,57 @@ func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
 			t.Fatalf("it said %q", *logged)
 		}
 	})
+}
+
+// The error of a round says what failed and for which issuer, each thing once,
+// and names no invitation.
+func TestARoundsErrorNamesNoInvitation(t *testing.T) {
+	const issuer = "https://issuer.example"
+	home := t.TempDir()
+	ids := []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333",
+		"44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"}
+	h := newTeamKeyHolder(nil, t.Logf)
+	// Two that are not readable, one that is no file, and two whose issuer
+	// closed the connection before they were left alone.
+	for i, id := range ids {
+		a := inviteAdmission{InvitationID: id, Issuer: issuer, State: inviteAdmissionWaiting}
+		if err := a.keep(home); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(home, inviteAdmissionsDir, id+".json")
+		var err error
+		switch i {
+		case 0, 1:
+			err = os.WriteFile(file, []byte("{"), 0o600)
+		case 2:
+			err = errors.Join(os.Remove(file), os.Mkdir(file, 0o700))
+		default:
+			h.invited[id] = holderPause{until: time.Now().Add(time.Hour), err: &url.Error{Op: "Get", URL: issuer + issuanceInvitations + "/" + id,
+				Err: &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000 + i}, Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}, Err: syscall.ECONNRESET}}}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := h.carryOutInvitations(t.Context(), home)
+	if err == nil {
+		t.Fatal("the round said no error")
+	}
+	said := err.Error()
+	for _, id := range ids {
+		if strings.Contains(said, id) {
+			t.Errorf("it names %s: %q", id, said)
+		}
+	}
+	if lines := strings.Split(said, "\n"); len(lines) != 3 || strings.Contains(said, "127.0.0.1") {
+		t.Errorf("it said %q", lines)
+	}
+	for _, says := range []string{"the instruction kept for invitation <id> is unreadable", filepath.Join(home, inviteAdmissionsDir, "<id>.json"),
+		`Get "` + issuer + issuanceInvitations + `/<id>": read tcp 192.0.2.1:443: connection reset by peer`} {
+		if !strings.Contains(said, says) {
+			t.Errorf("it said %q, not %q", said, says)
+		}
+	}
 }
 
 // A holder that finds no founding says so once as it starts, naming where it

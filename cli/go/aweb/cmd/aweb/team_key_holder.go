@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -242,7 +243,9 @@ func (h *teamKeyHolder) answerAll(ctx context.Context) {
 	if unread != nil {
 		return // a list that was not read says of no team that it is gone
 	}
-	// What this computer holds no more cannot fail.
+	// What this computer holds no more cannot fail, and is asked at once when
+	// it is held again.
+	maps.DeleteFunc(h.faults, func(team string, _ holderPause) bool { return !held[team] })
 	for of := range h.lasting {
 		if !held[of] {
 			h.say(of, nil)
@@ -274,20 +277,34 @@ func teamServerSetAt() time.Time {
 	return info.ModTime()
 }
 
+// ownAddress is this computer's end of a connection, as an error of net names
+// it before the other end.
+var ownAddress = regexp.MustCompile(`\S+:\d+->`)
+
+// lastingText is what err says without this computer's end of a connection,
+// whose port is another one at each try.
+func lastingText(err error) string {
+	return ownAddress.ReplaceAllString(err.Error(), "")
+}
+
 // say logs err, the failure of a team, a founder home or heldTeamsList: once
 // for as long as it lasts with the same words, and once when it is over, which
 // a nil err says. The state's last error is the latest that is not over.
 func (h *teamKeyHolder) say(of string, err error) {
 	last, failed := h.lasting[of]
+	text := ""
+	if err != nil {
+		text = lastingText(err)
+	}
 	switch {
-	case err == nil && !failed, err != nil && failed && last.text == err.Error():
+	case err == nil && !failed, err != nil && failed && last.text == text:
 		return
 	case err == nil:
 		delete(h.lasting, of)
 		h.logf("key holder: %s the last error is over", of)
 	default:
-		h.lasting[of] = lastingFault{text: err.Error(), at: time.Now().UTC()}
-		h.logf("key holder: %s %s", of, err)
+		h.lasting[of] = lastingFault{text: text, at: time.Now().UTC()}
+		h.logf("key holder: %s %s", of, text)
 	}
 	h.state.LastError, h.state.LastErrorAt = "", time.Time{}
 	for of, fault := range h.lasting {
