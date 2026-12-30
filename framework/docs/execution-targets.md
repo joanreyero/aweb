@@ -1721,8 +1721,12 @@ in this order:
 3. **It asks Claude for one word on the new model.** The request has the program,
    the arguments and the environment of the new start, so it is on the agent's own
    account. It has no tool, no hook, no MCP server and no transcript, and it does
-   not run in the agent's home. A good model and a wrong one both answer in about
-   two seconds.
+   not run in the agent's home. The hooks and the servers that the setting's own
+   arguments name (`--settings`, `--mcp-config`) stay off too, by Claude's safe
+   mode: a Claude before 2.1.169 does not have it, and the answer is
+   `E_MODEL_UNCHECKED`. The rest of the setting's `--settings` counts, as the
+   account and the service can be named there. A good model and a wrong one both
+   answer in about two seconds.
    Without this, a wrong model shows only in the agent's next turn, while its
    program looks alive. Nothing of the environment, and nothing that Claude
    writes, goes into an answer or a log: only the kind of an error, such as

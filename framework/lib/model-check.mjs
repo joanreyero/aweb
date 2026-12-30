@@ -7,6 +7,11 @@
  *  transcript, and its folder is a private one that is empty and is removed. Never the agent's home, whose
  *  hooks would write into it.
  *
+ *  Claude's safe mode turns off what the launch's own arguments bring too: the hooks of a `--settings` and the
+ *  servers of an `--mcp-config`. So the request brings no `--settings` of its own, which would take the place of
+ *  the launch's, and with it the service or the account that is named there. Claude has it since 2.1.169; an
+ *  older one refuses the request (E_MODEL_UNCHECKED). What an administrator's policy sets still applies.
+ *
  *  Nothing of that environment, and no text that Claude answers or prints, leaves this file: only the kind of
  *  an error, which is one word, and the size of the model's context. */
 import { spawn } from "node:child_process";
@@ -19,8 +24,8 @@ import { oatsError } from "./errors.mjs";
 const ANSWER_MS = 30_000;
 const OUTPUT_MAX = 4 * 1024 * 1024, TAIL_MAX = 4 * 1024 * 1024;
 const KIND = /^[a-z][a-z_]{0,39}$/;
-const REQUEST = ["-p", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", "Answer in one word.",
-  "--settings", JSON.stringify({ disableAllHooks: true }), "--output-format", "stream-json", "--verbose"];
+const REQUEST = ["-p", "--safe-mode", "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", "Answer in one word.",
+  "--output-format", "stream-json", "--verbose"];
 
 /** The names that say with which account, and through which service, Claude works. */
 const ACCOUNT = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];

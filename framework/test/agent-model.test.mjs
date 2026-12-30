@@ -25,7 +25,7 @@ async function world(t) {
   const bin = dirname(w.program), silent = join(bin, "silent"), log = join(bin, "asked.log");
   const answers = (rows) => { writeFileSync(join(bin, "answer"), rows.map((row) => `${JSON.stringify(row)}\n`).join("")); writeFileSync(join(bin, "exit"), rows.at(-1).is_error ? "1" : "0"); };
   answers(good());
-  w.setting("new", { harness: "claude", executable: w.program, model: NEW, args: ["--verbose"], env: { EFFORT: "high", ANTHROPIC_API_KEY: { fromEnv: "SEAT_KEY" } } });
+  w.setting("new", { harness: "claude", executable: w.program, model: NEW, args: ["--verbose", "--settings", "own.json"], env: { EFFORT: "high", ANTHROPIC_API_KEY: { fromEnv: "SEAT_KEY" } } });
   w.fx.env.SEAT_KEY = SECRET;
   const seat = await w.agent("seat");
   const asked = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -73,7 +73,8 @@ test("a change of the model keeps the conversation, and the home records it when
   // The one request ran as the new launch will, and not in the agent's home or as the agent.
   const [[folder, instance, key, effort, args], ...rest] = asked().map((line) => line.split("|"));
   assert.deepEqual([rest.length, instance, key, effort], [0, "none", SECRET, "high"]);
-  assert.match(args, new RegExp(`^--verbose -p .*--no-session-persistence.*--model ${NEW} `));
+  assert.match(args, new RegExp(`^--verbose --settings own.json -p --safe-mode .*--no-session-persistence.*--model ${NEW} `));
+  assert.equal(args.split("--settings").length, 2, "the launch's own --settings is the only one: another would take its place");
   assert.notEqual(folder, seat.home);
   assert.equal(existsSync(folder), false, "its folder is gone");
   assert.equal(`${out}${said}`.includes(SECRET), false);
