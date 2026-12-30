@@ -327,8 +327,9 @@ A self-contained package has an `oats.json`:
     one of an earlier agent of its name away right after the rename. When it is
     killed between the two, the retire does it, and only when the home holds
     that first file alone, the marker owes nothing, the spawn is gone, and the
-    receipt records another folder by its inode or its time of birth (the path
-    is the same for both). Any other receipt is read as the home's own;
+    receipt is older than the spawn and records another folder, by its inode or
+    its time of birth (the path is the same for both). Any other receipt is read
+    as the home's own;
   - before Git makes the **work tree**, for a `work: worktree` spawn: the
     Git steps `worktree` and `branch` are owed. Git can go on with a checkout
     when its spawn is killed: a retire refuses while a process works in the

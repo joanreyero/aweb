@@ -1,6 +1,6 @@
 // Internal lifecycle admission shared by Remove plans and retire apply.
 // The record and cleanup readers live here; core re-exports only its existing API.
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { directoryRollbackPath, isCapturedHome, isEmptyHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
 import { isPlainObject } from "./session-inspect.mjs";
@@ -118,9 +118,13 @@ export function isEmptyStart(root, home) {
  *    - the home holds its first file alone, the marker of a spawn in progress;
  *    - the marker says that nothing is owed;
  *    - its spawn is gone (one whose process cannot be told is not);
+ *    - the receipt is older than its spawn: a home's own is written later. This one asks nothing of the volume;
  *    - the receipt records another folder than the one that is there: the inode, and where a volume gives an
  *      inode again, the time of birth. Never the path, which both have, and no `dev`, which can change with a
  *      mount. A receipt that records no folder, or this one, is this home's: it was whole once.
+ *  The folder alone would not do. Some volumes number their inodes anew at each mount, and where the system
+ *  refuses `statx`, Node gives the time of the last change as the time of birth: then a home's own receipt too
+ *  seems to record another folder.
  *  Only a home whose work is a folder of its own has a receipt that records the folder, and only there an
  *  earlier receipt stops a retire. */
 export function hasEarlierReceipt(home) {
@@ -130,7 +134,9 @@ export function hasEarlierReceipt(home) {
     const { hooks, git, ...more } = cleanup.outstanding;
     if (hooks.length || git.length || Object.keys(more).length || cleanup.capabilityRuntime.length) return false;
     if (!inProgress.pid || processLiveness(inProgress).state !== "gone") return false;
-    const { ino, birthtimeNs: born } = JSON.parse(readFileSync(findRetirementBaseline(home), "utf8")).directoryRoots.home;
+    const receipt = findRetirementBaseline(home);
+    if (!(statSync(receipt).mtimeMs < Date.parse(inProgress.startedAt))) return false;
+    const { ino, birthtimeNs: born } = JSON.parse(readFileSync(receipt, "utf8")).directoryRoots.home;
     const now = lstatSync(home, { bigint: true });
     if (!Number.isInteger(ino)) return false;
     return ino !== Number(now.ino) || (nonEmptyString(born) && born !== "0" && now.birthtimeNs !== 0n && born !== String(now.birthtimeNs));

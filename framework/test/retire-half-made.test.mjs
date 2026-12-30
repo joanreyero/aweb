@@ -6,7 +6,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -238,10 +238,10 @@ test("a start whose work tree fails, and that lives on, takes back the branch th
 });
 
 test("a start of a reused name that is killed right after its home is there is retired, and a receipt that may be the home's own stays", async (t) => {
-  const org = organisation(t), homes = ["again", "once"], at = (name) => org.home("helper", name);
+  const org = organisation(t), at = (name) => org.home("helper", name);
   const receipts = join(dirname(at("again")), ".oats-retirement", "baselines");
   const receipt = (name) => { const found = readdirSync(receipts).map((file) => join(receipts, file)).filter((path) => JSON.parse(readFileSync(path, "utf8")).home.endsWith(`/${name}`)); return found[0]; };
-  for (const name of homes) assert.equal(spawnSync(process.execPath, org.start("helper", name), { cwd: org.dir, env: org.env }).status, 0);
+  assert.equal(spawnSync(process.execPath, org.start("helper", "again"), { cwd: org.dir, env: org.env }).status, 0);
   assert.equal(org.oats("retire", "again").exit, 0);
   const home = at("again"), marker = join(home, MARKER), kept = receipt("again");
   const refused = (what, code = "E_WORK_INSPECTION_FAILED", name = "again") => {
@@ -252,11 +252,11 @@ test("a start of a reused name that is killed right after its home is there is r
       assert.equal(readFileSync(path, "utf8"), before, what);
     }
   };
-  /** The JSON file at `path` as `edit` changes it, while `during` runs. */
-  const edited = (path, edit, during) => {
-    const text = readFileSync(path, "utf8"), value = JSON.parse(text);
-    edit(value); writeFileSync(path, JSON.stringify(value));
-    during(); writeFileSync(path, text);
+  /** The JSON file at `path` as `edit` changes it, while `during` runs: as old as it was, or written `at`. */
+  const edited = (path, edit, during, at) => {
+    const text = readFileSync(path, "utf8"), value = JSON.parse(text), { atime, mtime } = lstatSync(path);
+    edit(value); writeFileSync(path, JSON.stringify(value)); utimesSync(path, atime, at ?? mtime);
+    during(); writeFileSync(path, text); utimesSync(path, atime, mtime);
   };
   await org.cutAt("helper", "again", { fn: "renameSync", prefix: starting(home), when: "after" }, () => refused("its start runs", "E_LIFECYCLE_BUSY"));
   assert.deepEqual([readdirSync(home), existsSync(kept)], [[MARKER], true]);
@@ -275,10 +275,18 @@ test("a start of a reused name that is killed right after its home is there is r
   edited(kept, (value) => { delete value.directoryRoots; }, () => refused("the receipt records no folder"));
   edited(kept, (value) => { Object.assign(value.directoryRoots.home, { dev: 1, ino: Number(ino), birthtimeNs: String(birthtimeNs) }); }, () => refused("the receipt records this folder, on a volume that was mounted again"));
   edited(kept, (value) => { value.directoryRoots.home.ino = Number(ino); delete value.directoryRoots.home.birthtimeNs; }, () => refused("the same inode, and no time of birth"));
-  // A home that was whole once, and of which the marker alone is left.
-  for (const file of readdirSync(at("once"))) rmSync(join(at("once"), file), { recursive: true, force: true });
-  cpSync(marker, join(at("once"), MARKER));
-  refused("the home was whole once", "E_WORK_INSPECTION_FAILED", "once");
+  edited(kept, () => {}, () => refused("the receipt is not older than the start"), new Date(JSON.parse(readFileSync(marker, "utf8")).inProgress.startedAt));
+
+  // A home that was whole once: its start wrote its own receipt, and of the home the marker alone is left.
+  await org.cutAt("helper", "once", { fn: "renameSync", arg: 1, prefix: receipts, when: "after" });
+  for (const file of readdirSync(at("once"))) if (file !== MARKER) rmSync(join(at("once"), file), { recursive: true });
+  const { outstanding, capabilityRuntime } = JSON.parse(readFileSync(join(at("once"), MARKER), "utf8")).cleanup;
+  assert.deepEqual([outstanding, capabilityRuntime], [{ hooks: [], git: [] }, []], "its marker owes nothing");
+  const own = (what, edit) => edited(receipt("once"), (value) => edit(value.directoryRoots.home), () => refused(what, "E_WORK_INSPECTION_FAILED", "once"));
+  own("the home was whole once", () => {});
+  // Where the system refuses `statx`, Node gives the last change of the home as its birth.
+  own("its own receipt, with another time of birth", (folder) => { folder.birthtimeNs = "1"; });
+  own("its own receipt, on a volume that numbers its inodes anew", (folder) => { folder.ino += 1; });
 
   // An inode that the volume gave again is another folder by its time of birth.
   edited(kept, (value) => { value.directoryRoots.home.ino = Number(ino); }, () => {
