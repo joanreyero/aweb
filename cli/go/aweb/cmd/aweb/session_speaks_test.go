@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,7 +145,12 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 	if err := os.Link(files["secret"], second); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{files["secret"], filepath.Join(home, "innocent.md"), second, filepath.Join(home, "..", "id_ed25519"), "/dev/stdin"} {
+	refused := []string{files["secret"], filepath.Join(home, "innocent.md"), second, filepath.Join(home, "..", "id_ed25519"), "/dev/stdin"}
+	// The test's own input can be anything, so it opens a pipe and a socket itself.
+	for _, file := range []*os.File{openPipe(t), openSocket(t)} {
+		refused = append(refused, fmt.Sprintf("/dev/fd/%d", file.Fd()))
+	}
+	for _, path := range refused {
 		if got, want := refusal(path), fmt.Sprintf(outside, filepath.Base(path)); got != want {
 			t.Errorf("%s: %q, want %q", path, got, want)
 		}
@@ -183,6 +189,36 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 	if _, err := resolveMailBody("", filepath.Join(home, ".aweb-stream", "unsent", "reply.md")); err != nil {
 		t.Error(err)
 	}
+}
+
+func openPipe(t *testing.T) *os.File {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = reader.Close(), writer.Close() })
+	return reader
+}
+
+func openSocket(t *testing.T) *os.File {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	file, err := conn.(*net.TCPConn).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return file
 }
 
 // Nothing on the line of an unasked command chooses for the agent but what is
