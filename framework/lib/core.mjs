@@ -11335,7 +11335,7 @@ function scheduleDeferredSelfRetirement(root, found, name, o, session) {
     // debt instead of an uncaught exception behind a success message.
     child.on("error", (e) => {
       try {
-        writeFileSync(resultPath, JSON.stringify({ instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `${clientCommand()} retire ${name} --home ${found.home}` }, null, 2) + "\n");
+        writeJsonAtomic(resultPath, { instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `${clientCommand()} retire ${name} --home ${found.home}` });
       } catch { /* the marker alone then shows RETIRING; status names its age */ }
     });
     child.unref();
@@ -11427,13 +11427,14 @@ export function completeDeferredRetirement(intentOrMarkerPath, opts = {}) {
     catch (e) { console.error(`deferred retirement: cannot read ${intentOrMarkerPath}: ${e.message}`); return false; }
   }
   if (!isPlainObject(intent) || !intent.instance || !intent.root) { console.error("deferred retirement: intent is not usable"); return false; }
+  // Its readers ask whether the file is there and then read it: it is there whole, or not at all.
   const record = (payload) => {
     if (!intent.resultPath) return;
     try {
-      writeFileSync(intent.resultPath, JSON.stringify({
+      writeJsonAtomic(intent.resultPath, {
         instance: intent.instance, agent: intent.agent, requestedAt: intent.requestedAt,
         completedAt: new Date().toISOString(), ...payload,
-      }, null, 2) + "\n");
+      });
     } catch (e) { console.error(`deferred retirement: cannot write ${intent.resultPath}: ${e.message}`); }
   };
   // An intent an older OATS recorded for `--self --delete-branch`. The
