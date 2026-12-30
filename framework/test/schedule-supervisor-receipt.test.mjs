@@ -17,7 +17,8 @@ function kill(pid, group = false) {
 function running(pid) {
   try { process.kill(pid, 0); }
   catch (e) { if (e.code === "ESRCH") return false; throw e; }
-  try { return !/^Z/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); }
+  // Z is a zombie, and X one that its parent is taking away at this moment: both have ended.
+  try { return !/^[ZX]/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); }
   catch { return false; }
 }
 function recordedProcesses(dir) {
