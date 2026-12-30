@@ -1443,7 +1443,11 @@ leaves what happened on disk (OATS 0.53.0):
 
 - **Its outcome, always.** `.oats-retired-<instance>.json` beside the home
   holds `ok: false`, the code and the sentence the retire answered, and
-  `retry`, the command that retries it. Its log is
+  `retry`, the command that retries it. The file is there whole or not at
+  all: it is written beside its place (`<file>.tmp-<pid>`) and renamed. Until
+  it is there, the completion is still at work, and `oats status` says
+  `running`; when it could not be written, for example on a full disk, the
+  log says so. Its log is
   `.oats-retired-<instance>.log`. `oats status` and the Desktop show the
   outcome as a failed deferred retirement until a retire of the instance
   completes. No other command clears it: to drop it without retiring the

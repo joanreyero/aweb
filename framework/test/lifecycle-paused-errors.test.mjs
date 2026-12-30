@@ -293,6 +293,18 @@ test("a gate that is never released does not hold its process for ever: the call
   } finally { await run.finish(); }
 });
 
+test("a gate midway through a write holds it where its file is made and empty, and the write that goes on is the call's own", async (t) => {
+  const s = scratch(t), write = `require("node:fs").writeFileSync(process.argv[1], "whole\\n", { mode: 0o600 });`;
+  const run = startGated(["-e", write, s.file], { cwd: s.base, gateDir: s.gateDir, gates: [{ name: "write", fn: "writeFileSync", path: s.file, when: "midway" }] });
+  try {
+    await run.waitGate("write");
+    assert.equal(readFileSync(s.file, "utf8"), "");
+    run.release("write");
+    const { code, stderr, timedOut } = await run.done;
+    assert.deepEqual([code, timedOut, readFileSync(s.file, "utf8"), lstatSync(s.file).mode & 0o777], [0, [], "whole\n", 0o600], stderr);
+  } finally { await run.finish(); }
+});
+
 /** Write `process.argv[1]` three times, then read a path that is not there, and print what each
  *  call threw (`null` for none): an error's own keys, its message, and whether the file is there. */
 const WRITE_THRICE = `const fs = require("node:fs"); const out = [];
@@ -330,7 +342,7 @@ test("a gate that throws makes its call fail with the code it names, as an error
 });
 
 test("what the helper refuses: a throws that is no code of the system's, an every without throws, and a child run to its end with a gate that would hold it", (t) => {
-  for (const [what, gate, said] of [["a throws that is no code", { throws: "E_NOT_A_CODE" }, /has a throws that is not a code of the system's/], ["every without throws", { every: true }, /has an every that is not true, or has it without throws/], ["every: false", { throws: "EIO", every: false }, /has an every that is not true/]]) {
+  for (const [what, gate, said] of [["a throws that is no code", { throws: "E_NOT_A_CODE" }, /has a throws that is not a code of the system's/], ["every without throws", { every: true }, /has an every that is not true, or has it without throws/], ["every: false", { throws: "EIO", every: false }, /has an every that is not true/], ["midway of another call", { fn: "readFileSync", when: "midway" }, /has a midway that does not hold a writeFileSync/]]) {
     const s = scratch(t);
     const r = spawnSync(process.execPath, ["--import", FS_GATE_PRELOAD, "-e", "process.stdout.write('ran')"], { cwd: s.base, encoding: "utf8", env: { ...process.env, OATS_TEST_GATE_DIR: s.gateDir, OATS_TEST_GATES: JSON.stringify([{ name: "g", fn: "writeFileSync", path: s.file, ...gate }]) } });
     assert.notEqual(r.status, 0, `${what}: the child does not start`);
