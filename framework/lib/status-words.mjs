@@ -22,7 +22,10 @@ export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running ==
 
 /** A row's word: a retire under way wins over its liveness, and so does a start or a
  *  retire that did not finish, whose home is kept only for what its retire must clean up. */
-export const statusWord = (i) => i.retirePending ? "RETIRING" : i.rollbackIncomplete ? "FAILED" : livenessWord(i);
+export const statusWord = (i) => i.retirePending ? "RETIRING" : cutShort(i) ? "FAILED" : livenessWord(i);
+/** Whether a row is of a home whose start or removal did not finish: it has a marker, or its start left it empty
+ *  (failed, with nothing of a record, whose `agent` every whole home's row has). */
+export function cutShort(i) { return !!i.rollbackIncomplete || (i.liveState === "failed" && i.agent === undefined); }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

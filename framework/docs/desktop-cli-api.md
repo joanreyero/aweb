@@ -124,6 +124,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `instance-upgrade` | `oats instance upgrade` plan/apply/undo for stopped local homes; optional `upgrade` hook; `modules.<cap>.previous`; `modules-upgraded` event; start/restart package `drift` | |
 | `live-rules` | `oats instance renew` and `oats instance rest`; `rules` on `oats status --json` rows; `--no-turn` on `oats start --continue`; `live: true` in the `modules-upgraded` event ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)) | |
 | `agent-restart` | `oats restart <instance> [--now] [--empty]`: the program again with its conversation, or nothing stopped; with an empty one on `--empty`; `restart` in its answer, `details.running` in its refusals, `E_TURN_RUNNING` ([Restart with the conversation](execution-targets.md#restart-with-the-conversation)) | |
+| `agent-model` | `oats model list [<instance>]` and `oats model set <instance> (<setting> \| --soul) [--now] [--empty]`: the models of Claude that an agent can run on, and its change to another one, with its conversation, or nothing changed; `changed`, `before` in its answer, `details.model` and `details.running` in its refusals, `E_MODEL_UNCHECKED`, `E_MODEL_START_FAILED` ([Change the model](execution-targets.md#change-the-model)) | |
 | `spawn-provider-payload` | `oats spawn … --provider <cap> <key>=<value>` | |
 | `served-identity` | `decision.effective.providers`; the served `identity` in inspect and status | |
 | `packages-no-approval` | no package approval anywhere | |
@@ -370,6 +371,8 @@ for `--no-recursive`) is never ignored.
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
 | `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn`, `--for-restart` | none | none |
 | `oats restart` | `<instance>` | `--home`, `--dir` | `--now`, `--empty`, `--json` | none | none |
+| `oats model list` | `[<instance>]` | `--home`, `--dir` | `--json` | none | none |
+| `oats model set` | `<instance>` `[<setting>]` | `--home`, `--dir` | `--soul`, `--now`, `--empty`, `--json` | none | none |
 | `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--for-restart`, `--json` | none | none |
 | `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | `--native-record` | none |
 | `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
@@ -3413,7 +3416,9 @@ Feature `spawn-apply-2`, `spawnApplyApi: 1`. The Desktop gates on
 
 - Backend startup runs only after the decision check and the placement
   reservation; a missing backend binary is refused before placement.
-- The home is reserved with a non-recursive `mkdir`. A concurrent loser
+- The home is reserved with one rename, which brings it with
+  [its first file](capabilities.md#first-file) and never takes the place of
+  another home. A concurrent loser
   refuses `E_PLACEMENT_TAKEN {instance, home}` having touched nothing. Names
   are deployment-wide: a same-name race with another soul ends in
   `E_INSTANCE_NAME_TAKEN` (for `--name` and a suggested name) or
@@ -4250,11 +4255,10 @@ its absence.
   [below](#unreadable-record).
 - **`spawnInProgress`** (feature `worktree-event`, OATS 0.49.0): `true` only
   while a spawn that wrote its in-progress marker is verifiably alive (its
-  pid runs with the recorded start time): one running its `worktree` hooks,
-  or one that has reached its spawn hooks and not yet written its record,
-  when a capability with a spawn hook has a retire hook. Such a home holds the quarantine marker
-  with an `inProgress` field ([capabilities.md](capabilities.md#manifest)),
-  and its row carries `spawnInProgress: true` and **no**
+  pid runs with the recorded start time) and has not yet written its record.
+  The marker is the first file of the home. Such a home holds the quarantine
+  marker with an `inProgress` field
+  ([capabilities.md](capabilities.md#manifest)), and its row carries `spawnInProgress: true` and **no**
   `rollbackIncomplete`: a live spawn, not a failed one. Once that process is
   gone, or when its start time cannot be read (where `ps` fails), the row
   carries `rollbackIncomplete` as for any quarantine, its `inProgress` naming
@@ -4523,8 +4527,10 @@ its absence.
   - `"failed"`: its session is not there, or it cannot be told, and its last
     start did not reach a running session: the start failed (below), a
     launch sent to a session provider has no recorded outcome while no
-    command is launching it, or the home holds `rollbackIncomplete` (a
-    spawn or a retire that did not finish, which no start brings back);
+    command is launching it, the home holds `rollbackIncomplete` (a
+    spawn or a retire that did not finish, which no start brings back), or
+    the home is an empty folder (left by an earlier version's spawn that was killed
+    at once);
   - `"stopped"`: its session is not there and nothing failed: stopped,
     ended, never launched, at its fallback shell, or a spawn or a start
     still on its way;
@@ -7574,15 +7580,16 @@ message names the entry or the state that could not be read, or the directory
 Git reads as the top level of a `work/` whose `core.worktree` names another
 one),
 `E_SESSION_UNKNOWN`, `E_AMBIGUOUS_INSTANCE`,
-`E_UNIDENTIFIED_INSTANCE_HOME` (a missing or unusable cleanup record, or
+`E_UNIDENTIFIED_INSTANCE_HOME` (a missing or unusable cleanup record, but not
+in an organisation's [empty home](capabilities.md#empty-home), or
 recorded hooks that cannot run without proof that no cleanup is owed, until
 `--force`; a home whose `instance.json` [cannot be read](#unreadable-record)
 refuses even with `--plan` or `--force`),
 `E_NO_ROOT`, `E_LIFECYCLE_FAILED`, `E_LIFECYCLE_BUSY` (another retire of the
 home is running or scheduled, or a stop of it is running, `--force`
 included: one retire or stop of a home at a time, above; or, feature
-`worktree-event`: the home is a spawn still running its spawn or `worktree`
-hooks, a row with `spawnInProgress: true`, `--force` included; or one whose start time
+`worktree-event`: the home is a spawn that still runs, a row with
+`spawnInProgress: true`, `--force` included; or one whose start time
 cannot be read, a `rollbackIncomplete` row, until `--force`; or a hook or git
 group whose leader's start cannot be read, until `--force`; every one is
 answered before any effect and carries [`details.holder`](#busy-holder)).

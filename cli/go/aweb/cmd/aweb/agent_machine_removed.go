@@ -24,8 +24,8 @@ import (
 // An agent started on a machine since removed is refused by its team and
 // cannot start again: its ID is a child of the revoked machine (product spec
 // section 13; aweb-aehv (b), Protocol 326e09d1). The framework knows nothing
-// of machines, so aweb says it, before it hands status, start, restart or stop
-// over.
+// of machines, so aweb says it, before it hands status, start, restart, model
+// set or stop over.
 
 // machineGoneRead bounds the registry read of a candidate's machine: status
 // must never fail or wait long because a registry is down.
@@ -42,12 +42,15 @@ const (
 // beforeFrameworkVerb is what aweb does for verb, in an organisation's
 // directory, before the framework runs: status prints a line for each agent
 // started on a machine since removed (to errOut in JSON mode, so stdout stays
-// the framework's), start and restart of such an agent are refused, and its stop runs the
+// the framework's), start, restart and model set of such an agent are refused, and its stop runs the
 // framework's stop with aweb's closing line in place of "start it again". It
 // reports whether it handled the command itself, with the exit code; when it
 // did not, the framework is handed the command unchanged. A check that cannot
 // run changes nothing.
 func beforeFrameworkVerb(ctx context.Context, verb string, args []string, jsonOutput bool, out, errOut io.Writer) (int, bool, error) {
+	if verb == "model" && len(args) > 0 && args[0] == "set" {
+		verb, args = "restart", args[1:] // it starts the agent again too
+	}
 	if verb != "status" && verb != "start" && verb != "restart" && verb != "stop" {
 		return 0, false, nil
 	}
