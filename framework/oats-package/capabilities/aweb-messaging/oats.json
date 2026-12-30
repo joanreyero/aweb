@@ -102,7 +102,7 @@
     },
     "team_founder_home": {
       "hostOnly": true,
-      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
+      "description": "For a team whose key this operator's own founder home holds: that home's absolute path, with which the start runs the founder's guarded admission of the seat. Once that home holds no key of the team, a retire asks the team's key holder. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."
     },
     "team_key_holder": {
       "hostOnly": true,

@@ -4,16 +4,20 @@
  *    renewal.json  the kernel's: when the home was last checked, what a restart must still bring (since
  *                  when, and which parts), and why the last renewal did not reach it
  *    runner.json   written by what runs the agent (the stream bridge): that it gives notices, whether a
- *                  turn runs and since when, what the agent waits for (timers, background commands), and
- *                  since when its own rules, which only a start gives, are old (`oldRules`).
- *                  A start removes it, so it is always of the program that runs now
+ *                  turn runs and since when, what the agent waits for (background commands, a wake-up, timers
+ *                  for one time), and since when its own rules, which only a start gives, are old (`oldRules`).
+ *                  A start removes it, so it is always of the program that runs now. It leaves only the
+ *                  timers that come back (keepTimers), with no `notices`, for the new runner's first record
  *    hold.json     the kernel's word to that runner to start no turn until a time, just before a stop. The
  *                  start with the conversation marks it (`started`), and it goes when, past its time, the
  *                  program is found to run. So one that is past its time in a home where nothing runs
- *                  says that a restart died before its start, or its new program after it */
+ *                  says that a restart died before its start, or its new program after it.
+ *                  While it is there the restart may stop and start the agent (`--for-restart`). Anybody
+ *                  else's stop removes it, and that ends the restart */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { noticeOf } from "./home-notices.mjs";
+import { basename, join } from "node:path";
+import { oatsError } from "./errors.mjs";
+import { noticeOf, oneTimeTimers } from "./home-notices.mjs";
 import { LIVE_DIR } from "./live-swap.mjs";
 import { writeFileAtomic } from "./write-file-atomic.mjs";
 
@@ -91,17 +95,24 @@ export function recordUpgraded(home, stayed = null) {
   if (old) recordRenewal(home, { restart: (old.restart?.reasons ?? []).filter((reason) => ofProgram([reason])), respawn: old.respawn });
   if (stayed) recordFailure(home, stayed);
 }
-/** A start of the home's program → `{ runner, mute }`: what the last one said of itself (runner.json), or
- *  null; and whether the program is one that gives no notices, as its last start showed. */
+/** A start of the home's program → `{ runner, left, mute }`: what the last one said of itself (runner.json), or
+ *  null; the same, or what a start that brought no program left of it; and whether the program is one that gives no
+ *  notices, as its last start showed. */
 export function recordStart(home) {
-  const runner = readRunner(home), old = readRenewal(home), reasons = old?.restart?.reasons ?? [];
+  const runner = readRunner(home), left = read(home, "runner.json"), old = readRenewal(home), reasons = old?.restart?.reasons ?? [];
   rmSync(join(home, LIVE_DIR, "runner.json"), { force: true });
   const mute = !runner && Boolean(old?.mute);
   if (ofProgram(reasons) || old?.mute) {
     const { mute: _, ...rest } = old;
     write(home, "renewal.json", { ...rest, restart: restartOf(old, reasons.filter((reason) => !ofProgram([reason])), old.at), ...(runner ? {} : { mute: true }) });
   }
-  return { runner, mute };
+  return { runner, left, mute };
+}
+/** Leaves for the new program's runner the timers for one time that come back with the conversation: Claude does not
+ *  say them, and each still holds a quiet restart. */
+export function keepTimers(home, left, now = Date.now()) {
+  const timers = oneTimeTimers(left, now).back;
+  if (timers.length) write(home, "runner.json", { own: { timers } });
 }
 
 /** Holds the runner's next turn back → false when another restart holds it: one restart at a time. */
@@ -126,20 +137,32 @@ export function held(home, now = Date.now()) {
   const value = read(home, "hold.json");
   return Date.parse(value?.until) > now && !value.started;
 }
-/** The restart started the program: from now a stop is somebody's, and a program that is gone died. */
+/** The restart started the program: a start by somebody else is not held back any more. */
 export function markStarted(home, at) {
   const value = read(home, "hold.json");
   if (value) write(home, "hold.json", { ...value, started: at });
 }
 export function release(home) { rmSync(join(home, LIVE_DIR, "hold.json"), { force: true }); }
+/** Somebody's stop ends a quiet restart of the home, one that is at work and one that was killed. The restart's
+ *  own stop does not, and a stop with the host is nobody's: the restart is finished after it. The stop goes on
+ *  where the hold cannot be removed: nothing can be written there, so no restart starts the agent either. */
+export function endRestart(home, { forRestart, withHost } = {}) {
+  if (forRestart === true || withHost === true) return;
+  try { release(home); } catch { /* see above */ }
+}
 /** Whether a hold is past its time: its restart died, its new program died, or it never came. */
 export function holdOver(home, now = Date.now()) {
   const held = read(home, "hold.json");
   return held !== null && !(Date.parse(held.until) > now);
 }
-/** Somebody stopped the home: a restart that never came, or that ended, starts it no more. The restart's
- *  own stop comes inside its time and before its start, and leaves the hold. */
-export function dropHold(home) { if (!held(home)) release(home); }
+/** Whether a restart of the home began and nobody ended it: its hold is there, whatever its time. */
+export const restartGoesOn = (home) => existsSync(join(home, LIVE_DIR, "hold.json"));
+/** Refuses the restart's own stop or start (`--for-restart`) when its hold is gone: somebody stopped the agent
+ *  since, and may have started it again. The caller has the home's claim, so no stop comes after this look. */
+export function refuseEndedRestart(home) {
+  if (restartGoesOn(home)) return;
+  throw oatsError("E_RESTART_ENDED", `somebody stopped ${basename(home)} after its quiet restart began, and that ended the restart; nothing was stopped or started`);
+}
 
 /** The status row's `rules` of an agent that runs:
  *    state    "current", "waiting" (it is told at its next turn), "restart" (a part of it is old until

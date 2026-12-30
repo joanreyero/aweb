@@ -1658,7 +1658,7 @@ async function instanceRenewCmd(name, bail) {
     if (result.status === "failed" || result.status === "behind") process.exitCode = 1;
     if (JSON_MODE) { jsonOk(result); return; }
     if (!result.agents.length) console.log(`nothing to do: ${result.reason}`);
-    for (const row of result.agents) console.log(terminalText(`${row.agent}: ${row.status}${row.reason ? ` (${row.reason})` : ""}${row.told ? "; it is told at its next turn" : ""}${row.restart ? `; needs a restart (${row.restart.join(", ")})` : ""}${row.respawn ? `; needs a new agent (${row.respawn.join("; ")})` : ""}`));
+    for (const row of result.agents) console.log(terminalText(`${row.agent}: ${row.status}${row.reason ? ` (${row.reason})` : ""}${row.told ? "; it is told at its next turn" : ""}${row.undo ? "; the undo of its last upgrade is gone" : ""}${row.restart ? `; needs a restart (${row.restart.join(", ")})` : ""}${row.respawn ? `; needs a new agent (${row.respawn.join("; ")})` : ""}`));
     if (result.behind) console.log(`behind: ${result.behind} of ${result.agents.length}`);
   } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", e.details); }
 }
@@ -3758,7 +3758,8 @@ function retireCmd() {
     for (const f of r.rollbackIncomplete) console.error(`  ${f}`);
     const branch = failedSpawnBranchLine(r, r.rollbackIncomplete, { local: true });
     if (branch) console.error(branch);
-    console.error(`Fix the cause and re-run \`${clientCommand()} retire ${r.retired}\`; the home holds the state that cleanup needs.`);
+    // The next one can run another version of a hook (pairHook), so it is worth a try before anything else.
+    console.error(`Run \`${clientCommand()} retire ${r.retired}\` again; the home holds the state that cleanup needs. If it says the same, fix the cause first.`);
     process.exit(1);
   }
   console.log(`Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
@@ -4147,7 +4148,7 @@ async function sessionCmd(home = flag("home")) {
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
       const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
-      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), ...(args.includes("--no-turn") ? { noTurn: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
+      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), ...(args.includes("--no-turn") ? { noTurn: true } : {}), ...(args.includes("--for-restart") ? { forRestart: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
@@ -4336,11 +4337,12 @@ function stopCmd() {
   if (planOnly && shown !== undefined) return cmdFail("E_BAD_ARGS", usageOf(usage));
   let receipt;
   try {
-    const { root, home } = namedInstance(name), recursive = !args.includes("--no-recursive");
+    // (A quiet restart starts one agent again, so its stop is of that one alone.)
+    const { root, home } = namedInstance(name), forRestart = args.includes("--for-restart"), recursive = !forRestart && !args.includes("--no-recursive");
     const plan = shown === undefined ? planStop(dirFlag(), root, name, { home, recursive }) : null;
     if (planOnly) return stopPlanAnswer(plan, `${clientCommand()} stop ${name}`);
     outliveReader();
-    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision: shown ?? plan.planRevision, idempotencyKey: key ?? randomUUID() });
+    receipt = applyStop(dirFlag(), root, name, { home, recursive, planRevision: shown ?? plan.planRevision, idempotencyKey: key ?? randomUUID(), forRestart });
   } catch (e) {
     const details = { ...e.details, ...(e.plan ? { plan: e.plan } : {}), ...(e.candidates ? { candidates: e.candidates } : {}) };
     return lifecycleFail(e, "E_LIFECYCLE_FAILED", Object.keys(details).length ? details : undefined);

@@ -3,9 +3,10 @@
  *  next turn back for the caller (`aweb refresh --when-quiet`), which stops, upgrades and starts it.
  *
  *  An agent is due when it needs a restart and
- *   - is quiet: no turn for an hour, and no timer and no background command of its own, which a restart
- *     would end. What runs the agent says so (runner.json); for a program that says nothing, nobody knows
- *     whether it waits for something, and it does not count as quiet;
+ *   - is quiet: no turn for an hour, and nothing of its own that a restart would end (a background command, a
+ *     wake-up) or can lose (a timer for one time, whose time can pass while no program runs). What runs the
+ *     agent says so (runner.json); for a program that says nothing, nobody knows whether it waits for
+ *     something, and it does not count as quiet;
  *   - or has needed the restart for a day, and is between two turns;
  *   - or was stopped for its restart and does not run: that restart was killed, or its new program died
  *     (hold.json).
@@ -18,7 +19,7 @@ import { join } from "node:path";
 import { inspectInstanceSession, listInstances, resumeConversation } from "./core.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
 import { mendSwap, runningHomes } from "./live-renewal.mjs";
-import { CLIENT_MS, held, hold, holdOver, ofProgram, OLD_CLIENT, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release, restartNeeded } from "./renewal-record.mjs";
+import { CLIENT_MS, held, hold, holdOver, ofProgram, OLD_CLIENT, OVERDUE_MS, QUIET_MS, readRenewal, readRunner, release, restartGoesOn, restartNeeded } from "./renewal-record.mjs";
 import { ACTIVITY, lastTurn } from "./turn-activity.mjs";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
@@ -70,7 +71,9 @@ function unfinishedRow({ name, home }, now = Date.now()) {
 }
 
 /** The rows of one agent, or of every one of the deployment, that runs or was stopped for a restart that
- *  did not end. */
+ *  did not end. One agent has a row too when nothing runs and no restart of it goes on: `staysStopped: true`.
+ *  A restart whose new program does not run asks that, to tell a program that died (its hold is there, and there
+ *  is no such row) from one that somebody stopped. */
 export function restRows(ctx, root, { name = null, home, io } = {}) {
   // A home that cannot be read, or whose swap cannot be finished, is that agent's row and nobody else's.
   const row = (one, running) => {
@@ -87,7 +90,9 @@ export function restRows(ctx, root, { name = null, home, io } = {}) {
   if (name) {
     const found = resolveInstance(ctx, root, name, { home });
     const { running } = inspectInstanceSession(found.home, { io });
-    return running === null ? [] : row({ name, home: found.home }, running);
+    if (running === null) return [];
+    const rows = row({ name, home: found.home }, running);
+    return running || rows.length || restartGoesOn(found.home) ? rows : [{ agent: name, needs: false, due: false, staysStopped: true, reason: "does not run" }];
   }
   const stopped = listInstances(root, undefined, io, { askProviders: false }).flatMap((agent) => agent.instances)
     .filter((one) => one.running === false && !one.retirePending && !one.retire).map((one) => ({ name: one.instance, home: one.home }));

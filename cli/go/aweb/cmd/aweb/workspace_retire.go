@@ -647,7 +647,7 @@ func (r *retirement) revoke(registry *awid.RegistryClient, base, domain, team st
 		// The holder acts on the member's own signed request, which nothing
 		// can make now. The founder in use here ends the membership of their
 		// own domain's team themselves; anybody else leaves it to the holder.
-		if founderHome = selectedFounderHome(domain); founderHome == "" {
+		if founderHome = selectedFounderHome(domain, team); founderHome == "" {
 			return errRetireControllerMissing
 		}
 	} else if r.authority.keyHolder {
@@ -680,11 +680,17 @@ func (r *retirement) revoke(registry *awid.RegistryClient, base, domain, team st
 }
 
 // selectedFounderHome is the founder home of the person in use here when they
-// founded domain, else empty.
-func selectedFounderHome(domain string) string {
+// founded domain, else empty; and empty when it holds no key of team, which
+// then is on another computer.
+func selectedFounderHome(domain, team string) string {
 	selection, err := personlocal.Selected()
 	if err != nil || selection.Kind != "founder" || awconfig.NormalizeDomain(selection.Domain) != domain {
 		return ""
+	}
+	if team != "admin" {
+		if held, err := standinghome.TeamKeyExists(selection.Home, domain, team); err == nil && !held {
+			return ""
+		}
 	}
 	return selection.Home
 }
