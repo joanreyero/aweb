@@ -51,7 +51,7 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	nThreads, before := threads(), len(bodies())
 
 	for _, tc := range []struct{ body, code string }{
-		{"agent: weasley-fix | The fix of the count\ntask: task-d13-28", codeAgentLineByHand},
+		{"agent: weasley-fix | The fix of the count\ntask: task-example-1", codeAgentLineByHand},
 		{"  \r\nagent: spawner | The fix", codeAgentLineByHand},
 		{"starting: luna-threads | Threads in aweb", codeStartingLineByHand},
 		{"\r\n\tstarting: luna-threads | Threads in aweb\r\n", codeStartingLineByHand},
@@ -107,8 +107,8 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 		}
 		return answer
 	}
-	doing := spawned("writer-fix", "--for-thread", thread, "--doing", "The fix of the count", "--for-task", "task-d13-28")
-	agentLine := "agent: writer-fix | The fix of the count\ntask: task-d13-28"
+	doing := spawned("writer-fix", "--for-thread", thread, "--doing", "The fix of the count", "--for-task", "task-example-1")
+	agentLine := "agent: writer-fix | The fix of the count\ntask: task-example-1"
 	if doing["agent_sent"] != true || doing["agent_line"] != agentLine {
 		t.Fatalf("spawn --doing: %v", doing)
 	}

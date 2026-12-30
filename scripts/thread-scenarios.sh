@@ -2,8 +2,7 @@
 # thread-scenarios.sh: every thread act of the aweb client, run against the
 # real service between two scratch agents, A and B, with PASS or FAIL for
 # each check. A sends; B is the other side and plays "the person" of each
-# thread. The scenarios are those of Task task-d13-21; the doc is
-# docs/contributing.md, "Thread scenarios".
+# thread. The doc is docs/contributing.md, "Thread scenarios".
 #
 #   scripts/thread-scenarios.sh --aweb <aweb executable> \
 #     --a-home <A's identity home> --b-home <B's identity home> \

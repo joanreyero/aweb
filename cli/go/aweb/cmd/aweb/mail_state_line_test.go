@@ -45,7 +45,7 @@ func TestStateLineOf(t *testing.T) {
 		{"I am idle", "", "", "", false},
 		// What a waiting line waits for.
 		{"state: waiting for the review\non: agent:moody-review-2", "waiting", "for the review", "agent:moody-review-2", true},
-		{"state: waiting\non: task:task-d13-28", "waiting", "", "task:task-d13-28", true},
+		{"state: waiting\non: task:task-example-1", "waiting", "", "task:task-example-1", true},
 		{"state: waiting\non: thread:" + stateTestThread, "waiting", "", "thread:" + stateTestThread, true},
 		{"state: waiting for it\r\n  on: agent:moody  \r\n", "waiting", "for it", "agent:moody", true},
 		{"state: waiting for it\non: agent:moody\nmore lines", "waiting", "for it", "agent:moody", true},
@@ -85,8 +85,8 @@ func TestStateLineBody(t *testing.T) {
 	}{
 		{[]string{"waiting", "for the review"}, "agent:moody-review", "state: waiting for the review\non: agent:moody-review"},
 		{[]string{"waiting", "  for the review  "}, "  agent:moody-review  ", "state: waiting for the review\non: agent:moody-review"},
-		{[]string{"waiting"}, "task:task-d13-28", "state: waiting\non: task:task-d13-28"},
-		{[]string{"waiting", "  "}, "task:task-d13-28", "state: waiting\non: task:task-d13-28"},
+		{[]string{"waiting"}, "task:task-example-1", "state: waiting\non: task:task-example-1"},
+		{[]string{"waiting", "  "}, "task:task-example-1", "state: waiting\non: task:task-example-1"},
 		{[]string{"waiting", "for the build"}, "thread:" + other, "state: waiting for the build\non: thread:" + other},
 		{[]string{"waiting"}, "thread:" + other, "state: waiting\non: thread:" + other},
 		{[]string{"waiting", strings.Repeat("é", 120)}, "agent:a", "state: waiting " + strings.Repeat("é", 120) + "\non: agent:a"},
@@ -400,7 +400,7 @@ func TestThreadStateLineOn(t *testing.T) {
 		name, body, want string
 	}{
 		{"an agent", "state: waiting for the review\non: agent:moody-review", `{"word":"waiting","note":"for the review","message_id":"m1","on":{"kind":"agent","id":"moody-review"}}`},
-		{"a Task, no note", "state: waiting\non: task:task-d13-28", `{"word":"waiting","message_id":"m1","on":{"kind":"task","id":"task-d13-28"}}`},
+		{"a Task, no note", "state: waiting\non: task:task-example-1", `{"word":"waiting","message_id":"m1","on":{"kind":"task","id":"task-example-1"}}`},
 		{"a thread", "state: waiting for the build\non: thread:" + stateTestThread, `{"word":"waiting","note":"for the build","message_id":"m1","on":{"kind":"thread","id":"` + stateTestThread + `"}}`},
 		{"an older line", "state: waiting for the review", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},
 		{"a bad form", "state: waiting for the review\non: agent:Moody", `{"word":"waiting","note":"for the review","message_id":"m1","on":null}`},

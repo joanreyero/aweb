@@ -148,12 +148,12 @@ func TestMatterOfReadsTheTask(t *testing.T) {
 		want bool
 	}{
 		{"no task line", resolveRows(person, agent), false},
-		{"a slug", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: task-d13-21")), true},
+		{"a slug", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: task-example-1")), true},
 		{"none", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: none")), false},
-		{"a slug, then none", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: task-d13-21"), plainMailOf("m3", agent, person, "task: none")), false},
-		{"none, then a slug", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: none"), plainMailOf("m3", agent, person, "task: task-d13-21")), true},
+		{"a slug, then none", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: task-example-1"), plainMailOf("m3", agent, person, "task: none")), false},
+		{"none, then a slug", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: none"), plainMailOf("m3", agent, person, "task: task-example-1")), true},
 		{"a value that is no slug", resolveRows(person, agent, plainMailOf("m2", agent, person, "task: Fix The Count")), false},
-		{"the person's task line", resolveRows(person, agent, plainMailOf("m2", person, agent, "task: task-d13-21")), false},
+		{"the person's task line", resolveRows(person, agent, plainMailOf("m2", person, agent, "task: task-example-1")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := matterOfRows(tc.rows).hasTask(); got != tc.want {
@@ -230,9 +230,9 @@ func TestMatterRefusal(t *testing.T) {
 		{"children before agents", threadMatter{}, child, agent, codeOpenChildren, false},
 		{"agents", threadMatter{}, nil, agent, codeOpenAgents, true},
 		{"agents before points", threadMatter{points: listOpen}, nil, agent, codeOpenAgents, true},
-		{"a Task skips the points", threadMatter{points: listOpen, task: "task-d13-21"}, nil, nil, "", true},
-		{"a Task does not skip children", threadMatter{points: listOpen, task: "task-d13-21"}, child, nil, codeOpenChildren, false},
-		{"a Task does not skip agents", threadMatter{points: listOpen, task: "task-d13-21"}, nil, agent, codeOpenAgents, true},
+		{"a Task skips the points", threadMatter{points: listOpen, task: "task-example-1"}, nil, nil, "", true},
+		{"a Task does not skip children", threadMatter{points: listOpen, task: "task-example-1"}, child, nil, codeOpenChildren, false},
+		{"a Task does not skip agents", threadMatter{points: listOpen, task: "task-example-1"}, nil, agent, codeOpenAgents, true},
 		{"task none checks the points", threadMatter{points: listOpen, task: "none"}, nil, nil, codeOpenPoints, true},
 		{"an escape", threadMatter{points: listOpen, escaped: true}, child, agent, "", false},
 		{"an escape over agents", threadMatter{escaped: true}, nil, agent, "", false},
@@ -636,7 +636,7 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	// A thread with a Task: children are checked, points are not.
 	task := agent("send", "--to-did", to, "--subject", "The sidebar", "--body", "I start on the sidebar.").thread(t).ConversationID
 	agent("send", "--conversation-id", task, "--body", list).thread(t)
-	agent("send", "--conversation-id", task, "--task", "task-d13-21").thread(t)
+	agent("send", "--conversation-id", task, "--task", "task-example-1").thread(t)
 	under := agent("send", "--to-did", to, "--subject", "Sidebar review", "--body", "The review starts.", "--parent", task).thread(t).ConversationID
 	agent("resolve", task).refused(t, codeOpenChildren)
 	agent("resolve", under).thread(t)
