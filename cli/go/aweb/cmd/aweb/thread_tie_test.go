@@ -333,11 +333,11 @@ func TestTiedAgentsOf(t *testing.T) {
 	if got, err := tiedAgentsOf(context.Background(), agentSeat(t, noFolder), testParentUUID1); err != nil || got != nil || len(read) != 0 {
 		t.Fatalf("no organisation folder: %+v, %v, read %v; want nothing read", got, err, read)
 	}
-	rows = []statusRow{{Instance: "weasley-fix", LiveState: "idle", ForThread: &struct {
+	rows = []statusRow{{Instance: "writer-fix", LiveState: "idle", ForThread: &struct {
 		ConversationID string `json:"conversationId"`
 	}{testParentUUID1}}}
 	got, err := tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
-	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"weasley-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
+	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"writer-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
 		t.Fatalf("a lead's thread: %+v, %v, read %v", got, err, read)
 	}
 	readErr = errors.New("the framework\nfailed")
@@ -368,7 +368,7 @@ func TestFormatAgentLine(t *testing.T) {
 	if got := formatAgentLine("weasley-fix", "  The fix of\nthe count ", ""); got != "agent: weasley-fix | The fix of the count" {
 		t.Fatalf("got %q", got)
 	}
-	if got := formatAgentLine("weasley-fix", "Review", "task-d13-28"); got != "agent: weasley-fix | Review\ntask: task-d13-28" {
+	if got := formatAgentLine("weasley-fix", "Review", "task-example-1"); got != "agent: weasley-fix | Review\ntask: task-example-1" {
 		t.Fatalf("got %q", got)
 	}
 	long := formatAgentLine("weasley-fix", strings.Repeat("é", 80), "")
@@ -376,7 +376,7 @@ func TestFormatAgentLine(t *testing.T) {
 		t.Fatalf("doing has %d code points; want %d", len([]rune(rest)), maxAgentLineDoingRunes)
 	}
 	// Each line is read by the wire's own parse.
-	if threadLineKey(formatAgentLine("weasley-fix", "Review", "task-d13-28")) != "agent" {
+	if threadLineKey(formatAgentLine("weasley-fix", "Review", "task-example-1")) != "agent" {
 		t.Fatal("the agent line is no agent line by the wire")
 	}
 }

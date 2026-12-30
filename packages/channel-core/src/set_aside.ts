@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TaughtCommand } from "./message_presentation.js";
 
 /** A message that was not shown: its sender is not confirmed, or it cannot be opened. */
 export interface HeldMessage {
@@ -30,12 +31,14 @@ export interface SetAsideOptions {
   attempt(message: HeldMessage): Promise<boolean>;
   /** A page of the reader's unread mail, as it would be held, newest first. */
   unread(cursor?: string): Promise<{ messages: HeldMessage[]; next?: string }>;
+  /** Whether the record says that the message was shown: asked for each that is held at the start. */
+  wasShown?(message: HeldMessage): boolean;
   /** One line for the agent. It throws while the agent cannot be told. */
   tell(line: string): Promise<void>;
-  /** The client that lists what waits. */
-  command: string;
-  /** The command that reads the room, where there is one. */
-  roomCommand?: string;
+  /** Writes the command that lists what waits. */
+  command: TaughtCommand;
+  /** Whether a command reads the room here. */
+  readsRoom: boolean;
   log(message: string): void;
   now?: () => number;
 }
@@ -57,7 +60,8 @@ export const HELD_OF_ONE_SENDER_MAX = 100;
  * and its own clock.
  */
 interface Sender {
-  messages: Map<string, HeldMessage>;
+  /** One that its event showed meanwhile is tried like the others, until it is marked read, and not told as waiting. */
+  messages: Map<string, HeldMessage & { shown?: boolean }>;
   /** More of their mail waits than is kept here; the unread mail has it. */
   more: boolean;
   /** Up to where the unread mail was read for it. */
@@ -94,8 +98,12 @@ export class SetAside {
     this.now = options.now ?? Date.now;
     for (const key of options.record.heldKeys()) {
       const message = parseKey(key);
-      if (message) this.put(message);
-      else options.record.release(key);
+      if (!message) {
+        options.record.release(key);
+        continue;
+      }
+      this.put(message);
+      if (options.wasShown?.(message)) this.shown(message);
     }
   }
 
@@ -113,6 +121,15 @@ export class SetAside {
     if (this.put(message)) this.changes += 1;
     // Also for one that is here already: its last save may have failed, or be under way.
     await this.save();
+  }
+
+  /** The agent was given the message: it is not told any more that it waits. */
+  shown(message: Pick<HeldMessage, "kind" | "conversationID" | "messageID">): void {
+    const id = messageKey(message);
+    for (const { messages } of this.senders.values()) {
+      const there = messages.get(id);
+      if (there) messages.set(id, { ...there, shown: true });
+    }
   }
 
   /** The agent is told, and some of what waits is tried again. */
@@ -290,8 +307,9 @@ export class SetAside {
     let more = this.beyond;
     for (const sender of this.senders.values()) {
       more ||= sender.more;
-      for (const { refused, kind, messageID } of sender.messages.values()) {
+      for (const { refused, kind, messageID, shown } of sender.messages.values()) {
         if (messageID === "") { more = true; continue; }
+        if (shown) continue;
         count[refused ? "refused" : "waiting"] += 1;
         kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       }
@@ -307,8 +325,8 @@ export class SetAside {
       ...(count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : []),
       ...(count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []),
     ];
-    const { command, roomCommand } = this.options, rooms = kinds.get("room");
-    const list = [...(kinds.has("mail") ? [`${command} mail inbox`] : []), ...(kinds.has("chat") ? [`${command} chat pending`] : []), ...(rooms && roomCommand ? [roomCommand] : [])];
+    const { command, readsRoom } = this.options, rooms = kinds.get("room");
+    const list = [...(kinds.has("mail") ? [command("mail inbox")] : []), ...(kinds.has("chat") ? [command("chat pending")] : []), ...(rooms && readsRoom ? [command("room read")] : [])];
     try {
       await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more than are counted here" : ""}${rooms ? `; ${rooms} of them in the team room` : ""}.${list.length ? ` To list them: ${list.join(" ; ")}` : ""}`);
     } catch { return; } // The next round tells it.
@@ -324,7 +342,7 @@ function groupKey({ key, refused }: Pick<Sender, "key" | "refused">): string {
   return `${key} ${refused}`;
 }
 
-function messageKey({ kind, conversationID, messageID }: HeldMessage): string {
+function messageKey({ kind, conversationID, messageID }: Pick<HeldMessage, "kind" | "conversationID" | "messageID">): string {
   return JSON.stringify([kind, conversationID, messageID]);
 }
 

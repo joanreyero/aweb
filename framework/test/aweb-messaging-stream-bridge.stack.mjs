@@ -114,8 +114,9 @@ const START = { type: "message_start", message: {} };
 /** Runs the bridge as the helper, with the stand-in Claude scripted by `turns`, after the asker's
  *  mails were sent: the channel hands them over as it connects. `dir`: the directory of an earlier
  *  run, whose home this one starts in, as a stop and a start of one agent do. `stopWhen`: the bridge is
- *  told to stop (SIGTERM) as soon as its home says so. `ackRetryMs`: the steps at which it tries again. */
-async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, stopWhen = null, seat = WORLD.seat, ackRetryMs = undefined }) {
+ *  told to stop (SIGTERM) as soon as its home says so. `ackRetryMs`: the steps at which it tries again,
+ *  and `askRetryMs` those at which it asks Claude again for a reply that it did not see. */
+async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, stopWhen = null, seat = WORLD.seat, ackRetryMs = undefined, askRetryMs = undefined }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
@@ -132,7 +133,7 @@ async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, 
   const env = { ...CLIENT_ENV, STAND_IN_DIR: dir, AWEB_STREAM_CLAUDE: join(bin, "claude"), AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: seat };
   const signals = new EventEmitter(), until = Date.now() + LIMIT_MS;
   const stop = stopWhen && setInterval(() => { if (stopWhen(home) || Date.now() > until) { clearInterval(stop); signals.emit("SIGTERM"); } }, 20);
-  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, ackRetryMs });
+  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, ackRetryMs, askRetryMs });
   if (stop) clearInterval(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, claudeArgs: lines("claude-args.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -335,16 +336,21 @@ test("a reply that the service refuses is kept in the home, the next start tells
 test("mails that wait across a stop are read again by the client, and Claude gets them as from the channel; the home holds no text of them", async (t) => {
   const first = ask("What is 2 + 2?");
   const plain = ask("And 3 + 3?"), sealed = ask("Is it secret?", ["--e2ee"]);
-  // The first turn runs until both other mails wait in the home, and the stop cuts it.
-  const r = await bridge(t, { turns: [[START, text(0, "It is"), { wait: LIMIT_MS }]], stopWhen: (home) => kept(home, "waiting").length === 2 && kept(home, "cut").length === 1 });
+  const records = (home) => kept(home, "waiting").map((name) => readFileSync(join(home, ".aweb-stream", "waiting", name), "utf8")).join("");
+  const bothWait = (home) => [plain, sealed].every((mail) => records(home).includes(mail.message_id));
+  // The first turn runs until both other mails wait in the home, and the stop cuts it. The record of the first
+  // mail can be there too, until the client marked that mail read.
+  const r = await bridge(t, { turns: [[START, text(0, "It is"), { wait: LIMIT_MS }]], stopWhen: (home) => bothWait(home) && kept(home, "cut").length === 1 });
   assert.equal(r.given.length, 1, r.shown);
-  const waiting = kept(r.home, "waiting").map((name) => readFileSync(join(r.home, ".aweb-stream", "waiting", name), "utf8")).join("");
+  const waiting = records(r.home);
   for (const mail of [plain, sealed]) assert.ok(waiting.includes(mail.message_id), r.shown);
   assert.doesNotMatch(waiting, /3 \+ 3|secret|verified/);
 
   // A mail that comes from the channel itself, to compare with.
   const live = ask("And 4 + 4?");
-  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [RESUMED, ...Array(4).fill([START, text(0, "Noted.")])], ackRetryMs: [50] });
+  // This Claude does not send the cut reply, so the bridge asks for it again, by default after 5 s. On a slow
+  // machine that took the turn of a mail that waited. Here it asks again after an hour: not while the test runs.
+  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [RESUMED, ...Array(4).fill([START, text(0, "Noted.")])], ackRetryMs: [50], askRetryMs: [3_600_000] });
   assert.equal(again.given.length, 5, again.shown);
   assert.match(again.given[1], new RegExp(`notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${first.message_id} `));
   const [plainAgain, sealedAgain, cameLive] = [[plain, "And 3 + 3?"], [sealed, "Is it secret?"], [live, "And 4 + 4?"]].map(([sent, body]) => {

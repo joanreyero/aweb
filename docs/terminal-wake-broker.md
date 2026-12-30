@@ -205,8 +205,10 @@ observation remains advisory rather than a readiness failure.
 
 The `blocked` refusal prevents wake text and Enter from answering a modal such
 as a permission prompt or AskUserQuestion. It relies on inspection identifying
-the modal; `unknown` still delivers, and a modal appearing between inspection and input requires protection
-in the session/harness transport. A submitted-input receipt is not evidence of
+the modal; `unknown` goes on to the input, and protecting a modal then is the session/harness transport's job.
+`aweb`'s transport does: its `session input` types nothing unless the agent waits for a message
+([Input](../framework/docs/desktop-cli-api.md#input)), and the message stays unread for the retries below.
+A submitted-input receipt is not evidence of
 model consumption.
 
 Persistent refusal backs off the coalesced stream re-open: five
@@ -247,8 +249,9 @@ does not say so. The record keeps a message for 30 days after its last try.
 
 The terminal gets one line for all of them: how many wait whose sender cannot
 be checked now, how many are refused, and the command that lists them. Nothing
-in it comes from a message, no name, subject or text. It comes again only when
-messages wait anew after there were none, and at most once an hour.
+in it comes from a message, no name, subject or text. A message that its event
+has shown since is not counted. The line comes again only when messages wait
+anew after there were none, and at most once an hour.
 
 Setting room posts aside is tested in channel-core only. It has not run with a
 broker and a server that has rooms.

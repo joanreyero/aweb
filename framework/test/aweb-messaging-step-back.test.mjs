@@ -52,7 +52,9 @@ async function published(t) {
 
 for (const harness of ["claude", "pi", "codex"]) {
   test(`a ${harness} agent made now keeps its client, its home and its way to hear under 0.1.9, and after`, { skip: tagged ? false : `needs the tag ${TAG}` }, async (t) => {
-    const program = join(realpathSync(mkdtempSync(join(tmpdir(), "aweb-program-"))), harness);
+    const programs = realpathSync(mkdtempSync(join(tmpdir(), "aweb-program-")));
+    t.after(() => rmSync(programs, { recursive: true, force: true }));
+    const program = join(programs, harness);
     writeFileSync(program, `#!${process.execPath}\n${PROGRAM}`, { mode: 0o755 });
     const { fx, host, log } = awebMessagingDeployment(t, { "launch-configs": { quiet: { harness, executable: program } } });
     t.after(leaveEnclosingInstance(fx.base)); // this worker starts a tmux server: as no instance
@@ -67,12 +69,16 @@ for (const harness of ["claude", "pi", "codex"]) {
     const before = await published(t);
     for (const [release, core] of [["0.1.9", before], ["this one again", now], ["0.1.9 once more", before]]) {
       rmSync(join(home, "ran"), { force: true });
+      rmSync(join(home, ".codex"), { recursive: true, force: true });
       await fx.inEnv(() => core.startInstanceSession(home));
       assert.ok(await waitUntil(() => existsSync(join(home, "ran")), `the agent's program runs under ${release}`));
       const [client, identity, delivery, args] = readFileSync(join(home, "ran"), "utf8").split("\n");
       assert.deepEqual([client, identity, delivery], [env.AWEB_STANDING_CLIENT, env.AWEB_STANDING_IDENTITY_HOME, env.AWEB_DELIVERY ?? ""], release);
       if (harness !== "codex") assert.match(args, harness === "claude" ? /aweb-channel-standing@inline/ : /--extension/, release);
       assert.deepEqual([recorded().env, recorded().launch], [env, launch], `recorded under ${release}`);
+      // Codex gets its rules at every start, also where the hook runs under an earlier framework.
+      if (harness === "codex") assert.match(readFileSync(join(home, ".codex/rules/aweb.rules"), "utf8"), new RegExp(`^prefix_rule\\(pattern = \\["${env.AWEB_STANDING_CLIENT.replaceAll(".", "\\.")}","mail","reply"\\]`, "m"), release);
+      else assert.equal(existsSync(join(home, ".codex")), false, release);
       assert.equal((await fx.inEnv(() => core.stopInstanceSession(home, { graceMs: 5000 }))).stopped, true, release);
       await waitUntil(() => existsSync(join(home, ".oats-start-exited")), "its start wrapper to exit");
     }

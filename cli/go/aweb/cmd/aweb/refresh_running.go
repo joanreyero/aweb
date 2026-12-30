@@ -35,6 +35,9 @@ const (
 	// frameworkOldBridge is the restart's reason of a program from before the
 	// notices (framework/lib/renewal-record.mjs OLD_BRIDGE).
 	frameworkOldBridge = "old bridge"
+	// frameworkRestartEnded is the framework's refusal of the quiet restart's own
+	// stop or start (--for-restart): somebody stopped the agent since it began.
+	frameworkRestartEnded = "E_RESTART_ENDED"
 )
 
 // frameworkBusy are the framework's refusals of a stop beside another command
@@ -48,6 +51,7 @@ The agent is stopped, its files are made again, and it starts with its conversat
   aweb refresh <agent> --live         New rules for an agent that runs, with no stop. It is told
                                       what changed at the top of its next turn. What only a restart
                                       can bring (a newer aweb, a hook) is named and left.
+                                      It ends the undo of the agent's last refresh.
   aweb refresh <agent> --when-quiet   Restart the agent with its conversation when it needs a restart
                                       and did nothing for an hour, or needed it for a day and is
                                       between two turns. A newer aweb client alone restarts it at
@@ -58,7 +62,8 @@ AWEB_LIVE_RULES=off makes both do nothing.
 
 Exit codes of --live and --when-quiet: 0 done, 1 failed for one agent or more, 2 wrong use,
 3 nothing to do, 4 switched off. An agent that --live leaves with an old rule is "behind": 1 for
-that agent by name, and with --all a count in the last line, which fails nothing.`
+that agent by name, and with --all a count in the last line, which fails nothing.
+A refresh without them ends with 1 for "behind" too.`
 
 // quietRestartBudget is how long one run of --when-quiet begins further
 // restarts. A timer's run has a limit, and the next run does the rest.
@@ -93,7 +98,7 @@ type refreshedAgent struct {
 	// Status is "renewed", "current", "behind" (a rule of it stayed old, which
 	// Reason names) or "failed" for --live, and "restarted",
 	// "waiting" (it needs a restart and is not due), "current" (it needed none
-	// after all) or "failed" for --when-quiet.
+	// after all, or somebody stopped it) or "failed" for --when-quiet.
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
 	Code   string `json:"code,omitempty"`
@@ -105,6 +110,8 @@ type refreshedAgent struct {
 	// Restart is what only a restart brings, Respawn what only a new agent gets.
 	Restart []string `json:"restart,omitempty"`
 	Respawn []string `json:"respawn,omitempty"`
+	// Undo is "gone" when --live ended the undo of the agent's last refresh.
+	Undo string `json:"undo,omitempty"`
 	// Seconds is how long the restart took.
 	Seconds float64       `json:"seconds,omitempty"`
 	Steps   []refreshStep `json:"steps,omitempty"`
@@ -133,6 +140,8 @@ type restRow struct {
 	Due   bool   `json:"due"`
 	// Stopped: a restart was killed after its stop, and only the start is left.
 	Stopped bool `json:"stopped"`
+	// StaysStopped: nothing runs, and no restart of it goes on.
+	StaysStopped bool `json:"staysStopped"`
 	// Failed: it is due and cannot be restarted with its conversation.
 	Failed bool   `json:"failed"`
 	Why    string `json:"why"`
@@ -145,6 +154,11 @@ type restRow struct {
 	Reasons []string `json:"reasons"`
 	// down: this run left it with no program that runs (refreshAgent sets it).
 	down bool
+}
+
+// restAnswer is what `instance rest` answers without --hold: it holds nothing.
+type restAnswer struct {
+	Agents []restRow `json:"agents"`
 }
 
 func runRunningRefresh(ctx context.Context, out, errOut io.Writer, args []string, r runningRefresh) error {
@@ -230,9 +244,7 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 	if err != nil {
 		return nil, err
 	}
-	var rest struct {
-		Agents []restRow `json:"agents"`
-	}
+	var rest restAnswer
 	if err := json.Unmarshal(raw, &rest); err != nil {
 		return nil, fmt.Errorf("parse the agents that need a restart: %w", err)
 	}
@@ -251,7 +263,8 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 		}
 	})
 	begun, wait := time.Now(), ""
-	for _, row := range rest.Agents {
+	for i := range rest.Agents {
+		row := &rest.Agents[i]
 		if !row.Needs {
 			continue
 		}
@@ -264,7 +277,7 @@ func refreshWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 			first := rest.Agents[slices.IndexFunc(rest.Agents, unfinished)].Agent
 			wait = fmt.Sprintf("it is due, and %s comes first, whose restart did not end (when it cannot start, `aweb stop %s` ends that)", first, first)
 		}
-		agent := restartWhenQuiet(ctx, fw, out, errOut, r, &row, wait)
+		agent := restartWhenQuiet(ctx, fw, out, errOut, r, row, wait)
 		answer.Agents = append(answer.Agents, agent)
 		if row.down {
 			wait = "it is due, and " + row.Agent + " did not start again: no further agent is stopped in this run"
@@ -353,6 +366,29 @@ type notDueError struct {
 
 func (e *notDueError) Error() string { return e.reason }
 
+// restartEnded says that somebody stopped the agent after its quiet restart
+// began: it stays stopped, and the restart needs no further try.
+func restartEnded(err error) bool {
+	var fwErr *frameworkError
+	return errors.As(err, &fwErr) && fwErr.Code == frameworkRestartEnded
+}
+
+// somebodyStopped asks why no new program was seen after a quiet restart's
+// start. Only the framework's own word that the agent stays stopped is a yes: the
+// program may have died, or run where the look at it was not answered.
+func somebodyStopped(runFW func(...string) (json.RawMessage, error), agent string, scope []string) bool {
+	raw, err := runFW(append([]string{"instance", "rest", agent, "--json"}, scope...)...)
+	var rest restAnswer
+	return err == nil && json.Unmarshal(raw, &rest) == nil && len(rest.Agents) == 1 && rest.Agents[0].StaysStopped
+}
+
+// leaveStopped gives the agent of the row to who stopped it: nothing of its
+// restart is left, so it holds up no other agent.
+func (row *restRow) leaveStopped() error {
+	row.Due, row.down = false, false
+	return &notDueError{reason: "somebody stopped it"}
+}
+
 // holdForRestart holds the agent's next turn back, or says why now is not the
 // moment.
 func holdForRestart(runFW func(...string) (json.RawMessage, error), agent string, scope []string) (restRow, error) {
@@ -380,10 +416,10 @@ func releaseHold(runFW func(...string) (json.RawMessage, error), agent string, s
 }
 
 // continueAgent starts the agent with its conversation, at the second try when
-// the first one fails.
+// the first one fails, unless somebody stopped it.
 func continueAgent(ctx context.Context, start func() error) error {
-	if start() == nil {
-		return nil
+	if err := start(); err == nil || restartEnded(err) {
+		return err
 	}
 	select {
 	case <-time.After(continueRetryWait):
@@ -411,6 +447,9 @@ func (a *runningRefreshOutput) writeText(out io.Writer) {
 			line += "; it is told after its restart"
 		} else if agent.Told != nil {
 			line += "; it is told at its next turn"
+		}
+		if agent.Undo == "gone" {
+			line += "; the undo of its last refresh is gone"
 		}
 		if len(agent.Restart) > 0 && agent.Status != "restarted" {
 			line += "; needs a restart (" + strings.Join(agent.Restart, ", ") + ")"

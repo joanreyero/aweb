@@ -28,9 +28,12 @@ import (
 // team's teams.yaml membership, which standinghome.LoadService then reads for
 // every signed request (docs/design/aweb-cli.md §1.2, §3.1).
 
+// connectRequest says of the computer what the member's teammates may read: the
+// service gives them what it holds. So it does not name the home's folder. A
+// field that is left out empties what the service holds of it.
 type connectRequest struct {
-	Hostname      string `json:"hostname"`
-	WorkspacePath string `json:"workspace_path"`
+	// Hostname is an agent's computer. A person's connect leaves it out.
+	Hostname string `json:"hostname,omitempty"`
 	// AgentType is the member's label in its team. Only a program's seat sends
 	// one (agentTypeProgram): without it the service writes "agent".
 	AgentType string `json:"agent_type,omitempty"`
@@ -177,7 +180,7 @@ func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, se
 	}
 
 	hostname, _ := os.Hostname()
-	request := connectRequest{Hostname: hostname, WorkspacePath: home.Root}
+	request := connectRequest{Hostname: hostname}
 	program, err := standinghome.ReadProgram(home.Root)
 	if err != nil {
 		return connectOutput{}, err
@@ -373,9 +376,9 @@ func verifiedHomeService(ctx context.Context, home standinghome.Home, teamID str
 // lockedSelection reads the selection under the home's write lock and
 // releases the lock before any request.
 func lockedSelection(home standinghome.Home, teamID, base string, expect func(connectSelection) error) (connectSelection, ed25519.PrivateKey, error) {
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	lock, err := lockHome(home)
 	if err != nil {
-		return connectSelection{}, nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return connectSelection{}, nil, err
 	}
 	defer lock.Close()
 	selection, key, err := selectConnect(home, teamID, base)
@@ -420,9 +423,9 @@ var saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
 // began and was interrupted in is completed by running it again; until then
 // standinghome.LoadService refuses the home.
 func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse, expect func(connectSelection) error) error {
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	lock, err := lockHome(home)
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return err
 	}
 	defer lock.Close()
 	op := awconfig.CredentialOperation{Command: "connect", Intent: awconfig.CredentialIntent(map[string]any{

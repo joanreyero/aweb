@@ -1,5 +1,5 @@
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
-import { expandInlineValues } from "./argv.mjs";
+import { expandInlineValues, flagValue, harnessOfFlags } from "./argv.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 /** A usage line as the command that was run takes it: under aweb's launcher without the flags aweb
  *  refuses before it hands a command over, --server and --run-source (cli/go/aweb/cmd/aweb/spawn.go,
@@ -177,11 +177,12 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree add --purpose <p> --branch <b> --base <remote-branch> [--repo <member key|clone path>] [--preview] [--json]" },
   { command: "worktree remove", operands: [], values: ["--purpose"], switches: ["--json"], refused: WORKTREE_REFUSED,
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
-  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
+  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn", "--for-restart"],
     usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
   { command: "restart", operands: ["instance"], values: ["--home", "--dir"], switches: ["--now", "--empty", "--json"],
     usage: `usage: ${clientCommand()} restart <instance> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--plan", "--no-recursive", "--json"],
+  // --for-restart, here and on start: the two commands of a quiet restart, and nobody else's (lib/renewal-record.mjs).
+  { command: "stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--plan", "--no-recursive", "--for-restart", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--plan | --plan-revision <rev> --idempotency-key <key>] [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
   { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
     usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue [--no-turn]] [--json]" },
@@ -296,9 +297,9 @@ export function permanentWordsProblem(argv) {
 export function acceptsPermanentSpawn(args) {
   const typed = ["spawn", ...args];
   if (args.some((a) => a === "--help" || a === "-h") || commandArgvProblem(typed)) return false;
-  const { argv, problem } = expandInlineValues(typed), harness = argv[argv.indexOf("--harness") + 1];
-  if (problem || walkArgv(commandFlags(argv), argv).given === undefined || spawnTaskAsFlag(argv).problem || permanentWordsProblem(argv)) return false;
-  return !argv.includes("--server") && (!argv.includes("--harness") || LAUNCH_HARNESSES.includes(harness));
+  const { argv, problem, inline } = expandInlineValues(typed), named = harnessOfFlags((name) => flagValue(argv, inline, name));
+  if (problem || named.problem || walkArgv(commandFlags(argv), argv).given === undefined || spawnTaskAsFlag(argv).problem || permanentWordsProblem(argv)) return false;
+  return !argv.includes("--server") && (named.harness === undefined || LAUNCH_HARNESSES.includes(named.harness));
 }
 
 /** `oats spawn <soul> "<task>"` (aweb product spec §9): the task given after the soul is --task's, so the

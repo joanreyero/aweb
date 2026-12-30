@@ -1,6 +1,41 @@
 package main
 
-import "github.com/awebai/aw/aweb/awid"
+import (
+	"context"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// threadStateOfRow is the state of a thread from its row alone: the mails that
+// hold its question and its resolution (threadStateFromSummary), and the
+// newest line of each key, by the folds of a whole read. ok is false when they
+// do not settle it, and the thread is then read whole. The state has the last
+// question only.
+func threadStateOfRow(ctx context.Context, c messaging, conversationID string) (state threadState, ok bool) {
+	item, err := c.GetConversation(ctx, conversationID, true)
+	if err != nil || item.ThreadLines == nil {
+		return threadState{}, false
+	}
+	self := c.identity()
+	if state, ok = threadStateFromSummary(item, self.id()); !ok {
+		return threadState{}, false
+	}
+	if state.partyPair() == [2]string{} {
+		state.parties = nativeThreadPair(item, conversationID, self.id())
+	}
+	lines, personID := *item.ThreadLines, ""
+	if hasAnyThreadLine(lines) {
+		personID = c.threadPersonID(ctx)
+	}
+	counts := threadLines(personID, state.partyPair(), self)
+	for _, line := range lines {
+		if !counts(line) {
+			return threadState{}, false
+		}
+	}
+	foldThreadLines(ctx, c, conversationID, lines, personID, item, &state)
+	return state, true
+}
 
 // threadStateFromSummary is the state of a mail thread worked out from the
 // mails its summary carries (docs/mail-and-chat.md, "A thread's state in
@@ -25,12 +60,13 @@ func threadStateFromSummary(item *awid.ConversationItem, self string) (state thr
 		holds[question.MessageID], holds[question.ClosedBy], holds[question.AnsweredByAct] = true, true, true
 	}
 	// Before any question, one ordinary mail shows the pair that a resolve
-	// stands on.
+	// stands on. An encrypted one does not settle the state: the row carries no
+	// line of an encrypted thread, so that thread is read whole.
 	witness := len(state.Questions) == 0
 	for _, mail := range evidence {
 		switch {
 		case holds[mail.MessageID]:
-		case witness && stateActOf(mail) == nil:
+		case witness && stateActOf(mail) == nil && !awid.StoredRowEncrypted(mail.ContentMode, mail.MessageVersion, mail.Encrypted):
 			witness = false
 		default:
 			return threadState{}, false

@@ -14,7 +14,7 @@ import (
 // never a message of a thread. "agent" and "task" are the fourth and the fifth
 // quiet line of "Three quiet lines, v1": "An agent that works for a thread and
 // opens none: `agent: `" and "The Task of a thread: `task: `" (added to the
-// forms on 19 December 2026, for the pins of task-d13-14). "dropped" (its
+// forms on 19 December 2026). "dropped" (its
 // section "A resolve, and the line `dropped: `") says why a thread's matter
 // was dropped, so that a resolve passes over what is still open in it
 // (mail_resolve_open.go). "view" is the thread's view, which an app shows at
@@ -72,9 +72,8 @@ func isPersonRename(body string) bool {
 
 // lineCounts reports whether msg counts as a line of its thread: a mail that
 // a reader leaves out of its text, that no unread count counts, and that
-// `mail inbox` may mark read without showing it (Task task-hermione-100). It
-// counts only when it is verified and its signature binds its body
-// (signedParentParties), and either:
+// `mail inbox` may mark read without showing it. It counts only when it is
+// verified and its signature binds its body (signedParentParties), and either:
 //   - its sender is the person, and it is the person's rename
 //     (isPersonRename); or
 //   - it starts with a line's key, and it is the thread's agent's mail to the
@@ -84,11 +83,11 @@ func isPersonRename(body string) bool {
 //
 // Everything else is a message, also a mail that starts with a key: one that
 // does not verify, one of a third sender, and every mail between two agents
-// (a hidden mail that `mail inbox` marks read is a mail that an agent loses:
-// Task task-d13-21, joanreyero/aweb#25). Any other mail of the person is a
-// message too. When person is empty (the person cannot be established),
-// nothing is a line: the client fails visible. A thread act is never a line,
-// nor is a mail that cannot be read.
+// (a hidden mail that `mail inbox` marks read is a mail that an agent
+// loses). Any other mail of the person is a message too. When person is
+// empty (the person cannot be established), nothing is a line: the client
+// fails visible. A thread act is never a line, nor is a mail that cannot be
+// read.
 func lineCounts(msg awid.InboxMessage, person string, pair func() [2]string, reader threadIdentity) bool {
 	if person == "" || rowLineKey(msg) == "" {
 		return false

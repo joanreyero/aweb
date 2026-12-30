@@ -29,21 +29,13 @@ function client(script: StandingClientScript): StandingClient {
   return made;
 }
 
-async function launch(c: StandingClient, extra: NodeJS.ProcessEnv = {}): Promise<PackagedMCPChild & { stdoutLines: () => unknown[]; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> }> {
+async function launch(c: StandingClient, extra: NodeJS.ProcessEnv = {}): Promise<PackagedMCPChild & { exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> }> {
   const launched = await launchPackagedMCPChild(standingRoot, workdir(), { AWEB_STANDING_IDENTITY_HOME: c.home, AWEB_STANDING_CLIENT: c.path, ...extra });
   cleanups.push(() => { launched.child.kill("SIGKILL"); });
-  const lines: unknown[] = [];
-  let buffer = "";
-  launched.child.stdout.on("data", (chunk: string) => {
-    buffer += chunk;
-    const parts = buffer.split("\n");
-    buffer = parts.pop() || "";
-    for (const part of parts) if (part.trim()) lines.push(JSON.parse(part));
-  });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     launched.child.once("exit", (code, signal) => resolve({ code, signal }));
   });
-  return { ...launched, stdoutLines: () => lines, exited };
+  return { ...launched, exited };
 }
 
 const mail = { kind: "mail", content: "hello from alice", deliveryIntent: "wake", meta: { type: "mail", message_id: "m-1", conversation_id: "c-1", from: "alice", trust_status: "verified" } };

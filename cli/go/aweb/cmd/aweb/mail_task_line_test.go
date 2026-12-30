@@ -69,8 +69,8 @@ func TestTaskLineOnTheService(t *testing.T) {
 
 	// A new thread with a parent and a Task: the parent line opens it, then
 	// the task line, then the mail; the person reads its parent.
-	child := linesSent(t, agent("send", "--to-did", w.to, "--subject", "Fix the count", "--body", "Work starts.", "--parent", parent, "--task", "task-d13-28"), "parent", "task")
-	if got := w.bodies(t, child); !reflect.DeepEqual(got, []string{"parent: " + parent, "task: task-d13-28", "Work starts."}) {
+	child := linesSent(t, agent("send", "--to-did", w.to, "--subject", "Fix the count", "--body", "Work starts.", "--parent", parent, "--task", "task-example-1"), "parent", "task")
+	if got := w.bodies(t, child); !reflect.DeepEqual(got, []string{"parent: " + parent, "task: task-example-1", "Work starts."}) {
 		t.Fatalf("the new thread holds %q", got)
 	}
 	if got := w.person("show", "--conversation-id", child).thread(t).Thread.ParentConversationID; got != parent {
@@ -82,16 +82,16 @@ func TestTaskLineOnTheService(t *testing.T) {
 	// line; both before a body; and, without --task, the mail and then its
 	// parent line, as before. A plain send says no lines.
 	solo := linesSent(t, agent("send", "--to-did", w.to, "--subject", "Solo", "--body", "Hello.", "--task", "none"), "task")
-	linesSent(t, agent("send", "--conversation-id", solo, "--task", "task-d13-29"), "task")
-	linesSent(t, agent("send", "--conversation-id", solo, "--parent", parent, "--task", "task-d13-30"), "parent", "task")
-	linesSent(t, agent("send", "--conversation-id", solo, "--parent", parent, "--task", "task-d13-31", "--body", "On it."), "parent", "task")
+	linesSent(t, agent("send", "--conversation-id", solo, "--task", "task-example-2"), "task")
+	linesSent(t, agent("send", "--conversation-id", solo, "--parent", parent, "--task", "task-example-3"), "parent", "task")
+	linesSent(t, agent("send", "--conversation-id", solo, "--parent", parent, "--task", "task-example-4", "--body", "On it."), "parent", "task")
 	linesSent(t, agent("send", "--conversation-id", solo, "--parent", "none", "--body", "Moved."), "parent")
 	linesSent(t, agent("send", "--conversation-id", solo, "--body", "Plain."))
 	want := []string{
 		"Hello.", "task: none",
-		"task: task-d13-29",
-		"parent: " + parent, "task: task-d13-30",
-		"parent: " + parent, "task: task-d13-31", "On it.",
+		"task: task-example-2",
+		"parent: " + parent, "task: task-example-3",
+		"parent: " + parent, "task: task-example-4", "On it.",
 		"Moved.", "parent: none",
 		"Plain.",
 	}
@@ -112,7 +112,7 @@ func TestTaskLineUnderAMessageIDAndOfAQuestion(t *testing.T) {
 
 	apart := &secondApart{}
 	m := newMessageID(t)
-	again := []string{"send", "--to-did", w.to, "--subject", "Again", "--body", "Once.", "--parent", parent, "--task", "task-d13-28", "--message-id", m}
+	again := []string{"send", "--to-did", w.to, "--subject", "Again", "--body", "Once.", "--parent", parent, "--task", "task-example-1", "--message-id", m}
 	first := linesSent(t, apart.runs(agent)(again...), "parent", "task")
 	if second := result(t, apart.runs(agent)(again...), resultSentBefore, m); second["conversation_id"] != first {
 		t.Fatalf("again: %v; the first was in %s", second, first)
@@ -125,16 +125,16 @@ func TestTaskLineUnderAMessageIDAndOfAQuestion(t *testing.T) {
 	// The question opens a new thread and the task line follows; a parent
 	// opens it first; in a thread that exists the task line comes before the
 	// question.
-	asked := linesSent(t, agent("ask", "--subject", "Sign off", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--task", "task-d13-28"), "task")
-	if got := w.bodies(t, asked); len(got) != 2 || !strings.HasPrefix(got[0], "Sign off?") || got[1] != "task: task-d13-28" {
+	asked := linesSent(t, agent("ask", "--subject", "Sign off", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--task", "task-example-1"), "task")
+	if got := w.bodies(t, asked); len(got) != 2 || !strings.HasPrefix(got[0], "Sign off?") || got[1] != "task: task-example-1" {
 		t.Fatalf("the asked thread holds %q", got)
 	}
-	askedChild := linesSent(t, agent("ask", "--subject", "Merge the fix", "--body", "Merge?", "--choice", "Yes", "--choice", "No", "--parent", parent, "--task", "task-d13-29"), "parent", "task")
-	if got := w.bodies(t, askedChild); len(got) != 3 || got[0] != "parent: "+parent || got[1] != "task: task-d13-29" || !strings.HasPrefix(got[2], "Merge?") {
+	askedChild := linesSent(t, agent("ask", "--subject", "Merge the fix", "--body", "Merge?", "--choice", "Yes", "--choice", "No", "--parent", parent, "--task", "task-example-2"), "parent", "task")
+	if got := w.bodies(t, askedChild); len(got) != 3 || got[0] != "parent: "+parent || got[1] != "task: task-example-2" || !strings.HasPrefix(got[2], "Merge?") {
 		t.Fatalf("the asked child holds %q", got)
 	}
-	linesSent(t, agent("ask", "--conversation-id", parent, "--body", "Ship it?", "--choice", "Yes", "--choice", "No", "--task", "task-d13-30"), "task")
-	if got := w.bodies(t, parent); len(got) != 3 || got[1] != "task: task-d13-30" || !strings.HasPrefix(got[2], "Ship it?") {
+	linesSent(t, agent("ask", "--conversation-id", parent, "--body", "Ship it?", "--choice", "Yes", "--choice", "No", "--task", "task-example-3"), "task")
+	if got := w.bodies(t, parent); len(got) != 3 || got[1] != "task: task-example-3" || !strings.HasPrefix(got[2], "Ship it?") {
 		t.Fatalf("the parent holds %q", got)
 	}
 }
@@ -165,7 +165,7 @@ func TestHandLinesOnTheService(t *testing.T) {
 	agent("send", "--to-did", w.to, "--subject", "Bad", "--body", "x", "--task", "-x").refused(t, codeTaskInvalid)
 	agent("ask", "--conversation-id", thread, "--body", "x", "--choice", "A", "--task", "x_y").refused(t, codeTaskInvalid)
 	for _, tc := range []struct{ body, code string }{
-		{"task: task-d13-28", codeTaskLineByHand},
+		{"task: task-example-1", codeTaskLineByHand},
 		{"  task: none\nmore", codeTaskLineByHand},
 		{"parent: " + thread, codeParentLineByHand},
 		{"state: working", codeWorkingLineByHand},
@@ -176,7 +176,7 @@ func TestHandLinesOnTheService(t *testing.T) {
 		agent("reply", words, "--body", tc.body).refused(t, tc.code)
 	}
 	agent("ask", "--conversation-id", thread, "--body", "parent: none", "--choice", "A").refused(t, codeParentLineByHand)
-	agent("ask", "--subject", "Lines", "--body", "task: task-d13-28", "--choice", "A").refused(t, codeTaskLineByHand)
+	agent("ask", "--subject", "Lines", "--body", "task: task-example-1", "--choice", "A").refused(t, codeTaskLineByHand)
 	agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "state: read").refused(t, codeReadLineByHand)
 	if after := len(w.bodies(t, thread)); after != before {
 		t.Fatalf("a refused line sent mail: %d mails, had %d", after, before)
@@ -188,8 +188,8 @@ func TestHandLinesOnTheService(t *testing.T) {
 	// An agent line goes only from spawn, also with its task line
 	// (TestAgentAndStartingLinesOnTheService). Only the first line counts,
 	// and the other lines are not this check's.
-	agent("send", "--conversation-id", thread, "--body", "agent: weasley-fix | The fix of the count\ntask: task-d13-28").refused(t, codeAgentLineByHand)
-	agent("reply", words, "--body", "The fix is in.\ntask: task-d13-28").thread(t)
+	agent("send", "--conversation-id", thread, "--body", "agent: writer-fix | The fix of the count\ntask: task-example-1").refused(t, codeAgentLineByHand)
+	agent("reply", words, "--body", "The fix is in.\ntask: task-example-1").thread(t)
 	// The person's words are a message: never refused.
 	person("send", "--conversation-id", thread, "--body", "task: anything").thread(t)
 	person("send", "--conversation-id", thread, "--body", "state: working").thread(t)
@@ -202,6 +202,6 @@ func TestHandLinesOnTheService(t *testing.T) {
 	if got := w.bodies(t, thread); !reflect.DeepEqual(got[len(got)-2:], []string{"state: working", "state: read"}) {
 		t.Fatalf("the thread ends %q", got)
 	}
-	agent("send", "--conversation-id", thread, "--body", "task: task-d13-28").refused(t, codeTaskLineByHand)
+	agent("send", "--conversation-id", thread, "--body", "task: task-example-1").refused(t, codeTaskLineByHand)
 	agent("reply", words, "--body", "parent: none").refused(t, codeParentLineByHand)
 }

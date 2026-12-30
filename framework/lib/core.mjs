@@ -54,6 +54,7 @@ import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/direct
 import { noteRuntimeName } from "./deprecation.mjs";
 import { RETIRE_DELETE_BRANCH_REFUSED, SAME_WORK_OPTION_RENAMED } from "./command-flags.mjs";
 import { attachSessionTarget, requireDetachKey } from "./session-viewer.mjs";
+import { harnessPrompt, nothingTells } from "./harness-prompt.mjs";
 import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAgentPane } from "./session-input.mjs";
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
@@ -66,14 +67,15 @@ import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } f
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
 import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
-import { forgetNotices, writeNotice } from "./home-notices.mjs";
-import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart, release as releaseHold } from "./renewal-record.mjs";
+import { endedLines, forgetNotices, writeNotice } from "./home-notices.mjs";
+import { endRestart, held as restartHolds, keepTimers, markStarted, QUIET_RESTART, recordStart, refuseEndedRestart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
 import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, endedMeanwhile, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
 import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
+import { OLDEST_PI, PI_PACKAGE, tooOldPi } from "./pi-version.mjs";
 import { PANE_PATH_FIX, harnessNotOnPanePath, harnessUnavailable, launchConfigAmbiguous, launchConfigUnknown, launchConfigUnknownFix, launchLayers, launchPreferenceUnmatched, launchPreferenceUnmatchedProblem, launchReport, selectionFrom } from "./launch-preference.mjs";
 import { shq, shellWord } from "./shell-word.mjs";
 import { CONFIG_DIR_VAR, HARNESS_FOLDER_VAR, awebTrusts, claudeTrusts, codexTrustsRoot, harnessConfigFile, harnessTrustWarning, launchConfigFolder } from "./harness-trust.mjs";
@@ -138,6 +140,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
+import { dropRemovalRecord, foldersThatStay, openFolders, readRemovalRecord, removeHome, writeRefused, writeRemovalRecord } from "./retire-removal.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
 import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gitRefPresence, gitRepoRead, gitRepoRun, headName, workTreeOverrides, worktreeCommitUnreached, worktreeHead } from "./instance-git.mjs";
@@ -173,7 +176,7 @@ import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
-import { CLAIM_VERBS, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
+import { CLAIM_VERBS, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
@@ -1597,8 +1600,9 @@ export function runLifecycleHooks(event, o) {
  *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
  *  `receipts` (the spawn's): `{ commit(meta), onStart(group), survived() }`, the marker's writer for
  *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
- *  what is told when that group survived its ending. */
-function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
+ *  what is told when that group survived its ending. `retry`: a retire of a home whose cleanup did
+ *  not finish before (pairHook). */
+function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts, retry = false }) {
   const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
@@ -1642,7 +1646,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     // (A hook whose environment cannot be made has failed, as one that ran and failed.)
     try { env = lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }); }
     catch (e) { ran = { error: e }; }
-    const ofPair = pairHook(event, cap, priorMeta[cap.id]);
+    const ofPair = pairHook(event, cap, priorMeta[cap.id], { retry });
     if (ofPair) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
@@ -2904,13 +2908,16 @@ function executableNotOnPanePath(executable, { harness, config, from, at }) {
   if (!executable.declared) return harnessNotOnPanePath({ harness, from, at, why: executable.missing });
   return oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name}: ${executable.missing}; ${PANE_PATH_FIX}`);
 }
-/** null when `path` is a regular executable file; otherwise why not. */
-export function checkLaunchExecutable(path) {
+/** What is wrong with a launch's executable, with the launch configuration that chose it, if one did. */
+const ofLaunchConfig = (config, why) => config?.name ? `launch configuration ${config.name}: ${why}` : why;
+/** null when `path` is a regular executable file, and a `harness` that aweb can run; otherwise why not. */
+export function checkLaunchExecutable(path, harness) {
   try {
     const st = statSync(path);
     if (!st.isFile()) return `${path} is not a regular file`;
     accessSync(path, fsConstants.X_OK);
-    return null;
+    const old = harness === "pi" ? tooOldPi(path) : null;
+    return old && `the pi here is ${old.version}, and agents need ${OLDEST_PI} or newer: update pi (npm install -g ${PI_PACKAGE}), then run the same command. It is ${path}`;
   } catch (e) { return `${path} ${e.code === "ENOENT" ? "does not exist" : e.code === "EACCES" ? "is not executable" : e.message}`; }
 }
 /** Source names of host references that cannot be resolved. Status recipes redact literals
@@ -3049,9 +3056,11 @@ export function selectNewLaunch({ launchConfigs = {}, agent, flags = {}, layers 
  *  (`model` is the configured id) and a spawn's refusal becomes `problem` {code, message, fix}. `contextDir`
  *  is the deployment (where a harness executable resolves). A key of souls.launch that names no soul
  *  (E_LAUNCH_PREFERENCE_UNMATCHED) is the problem before any other, as in a spawn; `effective` stays the
- *  launch the fall-through would have given. */
-export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
-  const choice = selectionFrom({ layers });
+ *  launch the fall-through would have given. With `flags`, a spawn's, it is the report of
+ *  that spawn. With `cwd`, the home that it would make, the harness is looked up where that spawn looks it up
+ *  (launchLookup on the pane it expects), and a session that could not be made is the problem too. */
+export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contextDir, cwd }) {
+  const choice = selectionFrom({ flags, layers });
   const unmatched = launchPreferenceUnmatchedProblem({ choice, layers });
   const report = (harness, model, launchConfig, problem = null) => launchReport({ declared: layers?.declared ?? null, harness, model, launchConfig, from: choice.from, at: choice.at,
     problem: unmatched ?? problem });
@@ -3063,15 +3072,27 @@ export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
     if (!Object.hasOwn(launchConfigs, name)) { const e = launchConfigUnknown({ name, from: choice.from, at: choice.at }); return report(defaultHarness(), null, null, { code: e.code, message: e.message, fix: launchConfigUnknownFix(name, choice.from) }); }
     config = launchConfigs[name]; harness = config.harness; model = typeof config.model === "string" && config.model ? config.model : null;
   } else if (choice.preference) { harness = choice.preference.harness; model = choice.preference.model ?? null; }
+  else if (choice.selection.harness !== undefined) harness = choice.selection.harness;
   // As a spawn: a layer naming "none" asks for the bare harness; otherwise no configuration is the harness default.
   if (!config && !(choice.selection.launchConfig === "none" && !choice.preference)) { config = harnessDefaultConfig(launchConfigs, harness); if (config && !model) model = typeof config.model === "string" && config.model ? config.model : null; }
   const ambiguous = launchConfigAmbiguous({ launchConfigs, harness, config, choice });
   if (ambiguous) return report(harness, model, null, { code: ambiguous.code, message: ambiguous.message, fix: ambiguous.details.fix });
+  const lookup = () => {
+    if (cwd === undefined || config?.executable?.includes("/")) return undefined;
+    const { tmuxSession } = sessionDefaults(contextDir);
+    return launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, cwd, pane: () => expectedPaneEnvironment(planOatsTmuxSession(tmuxSession), tmuxSession, undefined, cwd) }));
+  };
   let exe;
-  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir }); }
-  catch (e) { if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` }); }
+  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir, lookup: lookup() }); }
+  catch (e) {
+    if (cwd !== undefined && isKernelCode(e?.code) && e.code !== "E_CLAUDE_CONFIG_REMOVED") return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details?.fix ?? "" });
+    if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` });
+  }
+  if (!exe.path && exe.lookup) { const e = executableNotOnPanePath(exe, { harness, config, from: choice.from, at: choice.at }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: PANE_PATH_FIX }); }
   if (!exe.path && !config?.executable) { const e = harnessUnavailable({ harness, from: choice.from, at: choice.at, why: exe.missing }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details.fix }); }
   if (!exe.path) return report(harness, model, config.name, { code: "E_LAUNCH_EXECUTABLE", message: `launch configuration ${config.name}: ${exe.missing}`, fix: `fix the executable of launch configuration ${config.name} (oats launch-config set)` });
+  const bad = checkLaunchExecutable(exe.path, harness);
+  if (bad) return report(harness, model, config?.name, { code: "E_LAUNCH_EXECUTABLE", message: ofLaunchConfig(config, bad), fix: config?.executable ? `fix the executable of launch configuration ${config.name} (oats launch-config set)` : `update or reinstall ${harness}` });
   return report(harness, model, config?.name);
 }
 /** The pane environment carrying each reference's value under a
@@ -3469,8 +3490,8 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
     if (!preview) throw e;
     problems.push({ check: "executable", ok: false, detail: e.message, code: e.code });
   }
-  const exeProblem = executable.path ? checkLaunchExecutable(executable.path) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
-  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${exeProblem}`); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
+  const exeProblem = executable.path ? checkLaunchExecutable(executable.path, harness) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
+  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", ofLaunchConfig(config, exeProblem)); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
   // Capability contributions: recorded at spawn with provenance; a harness
   // switch needs the new harness's launch args from the same capabilities.
   let hooks = { launch: {}, env: {}, contributions: [], pending: true };
@@ -4079,7 +4100,7 @@ export async function suggestSpawnName({ dir = process.cwd(), soul, task, harnes
       const executable = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir: deployment ?? undefined, lookup: config?.executable?.includes("/") ? undefined : launchLookup(launchEnv) });
       if (!executable.path) problem = config?.executable ? `launch configuration ${config.name}: ${executable.missing}` : `${harness} is not installed on this machine (${executable.missing})`;
       else {
-        const bad = checkLaunchExecutable(executable.path);
+        const bad = checkLaunchExecutable(executable.path, harness);
         if (bad) problem = config ? `launch configuration ${config.name}: ${bad}` : bad; else bin = executable.path;
       }
     } catch (e) { if (!isKernelCode(e?.code)) throw e; problem = e.message; }
@@ -4643,7 +4664,7 @@ function* spawnBody(root, agent, o = {}) {
   // layer that chose it and the fix. Never a fallback to another harness.
   else if (!executable.path && !launchConfig?.executable) { previewPreflightBudget = null; throw harnessUnavailable({ harness, from: launchChoice.from, at: launchChoice.at, why: executable.missing }); }
   else if (!executable.path) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig.name}: ${executable.missing}`);
-  else { const bad = checkLaunchExecutable(executable.path); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`); }
+  else { const bad = checkLaunchExecutable(executable.path, harness); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad)); }
   const bin = executable.path;
   const missingRefs = missingLaunchEnvRefs(launchConfig?.env || {}, process.env);
   if (missingRefs.length) throw oatsError("E_LAUNCH_ENV_MISSING", missingRefs.some((name) => name.startsWith("file:")) ? launchEnvMissingMessage(missingRefs, harness) : `launch configuration ${launchConfig.name} references ${missingRefs.join(", ")}, not set in this environment; nothing was created${fileReferenceRemedy(missingRefs, harness)}`);
@@ -5912,8 +5933,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       if (executable.lookup) {
         const actual = resolveLaunchExecutable({ harness, declared: launchConfig?.executable, declaringDir: launchConfig?.source, lookup: lookupFor(actualEnv) });
         if (!actual.path) throw executableNotOnPanePath(actual, { harness, config: launchConfig, from: launchChoice.from, at: launchChoice.at });
-        const bad = checkLaunchExecutable(actual.path);
-        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`);
+        const bad = checkLaunchExecutable(actual.path, harness);
+        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad));
         if (actual.path !== recipe.executable) {
           recipe.executable = actual.path;
           meta.command = cmdline = renderLaunchRecipe(recipe, { home, instance, trustHome: folderTrust.trustHome });
@@ -7386,11 +7407,11 @@ function nestedGitRoots(root) {
 }
 
 /** Whether the recovery can copy the branch recorded at spawn: only when Git
- *  shows it (exit 0). Asked by a quarantine retry for a worktree that is gone:
- *  a failed spawn's rollback may have deleted the branch. A branch Git cannot
- *  show (absent, or a damaged ref) is not copied; no retire deletes it, so it
- *  stays in the repository, and the quarantine's own check of the branch says
- *  whether it could be shown gone. */
+ *  shows it (exit 0). Asked by a retire for a worktree that is gone: a failed
+ *  spawn's rollback may have deleted the branch, and so may the agent, once its
+ *  work was merged. A branch Git cannot show (absent, or a damaged ref) is not
+ *  copied; no retire deletes it, so it stays in the repository, and the
+ *  quarantine's own check of the branch says whether it could be shown gone. */
 function recordedBranchExists(repo, branch) {
   if (!repo || !branch) return true;
   const r = retireGitProbe(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
@@ -7496,7 +7517,8 @@ function recordedSessionAbsence(home, meta, io) {
  *  `withHost: true` is a stop with the host (`oats host run` when the host stops,
  *  lib/host-run.mjs): the same stop, whose record asks for a resume and is written
  *  before the harness is signalled (recordStop), so that the home reads `lost` and
- *  the next start's sweep brings it back, also when the host is killed mid-stop. */
+ *  the next start's sweep brings it back, also when the host is killed mid-stop.
+ *  `forRestart: true` is the stop of a quiet restart, which starts the home again (lib/renewal-record.mjs). */
 export function stopInstanceSession(home, o = {}) {
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session stop needs an absolute instance home");
   requireStopGrace(o.graceMs);
@@ -7506,8 +7528,10 @@ export function stopInstanceSession(home, o = {}) {
   // into, and a holder is answered before anything is signalled (lifecycleClaimRefusals:
   // E_INSTANCE_RETIRING beside a retire, E_LIFECYCLE_BUSY beside a stop). A home that is not
   // there has no claim to take and nothing to stop: it answers as it always did.
-  const stop = () => { const answer = stopSessionClaimed(home, o); dropHold(home); return answer; };
+  const stop = () => stopSessionClaimed(home, o);
   if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
+  // Before the claim too: a command of the restart can hold it, and then this stop is refused (as applyStop does).
+  endRestart(home, o);
   const held = claimHomeFor("stop", basename(home), home);
   try { return stop(); } finally { releaseHomeClaim(held); }
 }
@@ -7554,6 +7578,8 @@ function stopSessionClaimed(home, o) {
   try {
     if (retireCarried(realHome)) throw oatsError("E_INSTANCE_RETIRING", `${basename(realHome)} is being retired; nothing was stopped`);
     const s = instanceSessionTarget(realHome);
+    // Before the signal, so that a stop that is killed itself ends the restart too.
+    endRestart(realHome, o);
     // A launch that was sent to the home's provider and never recorded: the provider stops whatever
     // it started before anything else is answered. Never "not launched" while that is not known.
     const sent = s.unsettled;
@@ -7775,6 +7801,9 @@ export function inputInstanceSession(home, text) {
   if (!s.target) throw oatsError("E_SESSION_NOT_RUNNING", "instance was not launched");
   const name = basename(s.home), lock = inputLock(s.home);
   const notSent = (why) => oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${why}; nothing was sent`);
+  // An agy home is told by its screen (below); any other only by its harness's own word.
+  const untold = s.meta?.harness === "antigravity" ? null : nothingTells(s.meta?.harness);
+  if (untold) throw notSent(`${untold}. ${isFrameworkPair() ? "Type in the agent's own terminal" : `Type in its terminal yourself (oats session attach --home ${shellWord(s.home)})`}`);
   const busy = (why, { found }) => notSent(found === "running"
     ? `another input to ${name} was still being sent after ${INPUT_LOCK_WAIT_MS / 1000} s (${why}, the lock ${lock}); send it again`
     : `the input lock of ${name}, ${lock}, could not be taken (${why}); ${stuckLockRemedy(lock, found, `${clientCommand()} session input`)}`);
@@ -7785,7 +7814,10 @@ export function inputInstanceSession(home, text) {
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
       const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after) : undefined;
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
+      // What tells whether the harness waits for a message: an agy home's screen, any other's own
+      // word (lib/harness-prompt.mjs); where nothing tells, nothing is typed.
+      const prompt = screen ? undefined : harnessPrompt(s.meta, { home: s.home, startedAt: lastStartOf(s.meta) });
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen, prompt }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
         throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`);
@@ -8415,10 +8447,11 @@ export function continuedConversation(home, meta, nothing) {
  *  last one said (runner.json); any other gets the ordinary prompt. */
 function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
   try {
-    const { runner, mute } = recordStart(home);
+    const { runner, left, mute } = recordStart(home);
     // (One that gives no notices reads its home again as it starts, and its prompt says so.)
     if (!conversation || mute) { forgetNotices(home); return { turnless: false, runner: false }; }
-    writeNotice(home, { restart: { at: startedAt }, stopped: true });
+    writeNotice(home, { restart: { at: startedAt, ended: endedLines(left) }, stopped: true });
+    keepTimers(home, left);
     return { turnless: noTurn && runner !== null, runner: runner !== null };
   } catch (e) {
     warnings.push(`the notice of what changed in the rules could not be written (${e.message}): the agent is not told`);
@@ -8440,6 +8473,7 @@ export function startInstanceSession(home, o = {}) {
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
   if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
   if (o.noTurn === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--no-turn goes with --continue: a start with no conversation begins with its task");
+  if (o.forRestart === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--for-restart goes with --continue: a quiet restart brings the conversation back");
   if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
   const flagName = o.continue === true ? "--continue" : "--resume";
   // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
@@ -8480,6 +8514,7 @@ function startClaimed(verb, home, o) {
   const held = claimHomeFor(verb, basename(real), real);
   try {
     refuseBesideRestart(real, o); // (it can have begun since)
+    if (o.forRestart === true) refuseEndedRestart(real);
     const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
@@ -8913,8 +8948,8 @@ function startSession(home, o) {
     const { config, launchChoice } = launchPlan;
     const actual = resolveLaunchExecutable({ harness: launchPlan.harness, declared: config?.executable, declaringDir: config?.source, lookup: launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, env: o.env || process.env, pane, cwd: realHome })) });
     if (!actual.path) throw executableNotOnPanePath(actual, { harness: launchPlan.harness, config, from: launchChoice?.from, at: launchChoice?.at });
-    const bad = checkLaunchExecutable(actual.path);
-    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${bad}; nothing was started`);
+    const bad = checkLaunchExecutable(actual.path, launchPlan.harness);
+    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `${ofLaunchConfig(config, bad)}; nothing was started`);
     launchPlan.executablePaneSide = !!actual.lookup;
     if (actual.path === launchPlan.recipe.executable) return false;
     launchPlan.recipe = { ...launchPlan.recipe, executable: actual.path };
@@ -9951,9 +9986,9 @@ function inspectRetirementWork(home, work, isWorktree, { recordedBranch, worktre
     // Never stamp hook-created or authored execution bytes as disposable.
     if (readdirSync(work).length) classes.push("directory work bytes");
   }
-  // For a quarantine retry whose worktree is gone, whether the recorded branch
-  // is still there to copy. Every other retire takes it to be there. Not asked
-  // for a link that leads nowhere: nothing is copied through a link (#973).
+  // For a worktree that is gone, whether the recorded branch is still there to
+  // copy: an agent can have removed both itself, once its work was merged. Not
+  // asked for a link that leads nowhere: nothing is copied through a link (#973).
   const branchExists = !directory && !link && recordedBranch && !existsSync(work) ? recordedBranchExists(recordedBranch.repo, recordedBranch.branch) : true;
   // Before anything of the worktree is read: its status describes it, not another directory.
   if (!directory && isWorktree && existsSync(work)) assertWorktreeTopLevel(work, disclosure);
@@ -11643,6 +11678,11 @@ export function claimHomeFor(verb, name, home, { waitMs = 0, [READ_CLAIM_WHEN_UN
     // that serialize a takeover (lib/claim.mjs takeOver) are of other files.
     let tookOver = null;
     const me = acquireClaim(lock, { ...refusals, facts: { action: verb }, waitMs, endHolderStep: (holder, at) => { if (at === lock) tookOver = holder; return {}; } });
+    // What this verb does may be the retire hooks' to undo: a retire whose removal failed no longer
+    // says that they are done (lib/retire-removal.mjs).
+    if (verb !== "retire" && verb !== "stop") {
+      try { dropRemovalRecord(home); } catch (e) { releaseClaim(lock, me); throw claimUnavailable(lock, e); }
+    }
     return { lock, me, tookOver };
   } catch (refusal) {
     const unwritable = readInstead ? unwritableCode(refusal) : undefined;
@@ -11835,6 +11875,7 @@ function retireEmptyHome(root, name, o, { agent, home }) {
   // The private file of a marker whose spawn was killed while it wrote it.
   const left = basename(firstMarkerPrivatePath(home, "")).replace(/\.json$/, "");
   try { for (const file of readdirSync(dirname(home))) if (file.startsWith(left) && /^\d+\.json$/.test(file.slice(left.length))) rmSync(join(dirname(home), file), { force: true }); } catch { /* a stray file harms nobody */ }
+  try { dropRemovalRecord(home); } catch { /* it names the home that it was written for (lib/retire-removal.mjs) */ }
   appendEvent(home, { kind: "retired", data: { agent: agent.name, keepDir: false, self: false, quarantine: false, workRecovery: null, hooks: [] } }, { workspaceOnly: true });
   const result = { retired: name, agent: agent.name, retention: null, worktreeRemoved: false, branchDeleted: false, removedDir: true };
   result[RETIRE_SELECTED_HOME] = home;
@@ -12031,7 +12072,7 @@ function retireSteps(root, name, o, found, at) {
   const inspectableWorktree = isWorktree && !entryMissing;
   // First inspection is non-destructive. Only after it succeeds may OATS quiesce
   // the managed harness; recovery copying never races a live managed Pi.
-  const recordedBranch = quarantine ? { repo: meta.repo, branch: meta.branch } : undefined;
+  const recordedBranch = { repo: meta.repo, branch: meta.branch };
   // Whether this retire removes the worktree, when it gets to that step.
   const worktreeRemoval = { removes: !!(o.discardWorktree || owesWorktree), repo: workMeta.repo };
   // An inspection of the home and the work. Whatever fails in it, a walk that meets an entry it
@@ -12062,6 +12103,31 @@ function retireSteps(root, name, o, found, at) {
       throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: ${locked.map((t) => `the extra worktree ${t.path} is locked${t.locked ? ` (${t.locked})` : ""}`).join("; ")}; Git will neither move nor remove a locked worktree. Unlock it with \`git worktree unlock\`, or move it out of the home, then retire again; nothing was run or removed`);
     }
   }
+  // A folder that the removal could not empty is known now too, so it refuses here, and not once the
+  // hooks have given back what the home stood for (lib/retire-removal.mjs): one of another user's, or
+  // one that the system refuses a write into. This user's own that lack the permission are given it by
+  // the steps that remove them, after every check that can still refuse. --force does not bypass it. A
+  // tree that is moved needs its own folder writable and no more. Asked again once the session has
+  // stopped, before the hooks.
+  const homeTrees = (observation) => {
+    const trees = [], extra = o.keepDir ? [] : observation.extraTrees.map((t) => t.path);
+    const ownWork = isWorktree && workIs.at === "directory";
+    if (!o.keepDir) trees.push({ path: found.home, without: [...(ownWork ? [workPath] : []), ...extra] });
+    if (ownWork && workMeta.repo && !orphanedWork) trees.push({ path: workPath, rootOnly: !worktreeRemoval.removes });
+    return [...trees, ...extra.map((path) => ({ path, rootOnly: true }))];
+  };
+  const refuseWhatStays = (observation, said) => {
+    const beside = dirname(found.home), closed = o.keepDir ? null : writeRefused(beside);
+    if (closed) throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: its home cannot be removed: the system refuses a write into ${beside} (${closed.code}). Make it writable (chmod u+w ${shq(beside)}), then retire again. ${said}`);
+    const staying = foldersThatStay(homeTrees(observation));
+    if (!staying.length) return;
+    const [first] = staying, more = staying.length > 1 ? `, and ${staying.length - 1} more of its folders` : "";
+    const why = first.uid !== undefined
+      ? `the folder ${first.path}${more} cannot be emptied: it belongs to another user (uid ${first.uid}). Make it yours (sudo chown -R "$(id -u)" ${shq(first.path)}), then retire again`
+      : `the folder ${first.path}${more} cannot be emptied: the system refuses a write into it (${first.code}). Make it writable, then retire again`;
+    throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: ${why}. ${said}`);
+  };
+  refuseWhatStays(initialObservation, `${nothingYet()}.`);
   // Harness identity is destructive authority. The mutable child metadata may
   // describe it for humans, but only the independent baseline can authorize the
   // endpoint that proves quiescence.
@@ -12246,6 +12312,7 @@ function retireSteps(root, name, o, found, at) {
       throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
     }
   }
+  refuseWhatStays(stableObservation, beforeHooks());
   // One recovery per retirement. The snapshot taken here, before the retire
   // hooks, is the gate: it is verified before any hook runs and is never
   // rewritten. What the hooks change is added to it afterwards. A copy that
@@ -12265,6 +12332,9 @@ function retireSteps(root, name, o, found, at) {
   // e.g. aweb signing keys) is removed. The knowledge integration harvests notes/ here;
   // the kernel itself is memory-agnostic.
   let hookResults;
+  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
+  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
+  let hooksDone = [];
   if (hookRepo && !isCapturedHome(meta)) {
     // The hooks this home recorded at spawn. A home an earlier kernel spawned
     // without them needs explicit --force (retireCleanupAdmission); a captured
@@ -12280,13 +12350,14 @@ function retireSteps(root, name, o, found, at) {
     // The hooks that end are recorded in this retire's claim as they end, after those a gone
     // retire it took over from had recorded: a retire that takes this one's claim over does not
     // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
-    // into the home; a record that cannot be written leaves the hook to be run again.
+    // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
+    // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
     const claim = o[RETIRE_CLAIM];
-    const finished = finishedRetireHooks(claim?.tookOver, meta.createdAt, resolved.capabilities);
+    const finished = new Map([readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
     const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
     const recordEnded = () => {
-      if (!claim?.me || typeof meta.createdAt !== "string" || !meta.createdAt) return;
-      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: meta.createdAt }); } catch { /* that hook is run again by a take-over */ }
+      if (!claim?.me || !incarnation) return;
+      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
     };
     if (ended.length) recordEnded();
     hookResults = runLifecycleHooks("retire", {
@@ -12295,7 +12366,9 @@ function retireSteps(root, name, o, found, at) {
       ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
       contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
       finished, onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); },
+      retry: !!quarantine,
     });
+    hooksDone = ended.filter((hook) => hookCleanupComplete(hook.meta));
     // The hooks ran: their warnings are events now, whatever the retire does
     // next (a refusal, a quarantine), so an action a hook names outlives the
     // answer (#1749). Recorded as given, in the workspace log only.
@@ -12558,6 +12631,7 @@ function retireSteps(root, name, o, found, at) {
     for (const row of rows) {
       if (row.disposition === "remove") {
         try {
+          openFolders([{ path: row.path }]);
           git(row, ["worktree", "remove", row.path]);
           git(row, ["worktree", "prune"]);
           const real = canonicalHomePath(row.path);
@@ -12569,6 +12643,7 @@ function retireSteps(root, name, o, found, at) {
       } else {
         try {
           mkdirSync(dirname(row.movedTo), { recursive: true });
+          openFolders([{ path: row.path, rootOnly: true }]);
           git(row, ["worktree", "move", row.path, row.movedTo]);
         } catch (e) { throw failed(row, `could not be re-homed to ${row.movedTo}`, e); }
         extraWorktrees.push({ ...row, outcome: "retained" });
@@ -12636,6 +12711,7 @@ function retireSteps(root, name, o, found, at) {
           // Git locks a tree while it makes it ("initializing"), and one that is killed leaves the
           // lock. The spawn that ran this Git is gone, and no process works in the home (above).
           if (quarantine?.inProgress && parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real && r.locked === "initializing")) gitRepoRun(gitDir.dir, ["worktree", "unlock", workPath]);
+          if (present) openFolders([{ path: workPath }]);
           if (present && begunTree) {
             // Git removes no tree whose entry has no HEAD. A file and an empty folder, never a walk.
             if (!onlyBegunByGit(workPath)) throw new Error("something was written in it since it was inspected");
@@ -12655,6 +12731,7 @@ function retireSteps(root, name, o, found, at) {
       try {
         const gitDir = workRepoGitDir();
         if (gitDir.error) throw new Error(gitDir.error);
+        openFolders([{ path: workPath, rootOnly: true }]);
         gitRepoRun(gitDir.dir, ["worktree", "move", workPath, dest]);
       } catch (e) {
         throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the worktree at ${workPath} could not be re-homed to ${dest} (${String(e.stderr ?? e.message ?? "").trim()})${alreadyDone() ? `.${alreadyDone()} The` : "; the"} home is kept so nothing is lost — resolve and retry, or pass --discard-worktree to remove the worktree instead`);
@@ -12835,10 +12912,15 @@ function retireSteps(root, name, o, found, at) {
         sessionSaid()].join("; ") + treesDone();
     };
     at.lead = () => `${name}: the directory at ${found.home} could not be removed`;
-    rmSync(found.home, { recursive: true, force: true });
+    // From here on a next retire finds a home whose hooks may be done and what they read may be gone:
+    // it is told which are done. A record that cannot be written leaves them to be run again.
+    if (incarnation) try { writeRemovalRecord(found.home, hooksDone, incarnation); } catch { /* see above */ }
+    openFolders([{ path: found.home }]);
+    removeHome(found.home);
     at.lead = () => `${name}: its home was removed, and a file the retire leaves beside it could not be`;
     // (The kernel's own copies of a provider home's modules go with the home.)
     removeModulesStore(found.home);
+    dropRemovalRecord(found.home);
     rmSync(directoryFallbackPath, { force: true });
     // The owed retirement is paid: clear the pending marker, and the failed
     // outcome an earlier deferred attempt may have left beside the home; a

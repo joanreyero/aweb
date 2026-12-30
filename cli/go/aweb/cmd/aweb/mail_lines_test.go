@@ -51,7 +51,7 @@ func everyLine(conversation string) []string {
 		"title: A better title",
 		"moved: " + conversation,
 		"agent: scratch-two | Review of the fix",
-		"task: task-d13-21",
+		"task: task-example-1",
 		"dropped: The person chose another fix.",
 	}
 }
@@ -66,7 +66,7 @@ func TestThreadLineKey(t *testing.T) {
 		"title: A better title":                    "title",
 		"moved: " + testParentUUID2:                "moved",
 		"agent: scratch-b | Review":                "agent",
-		"task: task-d13-21":                        "task",
+		"task: task-example-1":                     "task",
 		"dropped: Another fix was chosen.":         "dropped",
 		"view:\ngoal: Ship it":                     "view",
 		"view:\r\nThe body.":                       "view",
@@ -100,8 +100,7 @@ func TestThreadLineKey(t *testing.T) {
 
 // A mail counts as a line only when it is verified, its signature binds its
 // body, and it is the thread's agent's line to the person, or the person's
-// rename (Task task-hermione-100). Every other mail is a message, also one
-// that starts with a key.
+// rename. Every other mail is a message, also one that starts with a key.
 func TestLineCounts(t *testing.T) {
 	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
 	other := threadIdentity{"did:key:other", "did:aw:other"}
@@ -275,7 +274,7 @@ func TestThreadStateReadsLines(t *testing.T) {
 		// show and threads --state drop a parent that leads back to the
 		// thread (walkThreadParents). The thread itself is such a parent,
 		// found before any read.
-		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil)
+		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil, parentByRow)
 		if err != nil || !loop {
 			t.Fatalf("a thread that names itself: loop %t, err %v; want a loop, which a reader reads as no parent", loop, err)
 		}
@@ -499,7 +498,7 @@ func threadItem(t *testing.T, run commandRun, conversation string) mailThreadIte
 	return mailThreadItem{}
 }
 
-// Scenario 5 of scripts/thread-scenarios.sh: a parent that cannot be is
+// A parent that cannot be is
 // refused before any mail goes out.
 func TestParentIsCheckedBeforeItIsSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -646,7 +645,7 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	for conversation, parent := range want {
 		for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", conversation), "person": h.person("show", "--conversation-id", conversation)} {
 			if read := run.thread(t); read.Thread.ParentConversationID != parent {
-				// Say what the reader had, as upstream's parent test does.
+				// Say what the reader had, as the parent's own test does.
 				for _, row := range read.Messages {
 					sender, recipient := signedParentParties(row)
 					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
@@ -704,7 +703,7 @@ func explainPersonParent(t *testing.T, h helperWorld, conversation string, read 
 	t.Logf("a minute later the person reads the parent of %s as %q (unknown %q)", conversation, again.Thread.ParentConversationID, again.Thread.Unknown)
 }
 
-// Scenario 8 of scripts/thread-scenarios.sh: an agent's lines are no messages
+// An agent's lines are no messages
 // for a reader: not in the text of show, inbox and threads, not in any unread
 // count, and never a thread's last line; --json keeps them. The person's own
 // words stay messages, and the person's rename is a line.
@@ -846,8 +845,7 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 // The rename is a line in the text and the unread count, and an act: it does
 // not close the question, from either side, and it is not words that the
 // agent can close the question by. Under question v2 the person's next real
-// mail does not close it either: the agent closes it by those words (Task
-// task-d13-21).
+// mail does not close it either: the agent closes it by those words.
 func TestPersonRenameWhileAQuestionIsOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -1013,8 +1011,7 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 	}
 }
 
-// The text of a thread names its parent once, before its questions (the
-// merge of upstream's one-organisation branch had kept both sides' line).
+// The text of a thread names its parent once, before its questions.
 func TestTheTextNamesAThreadsParentOnce(t *testing.T) {
 	text := "Go?"
 	shown := formatThreadState(threadState{
