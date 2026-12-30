@@ -139,11 +139,11 @@ test("SIGHUP while the capabilities are copied into the new home: the copy ends,
   const f = deployment(t);
   const argv = ["spawn", "dev", "--name", "hung-up", "--no-launch", "--json"];
   const home = f.homeOf("hung-up");
-  // Held at the first directory the copy makes in the home: the home exists, and holds nothing.
+  // Held at the first directory the copy makes in the home: the home exists, and holds its first file alone.
   const run = startGated([CLI, ...argv], { cwd: f.fx.dep, env: f.fx.env, gateDir: join(f.fx.base, "gates"), gates: [{ name: "copy", fn: "mkdirSync", prefix: `${home}/`, waitMs: WAIT_MS }] });
   try {
     await run.waitGate("copy", WAIT_MS);
-    assert.deepEqual(readdirSync(home), [], "fixture premise: the spawn is held with its home made and nothing in it");
+    assert.deepEqual(readdirSync(home), [".oats-rollback-incomplete.json"], "fixture premise: the spawn is held with its home made and nothing in it but the marker of a spawn in progress");
     run.child.kill("SIGHUP");
     run.release("copy");
     const done = await run.done;
