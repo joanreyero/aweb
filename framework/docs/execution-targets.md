@@ -1616,8 +1616,9 @@ now the last one, so a later restart goes on with that.
   every check of the start passes before the stop. So no other command works on
   the agent between the two, and no other restart begins before this one has its
   answer. **A permanent agent** is stopped after those checks too, but before its
-  launch hook, which ends the grant that its session speaks by. When the hook
-  then fails, the agent is down, and `error.details.running` is `false`.
+  launch hook, which ends the grant that its session speaks by. The last look at
+  Claude's sign-in comes after that hook. When the hook or that look then fails,
+  the agent is down, and `error.details.running` is `false`.
 - **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
   it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
   the agent again. It does the same when the program ends by itself in the wait.
@@ -1663,7 +1664,7 @@ meet; each other refusal of `session start` can come too, with the same field.
 | Code | When | Was it stopped? |
 |---|---|---|
 | `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Antigravity) or `provider-unsupported` | no |
-| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
+| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. That is always so for an agent that runs Codex or Antigravity directly in tmux. `--now` restarts it | no |
 | `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
 | `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |
 | `E_INSTANCE_RETIRING` | A retire of the agent is at work, or is owed | no |

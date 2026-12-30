@@ -146,17 +146,20 @@ for (const shape of SHAPES) {
   test(`status with one record ${shape.id}: every instance is listed, and that home's row has the fields of a home without a record, unreachable, with the file and the reason`, async (t) => {
     if (shape.root && ROOT) { t.skip(SKIP_FOR_ROOT); return; }
     const d = await deployment(t, ["bad", "good"]);
-    const stub = join(d.instances, "stub");
-    mkdirSync(stub);
+    const stub = join(d.instances, "stub"), empty = join(d.instances, "empty");
+    for (const home of [stub, empty]) mkdirSync(home);
+    writeFileSync(join(stub, "notes.md"), "A file that is no record.\n");
     const { record, reason } = breakRecord(d.homes.bad, shape);
 
     const rows = d.rows();
-    assert.deepEqual(Object.keys(rows).sort(), ["bad", "good", "stub"], "every instance is listed");
+    assert.deepEqual(Object.keys(rows).sort(), ["bad", "empty", "good", "stub"], "every instance is listed");
     const runtimeError = `E_UNIDENTIFIED_INSTANCE_HOME: ${record} cannot be read (${reason})`;
     assert.deepEqual(rows.bad, { instance: "bad", home: d.homes.bad, startedAt: null, identityAddress: null, modelFrom: null, attributedHuman: null,
       running: null, runtimeState: "unreachable", runtimeError, waitingOnYou: null, board: null, color: null, forThread: null, liveState: null });
     // One row shape for a home without a usable record: the fields of the row a missing record gets, and the two that say why.
     assert.deepEqual(rows.stub, { instance: "stub", home: stub, startedAt: null, identityAddress: null, modelFrom: null, attributedHuman: null, running: false, waitingOnYou: null, board: null, color: null, forThread: null, liveState: "stopped" }, "the row of a home with no record is as before, with no thread and the stopped state");
+    // An empty folder is what a spawn of an earlier version left that was killed at once: the same row, failed.
+    assert.deepEqual(rows.empty, { ...rows.stub, instance: "empty", home: empty, liveState: "failed" });
     assert.deepEqual(Object.keys(rows.bad).sort(), [...Object.keys(rows.stub), "runtimeState", "runtimeError"].sort());
     // The other instance's row is its record's, as ever.
     assert.equal(rows.good.agent, "dev");

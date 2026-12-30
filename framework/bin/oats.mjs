@@ -80,7 +80,7 @@ const { DEFAULT_APP_UNREAD, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY } = 
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
-const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { isEmptyHome, readHomeRecord, readQuarantineMarker, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
 const { permanentAgentOf } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
@@ -104,7 +104,7 @@ const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelIm
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
 const { QUIET_RESTART, rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
-const { hearingLine, livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
+const { cutShort, hearingLine, livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
@@ -3067,7 +3067,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
     else console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
     if (a.description) console.log(`      ${a.description}`);
     for (const i of a.instances) {
-      if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
+      if (cutShort(i) && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       // One that an earlier version started is listed under its run's name, not its own.
@@ -4224,8 +4224,8 @@ function refuseAnotherAgent(root, name, homeFlag) {
 function refuseOthersHome(home) {
   const record = readHomeRecord(home);
   if (record.state === "absent") return;
-  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
-  const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
+  // A spawn that failed, or that still runs, wrote no more of its record than its modules: its marker says whose it is.
+  const from = record.meta?.workspace ?? readQuarantineMarker(home)?.cleanup?.workspace;
   if (from?.commit === null && from.standalone === false) return;
   throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
 }
@@ -4301,7 +4301,7 @@ async function startCmd() {
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
   let home;
   try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
-  if (readRetireFacts(home).rollbackIncomplete) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
+  if (readRetireFacts(home).rollbackIncomplete || isEmptyHome(home)) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
   args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
   await sessionCmd();
 }
