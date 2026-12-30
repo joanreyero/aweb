@@ -134,9 +134,9 @@ func TestAutomationsAreToldOnlyByTheirOwnLine(t *testing.T) {
 	}
 	writeFileMode(t, filepath.Join(w.acts.directory, "aweb-org.yaml"), "organization: "+domain+"\n", 0o644)
 	w.answer("runs.json", map[string]any{
-		"automations": []any{map[string]any{"organization": domain, "team": team, "name": "nightly", "commit": "c1", "soul": "librarian", "soul_description": "Keeps the books.", "owner": "did:aw:ana",
+		"automations": []any{map[string]any{"organization": domain, "team": team, "name": "nightly", "commit": "commit-one", "soul": "librarian", "soul_description": "Keeps the books.", "owner": "did:aw:ana",
 			"when": map[string]any{"kind": "trigger", "event": "opened", "repositories": []string{"github.com/acme/secret"}}}},
-		"runs": []any{map[string]any{"organization": domain, "team": team, "automation": "nightly", "id": "r1", "started_at": "2026-12-26T05:00:00Z", "agent": did,
+		"runs": []any{map[string]any{"organization": domain, "team": team, "automation": "nightly", "id": "run-one", "started_at": "2026-12-26T05:00:00Z", "agent": did,
 			"cause": map[string]any{"kind": "trigger", "event": "opened", "url": "https://github.com/acme/secret/pull/12"}}},
 	})
 	w.actWorld.status(working(home))
@@ -158,15 +158,16 @@ func TestAutomationsAreToldOnlyByTheirOwnLine(t *testing.T) {
 	reports := append(w.after(0), w.after(time.Minute)...)
 	reports = append(reports, w.after(6*time.Minute)...)
 	expect("the line of 0.1.11 alone", reports, "true -; true []; false -", "map["+w.teamID+":false]")
+	// A report also holds random keys and a random domain: a short word can be in one by chance.
 	for _, report := range reports {
-		for _, word := range []string{"nightly", "librarian", "books", "acme/secret", "pull", "r1", "c1"} {
+		for _, word := range []string{"nightly", "librarian", "books", "acme/secret", "pull", "run-one", "commit-one"} {
 			if strings.Contains(report.text, word) {
 				t.Fatalf("%q is told without its line: %s", word, report.text)
 			}
 		}
 	}
 	w.quiet = false
-	expect("with its line", w.after(time.Minute), "false [nightly] r1:agent", "map["+w.teamID+":true]")
+	expect("with its line", w.after(time.Minute), "false [nightly] run-one:agent", "map["+w.teamID+":true]")
 	w.away = true
 	expect("a file that cannot be read now", w.after(time.Minute), "true -", "")
 	w.away = false
@@ -175,7 +176,7 @@ func TestAutomationsAreToldOnlyByTheirOwnLine(t *testing.T) {
 	expect("the line is gone", w.after(time.Minute), "true []", "map["+w.teamID+":false]")
 	expect("and nothing after it", w.after(time.Minute), "", "")
 	w.quiet = false
-	expect("on again", w.after(time.Minute), "false [nightly] r1:agent", "map["+w.teamID+":true]")
+	expect("on again", w.after(time.Minute), "false [nightly] run-one:agent", "map["+w.teamID+":true]")
 	// Nothing may be told of the team any more: the service drops what it knew.
 	w.private = map[string]bool{domain: true}
 	expect("not even the agents", w.after(time.Minute), "true []", "map[]")
