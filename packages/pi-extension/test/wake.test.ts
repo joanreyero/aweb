@@ -202,8 +202,11 @@ test("mid-turn mail is acknowledged only after Pi accepts the follow-up", async 
   const sends: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
   let acceptSend: () => void = () => {};
   const accepted = new Promise<void>((resolve) => { acceptSend = resolve; });
+  let reachPi: () => void = () => {};
+  const reachedPi = new Promise<void>((resolve) => { reachPi = resolve; });
   const dispatcher = createWakeDispatcher(fakePi((message, options) => {
     sends.push([message, options]);
+    reachPi();
     return accepted;
   }), () => {});
   dispatcher.setTurnActive(true);
@@ -232,6 +235,7 @@ test("mid-turn mail is acknowledged only after Pi accepts the follow-up", async 
     {
       client: client as never,
       pinStore: new PinStore(),
+      pinStorePath: "/never/written", // Without it, the file in the home of the user who runs the test is read.
       trust,
       self: { alias: "eve", address: "acme.com/eve", did: "did:key:eve", stableID: "" },
       onAwakening: (event) => dispatcher.enqueue(event),
@@ -239,9 +243,10 @@ test("mid-turn mail is acknowledged only after Pi accepts the follow-up", async 
     new Set(),
     { type: "mail_message", message_id: "mail-mid-turn" } satisfies AgentEvent,
   );
-  for (let attempt = 0; attempt < 10 && sends.length === 0; attempt += 1) {
-    await waitForDrain();
-  }
+  // Until the mail is at Pi, or its delivery ends without that; and one turn more, in which a mail that is
+  // acknowledged too early is.
+  await Promise.race([reachedPi, dispatch]);
+  await waitForDrain();
 
   try {
     assert.equal(sends.length, 1);

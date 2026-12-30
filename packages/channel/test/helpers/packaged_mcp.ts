@@ -16,6 +16,8 @@ export interface PackagedMCPChild {
   initialize: MCPInitializeResult;
   runtimeName: string;
   stderr: () => string;
+  /** Every message on the child's stdout, from its start: one can come in the same piece as the answer to `initialize`. */
+  stdoutLines: () => unknown[];
 }
 
 export async function launchPackagedMCPChild(channelRoot: string, cwd: string, environment: NodeJS.ProcessEnv = {}): Promise<PackagedMCPChild> {
@@ -41,11 +43,14 @@ export async function launchPackagedMCPChild(channelRoot: string, cwd: string, e
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => { stderr += chunk; });
+  // A child that ended already takes no more input: its exit says so.
+  child.stdin.on("error", () => {});
+  const stdoutLines: unknown[] = [];
 
   let initialize: MCPInitializeResult;
   try {
     initialize = await withTimeout(
-      initializeMCP(child, () => stderr),
+      initializeMCP(child, stdoutLines, () => stderr),
       5_000,
       () => `packaged MCP child did not initialize\n${stderr}`,
     );
@@ -60,10 +65,11 @@ export async function launchPackagedMCPChild(channelRoot: string, cwd: string, e
     initialize,
     runtimeName: initialize.serverInfo?.name || "",
     stderr: () => stderr,
+    stdoutLines: () => stdoutLines,
   };
 }
 
-function initializeMCP(process: ChildProcessWithoutNullStreams, stderr: () => string): Promise<MCPInitializeResult> {
+function initializeMCP(process: ChildProcessWithoutNullStreams, stdoutLines: unknown[], stderr: () => string): Promise<MCPInitializeResult> {
   return new Promise((resolve, reject) => {
     let buffer = "";
     process.once("error", reject);
@@ -82,6 +88,7 @@ function initializeMCP(process: ChildProcessWithoutNullStreams, stderr: () => st
           error?: unknown;
           result?: MCPInitializeResult;
         };
+        stdoutLines.push(message);
         if (message.id !== 1) continue;
         if (message.error) {
           reject(new Error(`MCP initialize failed: ${JSON.stringify(message.error)}`));

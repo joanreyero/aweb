@@ -8,6 +8,7 @@ unavailable read is never shown as active membership.
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from request_signing import team_auth
@@ -34,6 +35,7 @@ async def _mail_alice(env, alias, subject):
         headers={"Content-Type": "application/json"},
     )
     assert sent.status_code == 200, sent.text
+    return sent.json()["message_id"]
 
 
 def _list_reads(calls):
@@ -105,6 +107,42 @@ async def test_inbox_sender_membership_is_unknown_when_its_status_is_unavailable
 
     assert states == {"from bob": "unknown"}
     assert _list_reads(list(transport.calls)) == []
+
+
+@pytest.mark.asyncio
+async def test_with_the_registry_down_a_mail_is_read_by_its_id_until_the_feed_is_stale(
+    registered_privacy_app, monkeypatch
+):
+    # A client whose send got no answer reads the mail by its ID, also while the
+    # registry is down. The clock of the feed's age moves by the test alone, so a
+    # slow machine changes nothing.
+    env = registered_privacy_app
+    path = f"/v1/messages/{await _mail_alice(env, 'bob', 'from bob')}"
+    clock = datetime.now(timezone.utc)
+    monkeypatch.setattr("test_standing_gate_http._now", lambda: clock)
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+
+    async def read():
+        return await env.client.get(
+            path,
+            headers=v2_headers(env, "certificate", path=path, standing=[statement]),
+        )
+
+    transport = env.registry.transport
+    transport.down = True
+    try:
+        fresh = await read()
+        clock += timedelta(seconds=30)
+        stale = await read()
+    finally:
+        transport.down = False
+
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["body"] == "from bob"
+    # The registry did not say whether the sender is still a member.
+    assert fresh.json()["sender_membership"]["state"] == "unknown"
+    assert stale.status_code == 503, stale.text
+    assert stale.json()["detail"]["code"] == "standing_unavailable"
 
 
 @pytest.mark.asyncio

@@ -246,12 +246,19 @@ const again = () => mails().find((m) => args.includes("--message-id=" + m.meta.m
 if (argv[0] !== "--identity-home") { console.error("no identity home"); process.exit(64); }
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
+  // From its first line on, it ends with its stdin only.
+  process.on("SIGTERM", () => {});
   process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8"));
   const later = () => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8"));
   if (existsSync(dir + "/later.jsonl")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
-  process.on("SIGTERM", () => process.exit(0));
-  // It stays until its stdin ends, as the client's own channel does: also when the test's process is killed.
-  process.stdin.once("end", () => process.exit(0)).resume();
+  // It stays until its stdin ends, as the client's own channel does: also when it is told to stop (SIGTERM),
+  // and when the test's process is killed. With the file last.jsonl, it hands these messages over before it
+  // ends. With the file never-ends, it does not end.
+  if (existsSync(dir + "/never-ends")) setInterval(() => {}, 60_000);
+  else process.stdin.once("end", () => {
+    const last = existsSync(dir + "/last.jsonl") ? readFileSync(dir + "/last.jsonl", "utf8") : "";
+    process.stdout.write(last, () => process.exit(0));
+  }).resume();
 } else if (args[0] === "who") {
   // The seat's person, as \`aweb who --json\` answers; with the file no-person, no answer.
   // With who.json, that answer; with the file slow-who, it comes when the test wrote the file who-now.
@@ -511,6 +518,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
     clearInterval(look);
     await acts;
     assert.ok(!tooLong, `the run did not end by itself in ${LONGEST_MS} ms:\n${shown}`);
+    assert.deepEqual(run.endLeft(), [], "each program that the bridge started has ended, or the bridge killed it");
   }
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, stored: lines("stored.jsonl"), drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), hooks: lines("hooks.jsonl"), reads: lines("reads.jsonl"), unread: lines("unread.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -564,7 +572,11 @@ function watched({ dir, messages, timerWhen }) {
     try { const claude = JSON.parse(readFileSync(join(dir, "claude-rests"), "utf8")); return claude !== null && claude.read === given && claude.wrote === read; } catch { return false; }
   };
   const killAll = () => { over = true; for (const child of children) child.kill("SIGKILL"); };
-  return { spawnChild, setTimer, clearTimer, atRest, killAll };
+  /** The arguments of each program that stays after the bridge; it ends them too. The bridge waits for the end of
+   *  a program or sends it a signal. So one with no signal stays, or it ended before the bridge's signal and Node
+   *  did not say so yet: then this signal finds nobody either (`false`). */
+  const endLeft = () => [...children].filter((child) => !child.killed && child.kill("SIGKILL")).map((child) => child.spawnargs.slice(1));
+  return { spawnChild, setTimer, clearTimer, atRest, killAll, endLeft };
 }
 
 test("the stand-ins of the channel and of Claude end when the program that started them is gone", async (t) => {
@@ -1511,6 +1523,37 @@ test("a mail that waits behind a turn outlives a stop: the next bridge in the ho
   assert.deepEqual(third.given, ["Go on."], third.shown);
   assert.deepEqual(acts(third), []);
   assert.deepEqual(readdirSync(records), [], "every mail was marked read");
+});
+
+// The channel notes a message as handed over when its line is written, so a line that the bridge did not
+// read would be a message that no start gives.
+test("a mail that the channel hands over while the bridge ends is in the home before the bridge ends, and the next start gives it to Claude one time", async (t) => {
+  const last = `${JSON.stringify(mail({ ...FROM_AGENT }, "Last?"))}\n`;
+  const during = ({ dir }) => { writeFileSync(join(dir, "last.jsonl"), last); appendFileSync(join(dir, "mails.jsonl"), last); };
+  const r = await bridge(t, { awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], stopAtRest: true, during });
+  assert.deepEqual(readdirSync(waitingDir(r)).map((name) => { const { state, awakening } = JSON.parse(readFileSync(join(waitingDir(r), name), "utf8")); return [state, awakening.meta.message_id]; }), [["waiting", MAIL]], r.shown);
+  assert.doesNotMatch(r.shown, /did not end/);
+  rmSync(join(r.dir, "last.jsonl"));
+  const again = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [RESUMED, [START, text(0, "Noted.")]] });
+  assert.equal(again.given.length, 2, again.shown);
+  assert.match(again.given[1], new RegExp(`message_id="${MAIL}"[^>]*>\\nLast\\?\\n</channel>$`));
+  assert.deepEqual(readdirSync(waitingDir(again)), [], "it was marked read");
+});
+
+test("a channel that does not end is killed after 5 s, and the bridge says so and ends", async (t) => {
+  // The timers of 5 s fire when Claude has ended: from then on the bridge waits for the channel alone.
+  const r = await bridge(t, { awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], files: ["never-ends"], stopAtRest: true, timerWhen: { ms: 5000, when: ({ shown }) => shown.includes("Claude ended") } });
+  assert.match(r.shown, /Claude ended.*\n\[[0-9:]+\] the mail stream did not end in 5 s: the bridge ends without it\n$/);
+});
+
+test("a Claude whose help never ends does not stay after the bridge", async (t) => {
+  // The file is there before its number is.
+  let pid = 0;
+  await bridge(t, { prompt: "Start.", turns: [[START, { hold: true }]], files: ["help-hangs"], during: async ({ dir, stop }) => {
+    await once(() => existsSync(join(dir, "help-pid")) && (pid = Number(readFileSync(join(dir, "help-pid"), "utf8"))) > 0);
+    stop();
+  } });
+  await once(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
 });
 
 // Fault 3 of the review of 23 December 2026: the record held the message's text, decrypted, and the
@@ -3238,7 +3281,8 @@ test("while the account refuses, one turn at a time is a try and the rest waits,
     during: async ({ dir, shown }) => {
       await once(() => /may still be refused \(server_error\)/.test(shown()));
       await once(() => [SECOND, THIRD, FOURTH].every((id) => heldBack(dir, id)));
-      read = readFileSync(join(dir, "client.jsonl"), "utf8");
+      // No file yet, while the first read mark is slow: nothing was marked read.
+      read = existsSync(join(dir, "client.jsonl")) ? readFileSync(join(dir, "client.jsonl"), "utf8") : "";
     } });
   for (const id of [SECOND, THIRD, FOURTH]) assert.ok(!read.includes(id), `${id} is not marked read while it waits: ${read}`);
   const notice = r.given[1];
@@ -3762,6 +3806,36 @@ for (const [file, why] of NO_START) test(`a mail stream that cannot be started e
   assert.equal(r.status, 0, r.shown);
   assert.deepEqual(replies(r), [[MAIL, "Four.\n"]], r.shown);
   assert.ok(r.shown.includes(`this Claude's help could not be read: ${why}`), r.shown);
+});
+
+for (const [file, why] of NO_START) test(`after a mail stream that could not be started, a stop reads the next one to its end: its last mail is in the home (${why})`, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, file), "channel");
+  const last = `${JSON.stringify(mail({ ...FROM_AGENT }, "Last?"))}\n`;
+  const during = async ({ shown, stop }) => {
+    await once(() => shown().includes(`the mail stream ended (${why}); it starts again in 1 s`));
+    writeFileSync(join(dir, "last.jsonl"), last);
+    rmSync(join(dir, file));
+    await once(() => shown().includes("mail stream: connected"));
+    stop();
+  };
+  const r = await bridge(t, { dir, awakenings: [{ type: "stream_state", state: "connected" }], prompt: "Start.", turns: [[START, { hold: true }]], during });
+  assert.deepEqual(readdirSync(waitingDir(r)).map((name) => { const { state, awakening } = JSON.parse(readFileSync(join(waitingDir(r), name), "utf8")); return [state, awakening.meta.message_id]; }), [["waiting", MAIL]], r.shown);
+  assert.doesNotMatch(r.shown, /did not end/);
+});
+
+for (const [file, why] of NO_START) test(`a stop while no mail stream could be started ends the bridge, with nothing to read (${why})`, async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, file), "channel");
+  const during = async ({ shown, stop }) => {
+    await once(() => shown().includes(`the mail stream ended (${why}); it starts again in 1 s`));
+    stop();
+  };
+  const r = await bridge(t, { dir, prompt: "Start.", turns: [[START, { hold: true }]], during });
+  assert.match(r.shown, /Claude ended/);
+  assert.doesNotMatch(r.shown, /did not end/);
 });
 
 for (const [file, why] of NO_START) test(`drafts that cannot be started end no bridge and no turn: a later draft goes, and so does the reply (${why})`, async (t) => {

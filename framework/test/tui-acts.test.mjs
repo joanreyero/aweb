@@ -25,6 +25,7 @@ import { constants } from "node:os";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { assertNoFixtureProcesses, fixtureBase, isolateSessionEnvironment, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
+import { leaderPairs } from "./helpers/leader-pairs.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { backKeyLabel } from "../packages/tui/lib/actions.mjs";
 import { defaultDetachKey } from "../packages/tui/lib/config.mjs";
@@ -197,6 +198,9 @@ async function until(term, predicate, what, ms = 20000) {
     assert.fail(`${error.message}${left === 0 ? ` (the file's budget of ${BUDGET_MS / 1000}s was spent)` : ""}; ${term.id} shows:\n${term.shows()}`);
   }
 }
+
+/** The leader, then a key in a later read, pressed until what the key does is seen (helpers/leader-pairs.mjs). */
+const pairs = leaderPairs({ leaderKey: LEADER_KEY, pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitUntil, deadline: FILE_DEADLINE, until });
 
 /** A terminal of 100x30: a session of the private server whose pane runs an interactive bash in
  *  the fixture's environment. Removed after the test. */
@@ -472,8 +476,7 @@ test("5. a spawn from the TUI with the real kernel: a pasted n, a soul's name an
   assert.equal(made.length, 1, `one scribe: ${made.join(", ")}`);
   assert.equal(run.row(made[0])?.selected, true, "its row is selected");
   // The leader then Esc gives the focus back to the list; q there quits.
-  term.press(LEADER_KEY); term.press("Escape");
-  await until(term, () => run.listed(), "the list again, after the leader then Esc");
+  await pairs.repeatable(term, "Escape", () => run.listed(), "the list again");
   term.press("q");
   assert.equal(await run.ended("after q"), 0, term.shows());
   assert.deepEqual(scribes(), made, "and no second spawn on the way out");

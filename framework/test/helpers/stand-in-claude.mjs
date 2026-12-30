@@ -11,6 +11,7 @@
 // `{ hold: true }` is a turn that runs until a SIGTERM (with the file `linger-on-term` it goes on
 // then). `claude-rests` says when Claude has nothing to do, or holds a turn: how many lines it read
 // and wrote until then.
+// With the file `help-hangs`, its `--help` never ends, and `help-pid` has its process ID.
 // `{ until: <file> }` goes on when the test wrote that file beside these records.
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
@@ -34,6 +35,7 @@
 export const CLAUDE = `#!${process.execPath}
 const { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
+if (process.argv.includes("--help") && existsSync(dir + "/help-hangs")) { writeFileSync(dir + "/help-pid", String(process.pid)); setInterval(() => {}, 1000); return; }
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
