@@ -4906,69 +4906,6 @@ function* spawnBody(root, agent, o = {}) {
   // an absent tmux binary must fail with nothing created, never after a
   // populated home exists.
   if (launch && !provider && !which(backend)) throw new Error(`${backend} not installed (brew install tmux); nothing was created`);
-  // Exclusive placement reservation: the parent may be created, the home
-  // itself never with `recursive` — EEXIST means another spawn (a concurrent
-  // apply of the same decision, or anything else) got here first, and this one
-  // has touched nothing.
-  assertHostRunAdmission();
-  const firstMade = mkdirSync(dirname(home), { recursive: true });
-  // The home, each directory made above it, and the first one that already existed, deepest first.
-  const homeDirsMade = [home];
-  for (let dir = dirname(home); ; dir = dirname(dir)) {
-    homeDirsMade.push(dir);
-    if (!firstMade || dir === dirname(firstMade) || dir === dirname(dir)) break;
-  }
-  // 0700: the home holds the instance's identity keys, TASK.md and transcripts.
-  try { mkdirSync(home, { mode: 0o700 }); }
-  catch (e) {
-    if (e?.code === "EEXIST") throw Object.assign(oatsError("E_PLACEMENT_TAKEN", `${instance} already exists at ${home} (a concurrent spawn won the placement); nothing was created by this call`), { instance, home });
-    throw e;
-  }
-  removeStaleReceipt(home);
-  // Until its first file is written the home is an empty folder, which a retire of that name removes.
-  const inNewHome = (read) => { try { return read(); } catch (e) { throw e?.code === "ENOENT" ? newHomeTakenAway(home) : e; } };
-  const createdHomeIdentity = inNewHome(() => directoryIdentity(home));
-  // Names are deployment-wide, but the reservation above is per soul: a concurrent
-  // spawn of ANOTHER soul under the same name reserves its own directory. Re-check
-  // now that ours exists — two holders means neither may keep it (at most one
-  // winner, possibly none; each loser created nothing that survives).
-  if (o.instance === undefined) {
-    const holders = deploymentInstanceHomes(root).get(instance) ?? [];
-    if (holders.length > 1) {
-      try { rmdirSync(home); } catch { /* empty by construction; leave it rather than recurse */ }
-      const other = holders.find((h) => resolve(h) !== resolve(home)) ?? null;
-      // A suggested name is refused as the same name given with --name would be.
-      if (o.name !== undefined || suggested) throw Object.assign(oatsError("E_INSTANCE_NAME_TAKEN", `instance name "${instance}" was taken by a concurrent spawn in this deployment (${other}); nothing was created by this call — ${suggested ? "spawn again to have another name suggested" : "pick another --name"}`), { instance, home: other });
-      throw Object.assign(oatsError("E_PLACEMENT_TAKEN", `${instance} was taken by a concurrent spawn of another soul (${other}); nothing was created by this call — preview again`), { instance, home: other });
-    }
-  }
-  // TOCTOU: the placement checks above ran BEFORE composition and the harness
-  // package preflight, both of which shell out — a window in which anything able
-  // to write in the agent directory can swap `instances/` for a link elsewhere,
-  // and mkdirSync follows it (reviewer-a6aa1c5). Re-assert on the directory that
-  // now exists, before a single file is written into it (materialize included)
-  // or any hook runs.
-  // This narrows the window to the mkdir itself rather than closing it outright:
-  // Node has no openat/O_NOFOLLOW-relative API, so a truly hostile filesystem
-  // needs OS-level protection on the deployment, not a pathname check.
-  const createdReal = inNewHome(() => realpathSync(home));
-  if (resolve(createdReal) !== resolve(expectedHome)) {
-    // Remove only what we just made, only if it is still empty, and never
-    // recursively — whatever lives at an unexpected destination is not ours.
-    try { rmdirSync(createdReal); } catch { /* not empty or not removable: leave it and say so */ }
-    throw oatsError("E_NO_CANONICAL_ROOT", `instance home ${home} was created at ${createdReal}, not at ${expectedHome} — the path changed after it was validated (a swapped instances/ link), so nothing has been written into it and the spawn is aborted`);
-  }
-  // One rollback from here to the first lifecycle hook: the home is ours
-  // (placement won) and nothing outside it exists yet, so removing the home
-  // WHOLE is the entire compensation. `rmSync` recursive: a prepared home is
-  // populated by materialize (modules, skills, AGENTS.md, instance.json) — a
-  // non-recursive rmdir would leave it behind and the retry would find its
-  // name taken (M1). Nothing of a classic home exists at this point either.
-  const rollbackEmptyOrPreparedHome = (e) => {
-    try { rmSync(home, { recursive: true, force: true }); }
-    catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
-    return e;
-  };
   let branch;
   let hookRes = null;
   // Body: instructions are a generated instance-local view; the home carries no soul
@@ -4992,7 +4929,7 @@ function* spawnBody(root, agent, o = {}) {
   // what they fall back to when the workspace cannot answer.
   const workspaceRecord = workspaceRecordOf(o.prepared);
   // #796: the in-progress marker, which covers a parent killed at any moment before its record is
-  // written. It is the first file of the home, so a home that a start left half-made says so.
+  // written. The home is made with it (placeNewHome), so a home that a start left half-made says so.
   let inProgressMarker = false;
   const inProgressStartedAt = new Date().toISOString();
   /** `step`: what the spawn does next when it writes the marker. "home": it fills the home, and has
@@ -5002,14 +4939,12 @@ function* spawnBody(root, agent, o = {}) {
    *  there is no receipt of theirs yet, but the one a hook has published (`meta`, the hooks' meta with
    *  it: runReceiptHook). Its writer makes it durable for a home that bears a spawn receipt.
    *  Before the hooks the marker names no capability: none has run, so a retire runs no hook. */
-  const writeSpawnInProgressMarker = (step, hook, { meta } = {}) => {
+  const spawnInProgressMarker = (step, hook, { meta } = {}) => {
     const beforeHooks = step === "home" || step === "tree", event = beforeHooks ? "spawn" : step;
     const treeBranch = work === "worktree" ? plannedBranch : branch;
     const attempted = beforeHooks ? [] : hookRes ? hookRes.order || [] : resolvedCfg.capabilities.filter((c) => c.hooks?.spawn).map((c) => c.id);
     const retireOwed = new Set(attempted.filter((id) => resolvedCfg.capabilities.find((c) => c.id === id)?.hooks?.retire));
-    // Never through a home a hook put in its place.
-    if (work === "directory") assertDirectoryHome(home, homeReal);
-    const marker = { ...buildQuarantineMarker({
+    return { ...buildQuarantineMarker({
       instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId,
       incomplete: [event === "worktree" ? "the spawn is running its worktree hooks; until its process is gone this home is a spawn in progress" : "the spawn has not written its record; until its process is gone this home is a spawn in progress"],
       failed: [{ capability: "oats.kernel", event }],
@@ -5018,13 +4953,73 @@ function* spawnBody(root, agent, o = {}) {
       reason: event === "worktree" ? "spawn interrupted while its worktree hooks ran" : "spawn interrupted before its record was written",
       workspaceRecord,
     }), inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch: treeBranch, baseOid: plannedBase?.oid, ...hook } };
-    if (step === "home") writeFirstMarker(home, createdHomeIdentity, marker);
-    else writeQuarantineMarker(home, marker, {}, work === "directory" ? 0o600 : undefined);
+  };
+  const writeSpawnInProgressMarker = (step, hook, more) => {
+    // Never through a home a hook put in its place.
+    if (work === "directory") assertDirectoryHome(home, homeReal);
+    writeQuarantineMarker(home, spawnInProgressMarker(step, hook, more), {}, work === "directory" ? 0o600 : undefined);
     inProgressMarker = true;
   };
-  try { writeSpawnInProgressMarker("home", {}); }
-  catch (e) { throw e?.code === "E_PLACEMENT_TAKEN" ? e : rollbackEmptyOrPreparedHome(e); }
-  // Before anything can write a key into it, and after the marker, which is the home's first file.
+  // Exclusive placement reservation: the parent may be created, the home
+  // itself never over another — E_PLACEMENT_TAKEN means another spawn (a concurrent
+  // apply of the same decision, or anything else) got here first, and this one
+  // has touched nothing.
+  assertHostRunAdmission();
+  const firstMade = mkdirSync(dirname(home), { recursive: true });
+  // The home, each directory made above it, and the first one that already existed, deepest first.
+  const homeDirsMade = [home];
+  for (let dir = dirname(home); ; dir = dirname(dir)) {
+    homeDirsMade.push(dir);
+    if (!firstMade || dir === dirname(firstMade) || dir === dirname(dir)) break;
+  }
+  placeNewHome(home, spawnInProgressMarker("home", {}));
+  inProgressMarker = true;
+  removeStaleReceipt(home);
+  const createdHomeIdentity = directoryIdentity(home);
+  // Names are deployment-wide, but the reservation above is per soul: a concurrent
+  // spawn of ANOTHER soul under the same name reserves its own directory. Re-check
+  // now that ours exists — two holders means neither may keep it (at most one
+  // winner, possibly none; each loser created nothing that survives).
+  if (o.instance === undefined) {
+    const holders = deploymentInstanceHomes(root).get(instance) ?? [];
+    if (holders.length > 1) {
+      takeBackNewHome(home);
+      const other = holders.find((h) => resolve(h) !== resolve(home)) ?? null;
+      // A suggested name is refused as the same name given with --name would be.
+      if (o.name !== undefined || suggested) throw Object.assign(oatsError("E_INSTANCE_NAME_TAKEN", `instance name "${instance}" was taken by a concurrent spawn in this deployment (${other}); nothing was created by this call — ${suggested ? "spawn again to have another name suggested" : "pick another --name"}`), { instance, home: other });
+      throw Object.assign(oatsError("E_PLACEMENT_TAKEN", `${instance} was taken by a concurrent spawn of another soul (${other}); nothing was created by this call — preview again`), { instance, home: other });
+    }
+  }
+  // TOCTOU: the placement checks above ran BEFORE composition and the harness
+  // package preflight, both of which shell out — a window in which anything able
+  // to write in the agent directory can swap `instances/` for a link elsewhere,
+  // and mkdirSync follows it (reviewer-a6aa1c5). Re-assert on the directory that
+  // now exists, before a single file but its marker is written into it
+  // (materialize included) or any hook runs.
+  // This narrows the window to the mkdir itself rather than closing it outright:
+  // Node has no openat/O_NOFOLLOW-relative API, so a truly hostile filesystem
+  // needs OS-level protection on the deployment, not a pathname check.
+  const createdReal = realpathSync(home);
+  if (resolve(createdReal) !== resolve(expectedHome)) {
+    // Remove only what we just made, only if nothing else is in it, and never
+    // recursively — whatever lives at an unexpected destination is not ours.
+    takeBackNewHome(createdReal);
+    throw oatsError("E_NO_CANONICAL_ROOT", `instance home ${home} was created at ${createdReal}, not at ${expectedHome} — the path changed after it was validated (a swapped instances/ link), so nothing was left in it and the spawn is aborted`);
+  }
+  // One rollback from here to the first lifecycle hook: the home is ours
+  // (placement won) and nothing outside it exists yet, so removing the home
+  // WHOLE is the entire compensation. Recursive: a prepared home is
+  // populated by materialize (modules, skills, AGENTS.md, instance.json) — a
+  // non-recursive rmdir would leave it behind and the retry would find its
+  // name taken (M1). Nothing of a classic home exists at this point either.
+  // Its marker goes last (removeHome), so a spawn that is killed here leaves a
+  // home that a retire still knows.
+  const rollbackEmptyOrPreparedHome = (e) => {
+    try { removeHome(home); }
+    catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
+    return e;
+  };
+  // Before anything can write a key into it.
   const kept = isFrameworkPair() ? keepHomeOut(home) : { keys: null, notes: null };
   if (kept.keys) throw rollbackEmptyOrPreparedHome(oatsError("E_KEYS_IN_GIT", `${instance} was not made: its private keys can't be kept out of Git's commits here: ${kept.keys}`));
   // Workspace model: copy every resolved capability WHOLE into the new home
@@ -5189,7 +5184,7 @@ function* spawnBody(root, agent, o = {}) {
     // Nothing outside the home exists yet (no worktree, no hooks, no window), so
     // removing the scaffold is the whole rollback.
     let removal = "", removalFailed = false;
-    try { rmSync(home, { recursive: true, force: true }); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
+    try { removeHome(home); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
     const error = oatsError("E_COMPOSITION_INCOMPLETE", `the instance composition did not materialize completely:\n${incomplete.map((m) => `  ${m}`).join("\n")}${removal}`);
     throw removalFailed ? unconfirmedSpawn(error) : error;
   }
@@ -5207,7 +5202,7 @@ function* spawnBody(root, agent, o = {}) {
     const filters = workTreeOverrides(["-C", repoAbs], process.env);
     if (!filters.ok) {
       let removal = " — spawn rolled back", removalFailed = false;
-      try { rmSync(home, { recursive: true, force: true }); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
+      try { removeHome(home); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
       const error = oatsError("E_WORK_INSPECTION_FAILED", `could not make the instance worktree: git worktree add was not run in ${repoAbs}: ${filters.err}${removal}`);
       throw removalFailed ? unconfirmedSpawn(error) : error;
     }
@@ -5248,7 +5243,7 @@ function* spawnBody(root, agent, o = {}) {
         else incomplete.push(`git worktree ${wt}: could not verify removal (canonical path unavailable after add)`);
         incomplete.push(...deleteBranchAsCreated(run, repoAbs, branch, plannedBase.oid));
       }
-      try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
+      try { removeHome(home); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       const note = incomplete.length ? ` — rollback INCOMPLETE — clean up manually: ${incomplete.join("; ")}` : "";
       const error = new Error(`git worktree add/canonicalization failed: ${original}${note}`);
       throw incomplete.length ? unconfirmedSpawn(error) : error;
@@ -5259,7 +5254,7 @@ function* spawnBody(root, agent, o = {}) {
   } else if (work === "attached") {
     // Attach to ANOTHER instance's work tree (o.workDir): sibling home, shared tree.
     // The tree belongs to its owner — retire never removes it (work/ is a symlink).
-    if (!o.workDir || !existsSync(o.workDir)) { rmSync(home, { recursive: true, force: true }); throw new Error(`attached mode needs workDir (got: ${o.workDir})`); }
+    if (!o.workDir || !existsSync(o.workDir)) { removeHome(home); throw new Error(`attached mode needs workDir (got: ${o.workDir})`); }
     symlinkSync(resolve(o.workDir), join(home, "work"));
     branch = recordedHeadBranch(o.workDir);
   } else if (work === "workspace") {
@@ -5268,7 +5263,7 @@ function* spawnBody(root, agent, o = {}) {
     // read-context; repo edits are routed, not made.
     const wsRoot = preparedDeployment;
     if (!wsRoot) {
-      rmSync(home, { recursive: true, force: true });
+      removeHome(home);
       throw oatsError("E_LOCAL_MISSING", "workspace mode needs its deployment directory (the one holding oats-local.yaml) so ./work has a root");
     }
     symlinkSync(resolve(wsRoot), join(home, "work"));
@@ -5640,7 +5635,7 @@ function* spawnBody(root, agent, o = {}) {
         directoryHome: homeReal, recordRetirementBaseline: true,
       });
     } else {
-      try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
+      try { removeHome(home); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       if (existsSync(home) && !incomplete.some((m) => m.startsWith("instance home"))) incomplete.push(`instance home ${home}: still present`);
       note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : ROLLED_BACK;
     }
@@ -6342,22 +6337,31 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
-/** The refusal of a spawn whose home was taken away before its first file was in it. */
-const newHomeTakenAway = (home) => Object.assign(oatsError("E_PLACEMENT_TAKEN", `${basename(home)}: its home ${home} was removed while the spawn began; nothing was created by this call`), { instance: basename(home), home });
-/** The first file of a home that a spawn has just made (`identity`: directoryIdentity's), its
- *  in-progress marker. Its private file is beside the home and not in it, so a spawn killed here
- *  leaves the home empty or with its marker, and nothing between the two. A home that is gone, or is
- *  another spawn's by now, was taken away in that moment, by a retire of an empty home
- *  (retireEmptyHome): this spawn has made nothing, and touches nothing. */
-function writeFirstMarker(home, identity, marker) {
-  let now;
-  try { now = directoryIdentity(home); } catch (e) { if (e?.code !== "ENOENT") throw e; }
-  if (now?.dev !== identity.dev || now.ino !== identity.ino) throw newHomeTakenAway(home);
-  try { writeThroughPrivateFile(join(home, ".oats-rollback-incomplete.json"), firstMarkerPrivatePath(home), JSON.stringify(marker, null, 2) + "\n", 0o600); }
-  catch (e) { throw existsSync(home) ? e : newHomeTakenAway(home); }
+/** Make the home of a spawn with its first file in it, the spawn's in-progress marker: a folder beside the
+ *  homes, by a name that no listing reads as one, renamed to the home. So a spawn that is killed here leaves
+ *  no home, or one that says whose it is, and a home that is there is never empty. For that a rename takes
+ *  no other's place either (ENOTEMPTY). When anything is at the home by then, this spawn has touched none of
+ *  it: E_PLACEMENT_TAKEN. 0700: the home holds the instance's identity keys, TASK.md and transcripts. */
+function placeNewHome(home, marker) {
+  const taken = () => lstatSync(home, { throwIfNoEntry: false }) !== undefined;
+  const refusal = () => Object.assign(oatsError("E_PLACEMENT_TAKEN", `${basename(home)} already exists at ${home} (a concurrent spawn won the placement); nothing was created by this call`), { instance: basename(home), home });
+  const beside = `.oats-starting-${basename(home)}.`, made = mkdtempSync(join(dirname(home), beside));
+  try {
+    writeFileSync(join(made, ".oats-rollback-incomplete.json"), JSON.stringify(marker, null, 2) + "\n", { mode: 0o600 });
+    // (Asked too, since a rename does take the place of an empty folder: only an earlier version makes one.)
+    if (taken()) throw refusal();
+    renameSync(made, home);
+  } catch (e) {
+    rmSync(made, { recursive: true, force: true });
+    throw e?.code !== "E_PLACEMENT_TAKEN" && taken() ? refusal() : e;
+  }
+  // What a spawn of this name left that was killed before its rename; one that still runs has lost the name.
+  try { for (const left of readdirSync(dirname(home))) if (left.startsWith(beside)) rmSync(join(dirname(home), left), { recursive: true, force: true }); } catch { /* a stray folder harms nobody */ }
 }
-/** Beside the home; a name that no listing of the homes reads as one. */
-const firstMarkerPrivatePath = (home, pid = process.pid) => join(dirname(home), `.oats-starting-${basename(home)}.${pid}.json`);
+/** Take back a home that holds nothing but its first file. One that holds more stays, with that file gone. */
+function takeBackNewHome(home) {
+  try { rmSync(join(home, ".oats-rollback-incomplete.json"), { force: true }); rmdirSync(home); } catch { /* it is left, and the caller's refusal names it */ }
+}
 
 function quarantineInstanceHome({ home, instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
   const marker = buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
@@ -11973,17 +11977,14 @@ function retireUnderClaim(root, name, o) {
 }
 
 /** The retire of a home that a spawn made and never wrote into (isEmptyStart), under its claim: the
- *  spawn was killed before its first file, and has made nothing else, so the folder is all there is.
- *  It is removed only as an empty folder (`rmdir`): when a spawn has written into it since, that
- *  spawn runs, nothing was removed, and the answer is null, as for every other home: the ordinary
- *  retire reads the home then, and refuses while that spawn runs. */
+ *  spawn was of an earlier version, which made the home before its first file (placeNewHome does not), it
+ *  was killed between the two, and has made nothing else, so the folder is all there is.
+ *  It is removed only as an empty folder (`rmdir`): when anything is in it by then, nothing was
+ *  removed, and the answer is null, as for every other home: the ordinary retire reads the home then. */
 function retireEmptyHome(root, name, o, { agent, home }) {
   if (o.self === true || o.keepDir || !isEmptyStart(root, home)) return null;
   try { rmdirSync(home); }
   catch (e) { if (["ENOTEMPTY", "EEXIST", "ENOENT"].includes(e?.code)) return null; throw e; }
-  // The private file of a marker whose spawn was killed while it wrote it.
-  const left = basename(firstMarkerPrivatePath(home, "")).replace(/\.json$/, "");
-  try { for (const file of readdirSync(dirname(home))) if (file.startsWith(left) && /^\d+\.json$/.test(file.slice(left.length))) rmSync(join(dirname(home), file), { force: true }); } catch { /* a stray file harms nobody */ }
   try { dropRemovalRecord(home); } catch { /* it names the home that it was written for (lib/retire-removal.mjs) */ }
   appendEvent(home, { kind: "retired", data: { agent: agent.name, keepDir: false, self: false, quarantine: false, workRecovery: null, hooks: [] } }, { workspaceOnly: true });
   const result = { retired: name, agent: agent.name, retention: null, worktreeRemoved: false, branchDeleted: false, removedDir: true };

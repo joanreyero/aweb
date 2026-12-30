@@ -653,7 +653,7 @@ export function readQuarantineMarker(home) {
   if (!existsSync(path)) return undefined;
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return { reason: "rollback incomplete" }; }
 }
-/** Whether nothing is in the folder `home`: a spawn makes it so, and one killed at once leaves it so. */
+/** Whether nothing is in the folder `home`: a spawn of an earlier version that was killed at once left it so. */
 export function isEmptyHome(home) { try { return !readdirSync(home).length; } catch { return false; } }
 
 /** What is beside and in `home` about a retire of it, as its status row reads it (listInstances,

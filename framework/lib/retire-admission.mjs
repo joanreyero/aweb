@@ -97,7 +97,8 @@ export function capturedHomeCapabilities(meta) {
   return [...new Set([...order, ...withMeta, ...intents, ...failures])].sort();
 }
 /** Whether `home` is a home that a spawn made and was killed before it wrote its first file: nothing
- *  is in it, so nothing names its process, and nothing outside it was made. Only an organisation's own:
+ *  is in it, so nothing names its process, and nothing outside it was made. An earlier version's spawn
+ *  leaves one; now a home is made with its first file (core placeNewHome). Only an organisation's own:
  *  `home` is, by its real path, <root>/<soul>/instances/<name>, `root` the agents folder beside an
  *  aweb-org.yaml and <soul> a soul that is there. A home that has a receipt was a whole one once, and
  *  somebody emptied it: what it registered outside may still be there, so it is no such home. */

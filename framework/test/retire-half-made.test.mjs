@@ -87,8 +87,6 @@ test("a start that is killed before its record, at any step, leaves an agent tha
   };
   const at = (name) => org.home("helper", name);
   const steps = [
-    ["folder", { fn: "mkdirSync", path: at("folder"), when: "after" }],
-    ["write", { fn: "renameSync", prefix: starting(at("write")) }],
     ["marker", { fn: "renameSync", prefix: starting(at("marker")), when: "after" }, busy("marker")],
     ["copy", { fn: "renameSync", arg: 1, path: join(at("copy"), "AGENTS.md") }],
     ["stub", { fn: "renameSync", arg: 1, path: join(at("stub"), "instance.json"), when: "after" }, busy("stub")],
@@ -97,36 +95,87 @@ test("a start that is killed before its record, at any step, leaves an agent tha
     ["written", { fn: "renameSync", arg: 1, path: join(at("written"), "instance.json"), nth: 2, when: "after" }],
   ];
   // Two at once: each is a whole start.
-  const left = { folder: [], write: [], marker: [MARKER] };
   const cut = async ([name, gate, held]) => {
     const home = await org.cutAt("helper", name, gate, held);
-    if (left[name]) assert.deepEqual(readdirSync(home), left[name], name);
+    if (name === "marker") assert.deepEqual(readdirSync(home), [MARKER]);
     else assert.ok(existsSync(join(home, MARKER)), `${name}: ${readdirSync(home)}`);
   };
-  await cut(steps[0]);
-  for (let i = 1; i < steps.length; i += 2) await Promise.all(steps.slice(i, i + 2).map(cut));
+  for (let i = 0; i < steps.length; i += 2) await Promise.all(steps.slice(i, i + 2).map(cut));
   for (const [name] of steps) org.retires("helper", name, name);
-  assert.deepEqual(readdirSync(dirname(at("folder"))).filter((file) => file.startsWith(".oats-starting-")), [], "nothing is left beside the homes");
+});
 
-  // An empty home whose start still runs names no process, so a retire removes it, and that start makes nothing.
-  const home = at("raced");
-  const run = startGated(org.start("helper", "raced"), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", "raced"), gates: [{ name: "step", fn: "mkdirSync", path: home, when: "after" }] });
-  try {
-    await run.waitGate("step", 60_000);
-    assert.equal(org.oats("retire", "raced").result.removedDir, true);
-  } finally { await run.finish(); }
-  const said = JSON.parse((await run.done).stdout);
-  assert.deepEqual([said.ok, said.error?.code, existsSync(home)], [false, "E_PLACEMENT_TAKEN", false], JSON.stringify(said));
+test("a home is there with its first file or not at all, and a start that stands still there takes nothing from the next one of its name", async (t) => {
+  const org = organisation(t), at = (name) => org.home("helper", name);
+  const beside = () => (existsSync(dirname(at("x"))) ? readdirSync(dirname(at("x"))).filter((file) => file.startsWith(".oats-starting-")) : []);
+  const next = (name) => { const r = spawnSync(process.execPath, org.start("helper", name), { cwd: org.dir, env: org.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stdout + r.stderr); };
+  const steps = [["write", { fn: "writeFileSync", prefix: starting(at("write")) }], ["rename", { fn: "renameSync", prefix: starting(at("rename")) }]];
+
+  // Held there, while a retire of the name and its next start run: that agent keeps every file.
+  for (const [step, { fn }] of steps) {
+    const name = `twice-${step}`, home = at(name);
+    const run = startGated(org.start("helper", name), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", name), gates: [{ name: "step", fn, prefix: starting(home) }] });
+    let whole;
+    try {
+      await run.waitGate("step", 60_000);
+      org.oats("retire", name);
+      assert.equal(existsSync(home), false, step);
+      next(name);
+      whole = readdirSync(home, { recursive: true }).sort();
+    } finally { await run.finish(); }
+    const said = JSON.parse((await run.done).stdout);
+    assert.deepEqual([said.ok, said.error?.code, said.error?.details?.home], [false, "E_PLACEMENT_TAKEN", home], JSON.stringify(said));
+    assert.deepEqual(readdirSync(home, { recursive: true }).sort(), whole, step);
+    assert.deepEqual([org.row(name).liveState, beside()], ["stopped", []], step);
+  }
+
+  // Killed there: no agent, and the next start of the name clears what is left beside the homes.
+  await Promise.all(steps.map(async ([name, gate]) => {
+    assert.equal(existsSync(await org.cutAt("helper", name, gate, () => assert.equal(existsSync(at(name)), false, name))), false, name);
+    assert.equal(org.row(name), undefined, name);
+  }));
+  assert.equal(beside().length, 2);
+  for (const [name] of steps) next(name);
+  assert.deepEqual(beside(), []);
+
+  /** The answer's code of a start of `name` that is held before its first file, while `meanwhile` runs. */
+  const beaten = async (name, meanwhile) => {
+    const run = startGated(org.start("helper", name), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", name), gates: [{ name: "step", fn: "writeFileSync", prefix: starting(at(name)) }] });
+    try { await run.waitGate("step", 60_000); meanwhile(); } finally { await run.finish(); }
+    return JSON.parse((await run.done).stdout).error?.code;
+  };
+  // An empty folder there, which only an earlier version makes, is no free place either.
+  assert.deepEqual([await beaten("older", () => mkdirSync(at("older"))), readdirSync(at("older")), beside()], ["E_PLACEMENT_TAKEN", [], []]);
+  org.retires("helper", "older", "older");
+  // Another soul's agent took the name: the home that was made for it goes again.
+  const other = org.start("builder", "shared");
+  assert.equal(await beaten("shared", () => assert.equal(spawnSync(process.execPath, other, { cwd: org.dir, env: org.env }).status, 0)), "E_INSTANCE_NAME_TAKEN");
+  assert.deepEqual([existsSync(at("shared")), beside(), org.row("shared").liveState], [false, [], "stopped"]);
+  // The folder of the homes became a link: nothing stays where it leads.
+  const instances = dirname(at("x")), elsewhere = join(org.fx.base, "elsewhere");
+  assert.equal(await beaten("moved", () => { renameSync(instances, elsewhere); symlinkSync(elsewhere, instances); }), "E_NO_CANONICAL_ROOT");
+  assert.deepEqual([existsSync(join(elsewhere, "moved")), beside()], [false, []]);
 });
 
 test("a start that is killed while Git makes its work tree: a retire waits for that Git, and then removes the tree and the branch", async (t) => {
   const org = organisation(t), at = (name) => org.home("builder", name);
   // Before Git ran, and once the tree is whole and the record is not written.
   await Promise.all([
-    org.cutAt("builder", "before", { fn: "renameSync", arg: 1, path: join(at("before"), MARKER), nth: 2, when: "after" }),
+    org.cutAt("builder", "before", { fn: "renameSync", arg: 1, path: join(at("before"), MARKER), when: "after" }),
     org.cutAt("builder", "whole", { fn: "renameSync", arg: 1, path: join(at("whole"), "instance.json"), nth: 2 }),
   ]);
   assert.deepEqual([org.trees(), org.branches().length, existsSync(join(at("whole"), "work", "c.txt"))], [1, 1, true]);
+  // Git makes the branch and no tree, and the start is killed while it takes its home back.
+  const undone = startGated(org.start("builder", "undone"), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", "undone"), gates: [
+    { name: "tree", fn: "renameSync", arg: 1, path: join(at("undone"), MARKER), when: "after" }, { name: "taken-back", fn: "rmSync", path: join(at("undone"), ".oats") }] });
+  try {
+    await undone.waitGate("tree", 60_000);
+    mkdirSync(join(at("undone"), "work"));
+    writeFileSync(join(at("undone"), "work", "in-the-way"), "");
+    undone.release("tree");
+    await undone.waitGate("taken-back", 60_000);
+    assert.equal(existsSync(join(at("undone"), "AGENTS.md")), false);
+    undone.child.kill("SIGKILL");
+  } finally { await undone.finish(); }
 
   writeFileSync(org.hold, "");
   const child = spawnChild(process.execPath, org.start("builder", "checkout"), { cwd: org.dir, env: org.env, stdio: "ignore", detached: true });
@@ -143,9 +192,9 @@ test("a start that is killed while Git makes its work tree: a retire waits for t
   rmSync(org.hold);
   await waitUntil(() => { try { process.kill(-child.pid, 0); return false; } catch { return true; } }, "the end of that Git");
   assert.match(git(org.clone, "worktree", "list", "--porcelain"), /^locked initializing$/m, "Git leaves the tree locked");
-  assert.deepEqual([org.trees(), org.branches().length], [2, 2]);
+  assert.deepEqual([org.trees(), org.branches().length], [2, 3]);
 
-  for (const name of ["before", "whole", "checkout"]) org.retires("builder", name, name);
+  for (const name of ["undone", "before", "whole", "checkout"]) org.retires("builder", name, name);
   assert.deepEqual([org.trees(), org.branches()], [0, []], "no tree and no branch is left");
 });
 
@@ -155,7 +204,7 @@ test("a start that is killed while Git writes the first files of its work tree: 
   // what Git writes after the moment of the kill is taken away again: its entry's HEAD is the last (Git 2.56).
   const entry = ["locked", "gitdir", "commondir"], moments = { folder: [entry.slice(0, 1), []], entry: [entry.slice(0, 2), []], gitfile: [entry, [".git"]], filled: [entry, [".git"]] };
   const cut = async (name) => {
-    await org.cutAt("builder", name, { fn: "renameSync", arg: 1, path: join(at(name), MARKER), nth: 2, when: "after" });
+    await org.cutAt("builder", name, { fn: "renameSync", arg: 1, path: join(at(name), MARKER), when: "after" });
     const { branch } = JSON.parse(readFileSync(join(at(name), MARKER), "utf8")).inProgress;
     git(org.clone, "worktree", "add", "-q", "-b", branch, work(name));
     const admin = readFileSync(join(work(name), ".git"), "utf8").slice("gitdir: ".length).trim(), [kept, files] = moments[name];
