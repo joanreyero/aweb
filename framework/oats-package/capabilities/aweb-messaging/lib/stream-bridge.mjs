@@ -1045,7 +1045,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `body`: the text of the file that stands as BODY in `args`. It is written when the run's place comes,
     // and goes after the run. One that cannot be written is a run that failed, with nothing sent.
     let clientRuns = Promise.resolve();
+    // What runs beside the client's runs, and Claude's help (checkEcho): `finish` kills it.
     const besideRuns = new Set();
+    const endsWithBridge = (child) => { besideRuns.add(child); child.once("close", () => besideRuns.delete(child)); };
     const runClient = (args, what, { capture = false, heldBy = null, bridgeLine = false, beside = false, quiet = false, body = null } = {}) => {
       const run = (beside ? Promise.resolve() : clientRuns).then(() => {
         const held = heldBy?.();
@@ -1055,7 +1057,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         return new Promise((done) => {
           let child;
           try { child = startChild(seat.client, clientArgs(args.map((arg) => (arg === BODY ? file : arg))), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] }); } catch (error) { return done({ ok: false, diagnostic: oneLine(error.message), stdout: "" }); }
-          if (beside) { besideRuns.add(child); child.once("close", () => besideRuns.delete(child)); }
+          if (beside) endsWithBridge(child);
           let diagnostic = "", bytes = 0, timedOut = false;
           const out = [];
           child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
@@ -1652,6 +1654,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let help = "", settled = false;
       let child;
       try { child = startChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] }); } catch (error) { return say(`this Claude's help could not be read: ${oneLine(error.message)}`); }
+      endsWithBridge(child);
       child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
       const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
       const done = () => {
@@ -2235,6 +2238,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let child;
       try { child = startChild(seat.client, clientArgs(["channel", "stdio"]), { cwd, env: { ...env, AWEB_CHANNEL_CHAT_READ: "manual", AWEB_CHANNEL_MAIL_EVENTS: "1" }, stdio: ["pipe", "pipe", "pipe"] }); } catch (error) { return startAgain(oneLine(error.message)); }
       channel = child;
+      child.stdin.on("error", () => {});
       let diagnostic = "";
       const started = now();
       createInterface({ input: child.stderr }).on("line", (line) => { if (line.trim()) diagnostic = oneLine(line); });
@@ -2420,7 +2424,18 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       for (const stop of [...cardReads]) stop("the bridge ends");
       for (const child of besideRuns) child.kill("SIGKILL");
       typedLines.close();
-      stopChild(channel);
+      // The channel notes each message whose line it wrote as handed over, and gives it to no later start. So
+      // the bridge first reads the channel to its end: each such message is then in the home (startChannel).
+      // The channel ends when its stdin does. One that does not is killed, and the bridge ends without it.
+      const channelRead = new Promise((done) => {
+        const child = channel;
+        if (!child) return done();
+        // One timer kills it and says so: with two (stopChild), a fast end after the kill leaves it unsaid.
+        const limit = setTimer(() => { say(`the mail stream did not end in ${STOP_GRACE_MS / 1000} s: the bridge ends without it`); child.kill("SIGKILL"); done(); }, STOP_GRACE_MS);
+        child.once("close", () => { clearTimer(limit); done(); });
+        child.stdin.end();
+        child.kill("SIGTERM");
+      });
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
       // The last draft is handed over, and the mails already given to the client are sent (a second
       // try of the reply included), before the bridge ends.
@@ -2437,7 +2452,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         Promise.all([tail, ...gates]).then(() => {
           if (tail !== clientRuns || [...pending].some((gate) => !gates.includes(gate))) return drain();
           texts.end();
-          drafted.then(() => resolve(status));
+          Promise.all([drafted, channelRead]).then(() => resolve(status));
         });
       };
       drain();

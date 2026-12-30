@@ -173,10 +173,9 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 			}
 			// A line is no message: it answers no
 			// question. The person's rename is an act, so it does not close an
-			// open question either; their next real mail does (Task
-			// task-d13-21). A mail that only starts with a key is a message:
-			// the person's that cannot be checked holds the state, as any
-			// other mail of theirs does.
+			// open question either; their next real mail does. A mail that
+			// only starts with a key is a message: the person's that cannot
+			// be checked holds the state, as any other mail of theirs does.
 			if lineCounts(message, resolvedPersonID, linePair, threadIdentity{}) {
 				counted[id] = true
 				continue

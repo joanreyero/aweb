@@ -1,5 +1,5 @@
 // The leader then a key, pressed into a real terminal (test/tui-panel.test.mjs,
-// test/tui-terminal.test.mjs). The TUI acts on the key only when it reads it in a later read than
+// test/tui-terminal.test.mjs, test/tui-acts.test.mjs). The TUI acts on the key only when it reads it in a later read than
 // the leader (docs/tui.md, "The leader"): a pair read as one cancels the leader and drops the key,
 // and nothing on the screen says the leader waits. So the key is pressed LEADER_GAP_MS after the
 // leader, by a send-keys of its own, and what the key does is waited for, the pair pressed again

@@ -10,10 +10,9 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// Lines that a command writes, never a body (task-d13-28, step 7: "virtually
-// impossible for agents to do it wrong"). An agent's mail whose first line,
-// after any white space at its start, is one of these lines is refused before
-// anything is sent:
+// Lines that a command writes, never a body, so that an agent cannot write
+// one wrong. An agent's mail whose first line, after any white space at its
+// start, is one of these lines is refused before anything is sent:
 //
 //   - `task: `: only --task sends a thread's Task line (mail send, mail ask);
 //   - `parent: `: only --parent sends a parent line;
