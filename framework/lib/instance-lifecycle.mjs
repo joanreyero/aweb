@@ -8,6 +8,7 @@
  * make a retried apply return the first receipt rather than act twice.
  * Unknown is reported as unknown — never as "clean" or "no children". */
 import { isEmptyStart, retireCleanupAdmission } from "./retire-admission.mjs";
+import { endRestart, refuseEndedRestart } from "./renewal-record.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -294,7 +295,9 @@ const STOP_CLAIM_PASSES = 3;
  *  nothing for that target and saying so (STOP_WARNINGS). In this order:
  *  1. the plan, read for its targets and for the home of the receipt;
  *  2. a receipt recorded under the same key is replayed (STORED_UNDER_KERNEL_CODES,
- *     replayedResults): read-only, before any claim;
+ *     replayedResults): read-only, before any claim. Then the hold of a quiet restart goes from
+ *     every target, unless this is that restart's own stop: one of its commands can hold a claim
+ *     that 3 wants, and a stop that is refused there still ends the restart (lib/renewal-record.mjs);
  *  3. the claim of every target, in one fixed order (by claim path), so that two overlapping
  *     stops cannot each hold half: one wins the first file both want, the other is refused at
  *     once and releases what it took. A holder is answered here, before a stale plan:
@@ -311,13 +314,14 @@ const STOP_CLAIM_PASSES = 3;
  *     plan (the guarded retire's pattern, core RETIRE_UNDER_CLAIM). The plan's own refusals come
  *     from this read too: the instance itself retired since (E_SESSION_UNKNOWN), its record no
  *     longer readable (E_UNIDENTIFIED_INSTANCE_HOME);
- *  5. a scheduled self-retire the caller was shown: E_INSTANCE_RETIRING;
+ *  5. a scheduled self-retire the caller was shown: E_INSTANCE_RETIRING; and, for the stop of a quiet
+ *     restart (`forRestart`), a restart that somebody's stop ended: E_RESTART_ENDED;
  *  6. a marker an older kernel left in a target is removed (leftoverStopMarkerPath);
  *  7. each target is stopped, deepest first; 8. the receipt is written; 9. the claims are released.
  *  Everything through 6 is before any effect. From 7 on no answer says that nothing happened: a
  *  target's failure is a row of the receipt, and an error that would leave with a code this verb
  *  answers only before any effect is a kernel defect (lib/errors.mjs afterFirstEffect). */
-export function applyStop(ctx, root, name, { home, recursive = true, planRevision: expected, idempotencyKey, graceMs } = {}) {
+export function applyStop(ctx, root, name, { home, recursive = true, planRevision: expected, idempotencyKey, graceMs, forRestart = false } = {}) {
   if (typeof expected !== "string" || !expected) throw oatsError("E_BAD_ARGS", "apply needs --plan-revision from a prior `--plan`");
   if (typeof idempotencyKey !== "string" || !KEY.test(idempotencyKey)) throw oatsError("E_BAD_ARGS", "apply needs --idempotency-key (1-128 chars of [A-Za-z0-9._:-])");
   // Here, for the whole apply: refused per target it would be one row each, after the key was used.
@@ -329,6 +333,7 @@ export function applyStop(ctx, root, name, { home, recursive = true, planRevisio
     const { [STORED_UNDER_KERNEL_CODES]: current, ...stored } = prior;
     return { ...stored, results: current === true ? stored.results : replayedResults(stored.results), replayed: true };
   }
+  for (const t of shown.targets) endRestart(t.home, { forRestart });
   const held = [];
   const release = () => { for (const h of held.splice(0)) releaseHomeClaim(h); };
   // Whether the first target's stop began: the one fact that says an effect may have happened.
@@ -359,6 +364,7 @@ export function applyStop(ctx, root, name, { home, recursive = true, planRevisio
     if (plan.planRevision !== expected) throw Object.assign(oatsError("E_PLAN_STALE", `the stop plan changed since it was shown (${expected} → ${plan.planRevision}); review the fresh plan`), { plan });
     const retiring = plan.targets.filter((t) => t.retiring);
     if (retiring.length) throw Object.assign(oatsError("E_INSTANCE_RETIRING", `${retiring.map((t) => t.instance).join(", ")} ${retiring.length === 1 ? "is" : "are"} being retired; nothing was stopped`), { plan });
+    if (forRestart) refuseEndedRestart(plan.home);
     // The system's code, never its message. The claim's own path, also when the write that
     // failed was a takeover's.
     const warnings = unheld.map((h) => `${h.instance}: stopping without its claim: ${h.lock} could not be written (${h.unwritable}), and nobody holds it. A retire or a stop of ${h.instance} that starts while this one runs will not see it.`);
@@ -370,7 +376,7 @@ export function applyStop(ctx, root, name, { home, recursive = true, planRevisio
     for (const t of plan.targets) {
       began = true;
       try {
-        const r = stopInstanceSession(t.home, { graceMs, [STOP_UNDER_CLAIM]: true });
+        const r = stopInstanceSession(t.home, { graceMs, forRestart, [STOP_UNDER_CLAIM]: true });
         const stands = endPermanentRun(t.home);
         if (stands) warnings.push(stands);
         results.push({ instance: t.instance, home: t.home, ok: true, stopped: r.stopped, alreadyIdle: r.alreadyIdle, state: r.state });

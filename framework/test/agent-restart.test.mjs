@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
  *  conversation, at the end of its turn, or nothing stopped. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,9 +30,15 @@ test("a restart keeps the conversation, and stops only the agent that it names",
   assert.equal(seat.held(), false, "its next turn is not held any more");
   assert.deepEqual([child.pid(), child.starts().length, child.runs()], [childPid, 1, true], "the agent that it started runs on");
 
-  // A timer or a command of its own ended with the program: a turn tells it, so that it can start it again.
-  seat.turn(false, { background: 1 });
+  // A command of its own ended with the program: a turn tells it, so that it can start it again. A timer for one
+  // time comes back, so the kernel leaves it for the new program's record.
+  assert.doesNotMatch(seat.notice(), /This ended/);
+  assert.equal(existsSync(join(seat.home, "left.json")), false);
+  const timers = [{ id: "a1", at: "2099-01-01T10:00:00.000Z", words: "Later" }];
+  seat.turn(false, { background: 1, timers: 1 }, { background: [{ kind: "local_bash", words: "the invented build" }], timers });
   ok("restart", "seat");
+  assert.match(seat.notice(), /^Your program was started again at [^]*\n- a command or a monitor in the background: "the invented build"\n/);
+  assert.deepEqual(JSON.parse(readFileSync(join(seat.home, "left.json"), "utf8")), { api: 1, own: { timers } });
   assert.match(seat.starts().at(-1), new RegExp(`--resume ${SID} .*\\[OATS continued this session`));
 
   // One that was stopped is started, with its conversation. It gets a turn: the stop can have cut one.

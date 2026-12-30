@@ -11,6 +11,7 @@
 // `{ hold: true }` is a turn that runs until a SIGTERM (with the file `linger-on-term` it goes on
 // then). `claude-rests` says when Claude has nothing to do, or holds a turn: how many lines it read
 // and wrote until then.
+// With the file `help-hangs`, its `--help` never ends, and `help-pid` has its process ID.
 // `{ until: <file> }` goes on when the test wrote that file beside these records.
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
@@ -21,6 +22,8 @@
 // `{ works: <words> }` is a command of the turn's work, one line in the file `work` for each run: a turn runs
 // it when its message does not have those words, which tell an agent that it ran already.
 // `{ answers: <text> }` runs the command of the turn's message that sends the reply, with that text.
+// `{ onTerm: <line> }`: a SIGTERM ends Claude after that line of its own, as Claude Code 2.1.355 says that its
+// background commands ended (seen on 28 December 2026).
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. `after`: steps between that turn's end and Claude's
@@ -32,6 +35,7 @@
 export const CLAUDE = `#!${process.execPath}
 const { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
+if (process.argv.includes("--help") && existsSync(dir + "/help-hangs")) { writeFileSync(dir + "/help-pid", String(process.pid)); setInterval(() => {}, 1000); return; }
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
@@ -81,6 +85,7 @@ const run = async (steps) => {
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
     else if (step.until) for (let i = 0; i < 6000 && !existsSync(dir + "/" + step.until); i++) await sleep(10);
     else if (step.hold) { rests(true); while (!term) await sleep(10); rests(false); }
+    else if (step.onTerm) process.on("SIGTERM", () => { out(step.onTerm); setTimeout(() => process.exit(143), 50); });
     else if ("fails" in step) failed = step.fails === true ? "server_error" : step.fails;
     else if (step.works) { if (!last.includes(step.works)) appendFileSync(dir + "/work", "ran\\n"); }
     else if (step.answers) {

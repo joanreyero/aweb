@@ -19,7 +19,7 @@ export function streamAgents(t, { soul = {}, setting = {}, asked = "exit 1" } = 
   const program = join(fx.env.PATH.split(":")[0], "claude-stream"), dies = join(fx.base, "dies"), names = [];
   const idle = { api: 1, notices: true, pid: 1, turn: { running: false, since: "2026-01-01T10:00:00.000Z" }, waits: { background: 0, timers: 0, wakeAt: null } };
   // Each start is a line of the home's own log: its pid, its arguments, and its prompt in brackets.
-  writeFileSync(program, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\ncase " $* " in *" -p "*)\n${asked}\nesac\nfor last; do :; done\nmkdir -p .oats/live\necho '${JSON.stringify(idle)}' > .oats/live/runner.json\necho "$$ $* [$last]" >> starts.log\nif [ -e "${dies}" ]; then case "$*" in *"$(cat "${dies}")"*) sleep 1; exit 1;; esac; fi\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
+  writeFileSync(program, `#!/bin/sh\n# aweb.messaging:claude-stream-bridge:1\ncase " $* " in *" -p "*)\n${asked}\nesac\nfor last; do :; done\nmkdir -p .oats/live\nrm -f left.json; [ ! -e .oats/live/runner.json ] || cp .oats/live/runner.json left.json\necho '${JSON.stringify(idle)}' > .oats/live/runner.json\necho "$$ $* [$last]" >> starts.log\nif [ -e "${dies}" ]; then case "$*" in *"$(cat "${dies}")"*) sleep 1; exit 1;; esac; fi\ntrap "exit 0" TERM INT\nwhile true; do sleep 1; done\n`);
   chmodSync(program, 0o755);
   const run = (args, env = {}) => {
     const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: fx.dep, env: { ...fx.env, ...env }, encoding: "utf8" });
@@ -44,7 +44,8 @@ export function streamAgents(t, { soul = {}, setting = {}, asked = "exit 1" } = 
       home, starts, ran, pid: () => Number(starts().at(-1).split(" ")[0]), held: () => existsSync(live("hold.json")),
       record: () => JSON.parse(readFileSync(join(home, "instance.json"), "utf8")),
       runs: () => { try { process.kill(Number(starts().at(-1).split(" ")[0]), 0); return true; } catch { return false; } },
-      turn: (running, waits = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits } })),
+      turn: (running, waits = {}, own = {}) => writeFileSync(live("runner.json"), JSON.stringify({ ...idle, turn: { running, since: new Date().toISOString() }, waits: { ...idle.waits, ...waits }, own })),
+      notice: () => JSON.parse(readFileSync(live("notices/waiting.json"), "utf8")).text,
       says: (text) => writeFileSync(live("runner.json"), text),
       /** Its conversation, with `more` rows → its file; `sid`: another one than SID. */
       talked: (more = [], sid = SID) => {

@@ -1,5 +1,5 @@
 import "../scripts/test-file-tmpdir.mjs";
-// Feature top-level-threads (task-h13-06): a soul says whether its agents may hold top-level threads with
+// Feature top-level-threads: a soul says whether its agents may hold top-level threads with
 // the person, `threads: { topLevel: true | false }` in its soul.yaml (lib/top-level-threads.mjs); a soul
 // without the key says nothing (not known). The kernel records the value in the home at spawn, only when
 // the soul has the key; `oats instance upgrade --members` (`aweb refresh`) writes the soul's value whenever
@@ -21,7 +21,7 @@ import "../scripts/test-file-tmpdir.mjs";
 //   when it is right, never appears for a soul without the key, and an undo restores it, a missing record
 //   included.
 //
-// Feature thread-stays (task-d13-35): `threads: { stays: true | false }`, recorded as `threadStays`, goes by
+// Feature thread-stays: `threads: { stays: true | false }`, recorded as `threadStays`, goes by
 // the same rules, beside `topLevel` and without it. The last tests pin it.
 import test from "node:test";
 import assert from "node:assert/strict";

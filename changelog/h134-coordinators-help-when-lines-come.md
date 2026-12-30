@@ -1,0 +1,1 @@
+- The help of `aweb coordinators` says when the stream bridge gives a coordinator the new lines: at the top of the next turn that the bridge starts, or in a turn of their own after 55 minutes with none. A question starts a turn of each other coordinator at once, as before. The client itself does nothing new. See `docs/coordinators.md`.

@@ -1,4 +1,4 @@
-"""Migration 023's backfill of thread state evidence for threads stored before it."""
+"""The backfill of thread state evidence for the threads stored before it."""
 
 import pytest
 
@@ -25,9 +25,9 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
            SET state_question_message_id = NULL, state_answer_message_id = NULL,
                state_resolve_message_id = NULL"""
     )
-    # unreachable-state: the backfill as migration 023 leaves it, before its first run.
+    # unreachable-state: the backfill as migration 035 leaves it, before its first run.
     await db.execute(
-        """UPDATE {{tables.mail_thread_state_backfill}}
+        """UPDATE {{tables.mail_thread_backfill}}
            SET done = false, conversation_after = NULL"""
     )
     pending = await pending_native_migrations(db)
@@ -49,7 +49,7 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
         with pytest.raises(RuntimeError, match="stopped"):
             await backfill.backfill_thread_evidence(db)
     progress = await db.fetch_one(
-        "SELECT conversation_after, done FROM {{tables.mail_thread_state_backfill}}"
+        "SELECT conversation_after, done FROM {{tables.mail_thread_backfill}}"
     )
     assert (progress["conversation_after"], progress["done"]) == (calls[0], False)
 
@@ -58,3 +58,41 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
     assert await db.fetch_all(pointers) == written
     for thread, expected in threads:
         assert await thread.evidence() == expected
+
+
+@pytest.mark.asyncio
+async def test_the_stored_threads_are_read_again(aweb_cloud_db):
+    db = aweb_cloud_db.aweb_db
+    several = {
+        "act": "ask",
+        "questions": [{"choices": ["Red", "Blue"], "text": "Which one?"}] * 2,
+        "v": 3,
+    }
+    thread = await _Thread(aweb_cloud_db).open()
+    await _write(thread, [("ask", "A", several)])
+    newest = (
+        "SELECT * FROM {{tables.conversation_newest_mail}} ORDER BY fact, sender_did"
+    )
+    written = await db.fetch_all(newest)
+    assert {row["fact"] for row in written} == {"message", "turn_end"}
+    # unreachable-state: a database of the version before 033, which took this ask for words.
+    await db.execute(
+        "UPDATE {{tables.conversations}} SET state_question_message_id = NULL"
+    )
+    await db.execute(
+        "DELETE FROM {{tables.schema_migrations}} WHERE filename ~ '^03[345]_'"
+    )
+    assert await thread.evidence() == []
+    await db.execute("DROP TABLE {{tables.conversation_newest_mail}}")
+    await db.execute("DROP TABLE {{tables.mail_thread_backfill}}")
+    await db.execute("DROP FUNCTION {{tables.count_unfolded_mail}} CASCADE")
+    await db.execute("ALTER TABLE {{tables.conversations}} DROP COLUMN unfolded_mail")
+
+    await apply_native_migrations(db)
+    assert (await pending_native_migrations(db)).ready
+    assert await thread.evidence() == ["ask"]
+    assert await db.fetch_all(newest) == written
+    # An older server that starts now has no threads to read in its own way.
+    assert await db.fetch_value(
+        "SELECT done FROM {{tables.mail_thread_state_backfill}}"
+    )

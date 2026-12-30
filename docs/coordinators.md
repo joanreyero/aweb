@@ -28,7 +28,7 @@ runs; `aweb coordinators --help` does.
 
 Adds one line. Its kind says what it is:
 
-| Kind | Posted with | What it says | Length | Wakes |
+| Kind | Posted with | What it says | Length | Wakes at once |
 |---|---|---|---|---|
 | `took` | no flag | what the agent took | 200 | nobody |
 | `done` | `--done` | what it no longer holds | 200 | nobody |
@@ -36,6 +36,9 @@ Adds one line. Its kind says what it is:
 | `decision` | `--kind decision` | what was decided | 500 | nobody |
 | `question` | `--kind question` | what the agent asks the other coordinators | 500 | the coordinators that get lines by themselves |
 
+- A line that wakes nobody at once starts a turn later, of a coordinator that gets
+  lines by itself and is given no other turn for 55 minutes ([How a line reaches an
+  agent](#how-a-line-reaches-an-agent)).
 - `--body-file <file>` reads the line from a file, by the same rules. Use it for a
   line that has the words of others: in double quotes, a shell runs what stands in
   backticks.
@@ -279,12 +282,27 @@ reach a coordinator by themselves, when both of these are true:
 
 The bridge runs `unread`, and gives the lines in one block:
 
-- **At the top of the next turn, whatever starts it.** An update and a decision,
-  like `took` and `done`, start no turn.
+- **At the top of the next turn that the bridge gives:** one for a mail, a chat
+  message or a typed line, for example. A turn that the agent's session starts by
+  itself, when a background command ended or a timer fired, has no lines: there
+  the agent reads them with `read`. An update and a decision, like `took` and
+  `done`, start no turn when they are posted.
 - **A question starts a turn,** when none runs or waits; else it stands at the top
   of the one that waits. All the questions that wait then are one turn. While the
   bridge runs, one question starts one turn at most. A question older than 24
   hours starts none: it arrives like the other lines.
+- **Lines that wait get a turn of their own.** The bridge counts from the end of
+  the last turn that it gave, also one that ended in an error, and from its own
+  start. At 55 minutes, and each 55 minutes after that, it looks: when a line is
+  unread and no turn runs or waits, it gives one turn that has the lines and
+  nothing else. So a coordinator that waits needs no timer to read the channel.
+  The time is under one hour, so that a prompt cache that lives for one hour is
+  still warm at the first look. A line that comes after that look finds it cold.
+- **How old a line can be when it is read:** one that is posted while the agent
+  waits, 55 minutes. One that is posted while a turn runs is read at most 55
+  minutes after the end of that turn. A new start of the bridge begins the count
+  again, and when the turn of the lines ends in an error, they come again 55
+  minutes later.
 - **They count as read when that turn ended with a result.** After an error or a
   crash, the next turn has them again.
 - **The block says what they are:** who wrote each line and when, and that a line
@@ -296,7 +314,8 @@ The bridge runs `unread`, and gives the lines in one block:
 
 | What is posted | Turns that it starts |
 |---|---|
-| `took`, `done`, an update, a decision | none |
+| `took`, `done`, an update, a decision | none at once. For each other coordinator that gets lines by itself and is given no other turn for 55 minutes: one, with every line that waits |
+| nothing | none |
 | a question | at most one for each other coordinator that gets lines by itself |
 | several questions while a turn runs | one, together, after that turn |
 | many lines at one time | no more than these: they are one block, which shows 20 and says how many more there are, with the command that shows them |

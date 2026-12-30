@@ -509,6 +509,11 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         [] if plaintext else None
     ]
     assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    for thread in over_http["conversations"]:
+        assert thread.pop("first_message_at")
+        assert thread.pop("read_whole") is (not plaintext)
+        for name in ("from_person", "turn_end", "read_receipt"):
+            thread.pop(f"newest_{name}")
     # Nor does the tool send in a team that its caller names.
     assert [item.pop("team_id") for item in over_http["conversations"]] == [
         "ops:acme.com"
@@ -855,7 +860,8 @@ async def test_mcp_mail_reaches_another_team_of_the_senders_organization_by_alia
 async def test_mcp_refusals_of_an_unknown_recipient_read_as_the_routes_do(mail_server):
     server = mail_server
     assert await server.mcp_mail(to="nobody", plaintext=True) == {
-        "error": "Recipient name does not identify a current member of the team. Check the name; if the agent exists, ask it to reconnect with a current team certificate."
+        "error": "Recipient name does not identify a current member of the team. Check the name; if the agent exists, ask it to reconnect with a current team certificate.",
+        "reason": "recipient_identity_not_found",
     }
     assert await server.mcp_mail(to="did:aw:nobody", plaintext=True) == {
         "error": "Bare did:aw first-contact is unsupported; use to_address=domain/name "

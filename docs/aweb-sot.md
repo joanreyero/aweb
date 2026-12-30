@@ -342,6 +342,13 @@ person leaves it in place.
 A revoked ID of the person needs no link: the member's chain no longer
 verifies.
 
+The row also keeps the ID directly under the person in that chain, when the
+member stands below it (`answers_to_machine_id`): the computer that it came
+through. It is written with the person at connect and at the first
+ordinary request whose chain shows another. A connect that shows no chain
+leaves both in place. A person reads their own from it
+(`GET /v1/agents/mine`), so as to find what ran on a computer they lost.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -862,6 +869,11 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `conversation_thread_lines`
 - `machines`
 - `agent_states`
+- `automations`
+- `automation_runs`
+- `automation_reports`
+- `conversation_newest_mail`
+- `mail_thread_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -896,11 +908,16 @@ write so that reads take a page of rows instead of counting history:
   activity and unread state for rows that existed before migration 009;
   readiness waits until its phase is `done`.
 - `mail_thread_state_backfill` records the single bounded backfill of each mail
-  thread's state pointers (migration 023) for threads stored before it;
-  readiness waits until it is `done`.
+  thread's state pointers (migration 023) of the versions before migration 034.
+- `mail_thread_backfill` records the one after it, of the pointers and of what
+  waits in a thread; readiness waits until it is `done`.
 - `conversation_thread_lines` points, per mail thread and line key, at the
   newest quiet thread line of the keys whose newest line holds (migration
   024; [Thread lines](mail-and-chat.md#thread-lines)).
+- `conversation_newest_mail` points, per mail thread, sender and fact, at the
+  newest mail that tells [what waits in a thread](mail-and-chat.md#what-waits-in-a-thread)
+  (migration 035). `conversations.unfolded_mail` (migration 034) counts
+  the thread's mail that no server has folded into this and the state pointers.
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive
@@ -962,6 +979,7 @@ router entry.
 - `service_registration`
 - `team_admission_requests`
 - `agent_states`
+- `automations`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
@@ -979,9 +997,12 @@ A team admission request is signed by the machine and ends sixty seconds after
 it was made. The service keeps one for each agent, only from a machine directly
 under a member whose certificate is current, and gives the holder the machine's
 exact bytes. It decides no admission: the answer is the holder's, signed by the
-team's key, and stays readable for an hour after the request ended. Each signed
-text opens with its own type (`aweb.team-admission-request/1`, `-list/1` and
-`-answer/1`), and names the team; the list and the answer name the service too.
+team's key, and stays readable for an hour after the request ended. Where more
+than one computer holds that key, each holder is given the request and the first
+answer is kept, so a holder that finds the agent let in by another sends none.
+Each signed text opens with its own type (`aweb.team-admission-request/1`,
+`-list/1` and `-answer/1`), and names the team; the list and the answer name the
+service too.
 A request dated more than thirty seconds from the service's time is refused as
 `clock_wrong`. `teams.key_holder_name` is what the holder calls itself, so that
 a machine can say whose computer it waits for.
@@ -1286,9 +1307,17 @@ member the team has removed is refused with 404, `reason`
 Nothing was sent.",
 and one name of several refuses the whole send. A name that no current member
 holds, as when its agent has yet to reconnect after the team changed its key,
-is refused with 404 and asks for that. When the lists cannot be read
-the send is refused with 503 and can be tried again. An address reaches its
-identity, in the team or not.
+is refused with 404 and the same `reason`, and asks for that. When the lists cannot be read
+the send is refused with 503 and can be tried again.
+
+Who a team has removed is told to that team only. For a caller of another team,
+or of none, such a name is answered as one that nobody ever held.
+
+An address (`to_address`) and a DID (`to_did`, `to_stable_id`) reach their
+identity, in the team or not. A teammate's `<domain>/<name>` that nobody holds
+as an address is not one: it means the team's member of that name, and reaches
+only a current member. An identity that has the name in several teams of the
+domain is reached while one of them has it.
 
 **Mutation event attribution:** aweb mutation contexts backfill and
 carry the authenticated caller's canonical `did:aw`
@@ -1319,11 +1348,14 @@ transient `did:key`.
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
 | `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. Unlike the roster, which lists agents only, it also finds a verified human member, with `agent_type: "human"`: a sender reads from it that its recipient is a person ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)). A member whose human label is not verified is found by neither. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents/mine?limit=N&cursor=C` | The asking person's own members, in every team this server serves: those whose verified ID chain named them as the person they answer to. Identity-only auth with a `did:aw`, and no team certificate, so a person who has left a team still finds an agent of theirs in it. A session grant is refused. Each entry has `team_id`, `agent_id`, `alias`, `did_key`, `did_aw`, `certificate_id`, `computer`, `ran_on`, the `hostname` and `last_seen` of its newest workspace. `computer` is the ID directly under the person in the chain: the computer that every agent below it came through. It is null for the computer itself and for any other member the person issued directly, and while no chain has shown it (a member that has not asked anything since this was recorded). `ran_on` lists each computer that a run of a permanent agent named (`PUT /v1/agents/me/machine`). `N` is 1-200, the default 200, ordered by `agent_id`; `has_more` and `next_cursor` as for the roster. A member stays listed however long it is silent, until its row ends. It reads the person's own rows by index and never walks a team. The list says what the chains showed and is no authority: a removal is decided on current evidence. A member that never showed a chain, or never connected, is not in it. |
 | `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
-| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live` |
+| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live`. It also holds the automations that the computer runs, and their runs ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run, and whether any computer tells of them at all ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations/runs?automation=&machine=` | The runs that are kept of one of them, newest first |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
@@ -1412,8 +1444,15 @@ snapshots. Omitted heartbeat metadata is preserved; narrow
 heartbeats renew only the current metadata's Redis indices. Dashboard streams
 are read-only: the shared native/HOST maintenance operation reconciles presence
 without viewers, atomically recording a transition and publishing its canonical
-team event once. Unknown authority or a failed publication retains the previous
-projection and makes maintenance report failure. Malformed pub/sub frames are
+team event once. It looks only at the teams that are due, which a Redis sorted
+set holds: a team is due when an agent that was not online is active, when a
+workspace is removed or a grant revoked, when the first of its online agents'
+windows ends, and while anybody is online at least every five minutes, for what
+the server is not told, as a revocation at a registry, or a grant that ends by
+its own time. A team with nobody
+online costs nothing. A Redis without the set has every team looked at once.
+Unknown authority or a failed publication retains the previous projection,
+leaves the team due and makes maintenance report failure. Malformed pub/sub frames are
 ignored by the reader and cannot create a presence transition.
 First connect and MCP heartbeats record `last_seen_at`; grant heartbeats
 keep their separate liveness records and do not overwrite shared metadata.
@@ -1498,7 +1537,7 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 |-------|---------|
 | `GET /v1/teams/{team_id}/agents` | List active agents in team |
 | `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. The stream ends when its token expires: the dashboard service gives a new token to whoever may still read the team, and the page opens the stream again. |
 
 ### Dashboard auth
 
@@ -1530,6 +1569,10 @@ bugs).
   "exp": 1775500000
 }
 ```
+
+A token's life is how soon somebody who has left a team stops getting its
+notices, since aweb knows no more of them than the token says. Give one that
+lasts ten minutes or less; aweb sets no bound.
 
 The JWT validation is local (no awid call at request time). aweb does
 query awid for team metadata (team_did_key, revocation list, visibility)

@@ -21,6 +21,11 @@ import (
 
 const codeRefreshSelfRefused = "refresh_self_refused"
 const codeRefreshStartFailed = "refresh_start_failed"
+const codeRefreshClientStays = "refresh_client_stays"
+
+// messagingCapability is the module that an agent's client moves with
+// (framework/docs/upgrading.md, "The agent's client moves with aweb.messaging").
+const messagingCapability = "aweb.messaging"
 
 // refreshPostStartSettle is how long refresh waits after starting the agent
 // before checking liveness via `status --json`. Tests may set it to 0.
@@ -69,6 +74,8 @@ type upgradePlanResult struct {
 	MemberDrift []struct {
 		Module string `json:"module"`
 	} `json:"memberDrift"`
+	// Undoable: the agent's last refresh can be undone now.
+	Undoable bool `json:"undoable"`
 }
 
 // upgradeKeptEntry is a module that the plan leaves as it is. NeedsRespawn marks a
@@ -156,6 +163,26 @@ func (p *upgradePlanResult) keptEntry(capability string) (upgradeKeptEntry, bool
 		}
 	}
 	return upgradeKeptEntry{}, false
+}
+
+// clientStays says why the agent keeps its old client after the plan: the
+// module that it moves with stays (the new client cannot read the seat, or the
+// module's copy in the home is from before such a move). "" when it does not.
+func (p *upgradePlanResult) clientStays() string {
+	if p == nil {
+		return ""
+	}
+	kept, stays := p.keptEntry(messagingCapability)
+	if !stays {
+		return ""
+	}
+	return strings.TrimSpace(kept.Capability + " " + kept.Reason)
+}
+
+// nothingMoved is the end of a refresh that brought the agent nothing while
+// its client stays old: a refresh that says "already current" there hides it.
+func nothingMoved(agent, clientStays string) error {
+	return refuse(codeRefreshClientStays, "nothing of %s moved, and it keeps its old client: %s", agent, clientStays)
 }
 
 // stayedOld names the capabilities whose rules stay old after the plan, and why,
@@ -271,6 +298,40 @@ type refreshApplyOutput struct {
 	Steps        []refreshStep   `json:"steps"`
 	Plan         json.RawMessage `json:"plan,omitempty"`
 	Receipt      json.RawMessage `json:"receipt,omitempty"`
+}
+
+// stopRow is one agent's row of the framework's answer to a stop
+// (framework/lib/instance-lifecycle.mjs applyStop). The envelope says "ok" also
+// when a program did not end: the row says it.
+type stopRow struct {
+	OK      *bool  `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// failedStop is the row of a program that was asked to end and did not, or whose
+// end is not known; nil when each one ended.
+func failedStop(raw json.RawMessage) *stopRow {
+	var answer struct {
+		Results []stopRow `json:"results"`
+	}
+	if json.Unmarshal(raw, &answer) != nil {
+		return nil
+	}
+	for i := range answer.Results {
+		row := &answer.Results[i]
+		if row.OK == nil || *row.OK {
+			continue
+		}
+		if row.Code == "" {
+			row.Code = "E_SESSION_STOP_FAILED"
+		}
+		if row.Message == "" {
+			row.Message = "the framework gave no reason"
+		}
+		return row
+	}
+	return nil
 }
 
 type statusInstanceRow struct {
@@ -411,7 +472,11 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		return append([]string{"instance", "upgrade", agent, "--members", "--plan-revision", rev, "--idempotency-key", key, "--json"}, scopeArgs()...)
 	}
 	stopArgs := func() []string {
-		return append([]string{"stop", agent, "--no-recursive", "--json"}, scopeArgs()...)
+		base := []string{"stop", agent, "--no-recursive"}
+		if opts.quiet != nil {
+			base = append(base, "--for-restart")
+		}
+		return append(append(base, "--json"), scopeArgs()...)
 	}
 	startArgs := func(cont bool) []string {
 		base := []string{"start", agent}
@@ -420,6 +485,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			if opts.quiet != nil && !opts.quiet.Turn {
 				base = append(base, "--no-turn")
 			}
+		}
+		if opts.quiet != nil {
+			base = append(base, "--for-restart")
 		}
 		base = append(base, "--json")
 		return append(base, scopeArgs()...)
@@ -454,7 +522,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		if opts.jsonOutput {
 			return nil, json.NewEncoder(out).Encode(refreshPlanOutput{
 				Agent:          agent,
-				AlreadyCurrent: !plan.hasChanges() && plan.stayedOld() == "",
+				AlreadyCurrent: !plan.hasChanges() && plan.stayedOld() == "" && plan.clientStays() == "",
 				Plan:           rawPlan,
 			})
 		}
@@ -498,6 +566,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return refuse(codeRefreshStartFailed, "%s started but liveness could not be verified: %v", agent, err)
 		}
 		if !alive {
+			if opts.quiet != nil && somebodyStopped(runFW, agent, scopeArgs()) {
+				return opts.quiet.leaveStopped()
+			}
 			recordStep("start", "failed", "harness is not running after start")
 			return refuse(codeRefreshStartFailed, "%s failed to stay running after start (harness exited)", agent)
 		}
@@ -510,7 +581,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		}
 		if opts.quiet != nil {
 			opts.quiet.down = true
-			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); err != nil {
+			if err := continueAgent(ctx, func() error { _, err := runFW(startArgs(true)...); return err }); restartEnded(err) {
+				return opts.quiet.leaveStopped()
+			} else if err != nil {
 				recordStep("start", "failed", err.Error())
 				return refuse(codeRefreshContinueFailed, "%s is stopped: it could not start again with its conversation (%v), and it is never started with an empty one", agent, err)
 			}
@@ -551,8 +624,9 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 		return nil
 	}
 
-	// moves: the plan brings files, so the restart brings more than the program.
-	stopAgent := func(moves bool) error {
+	// moves: the plan brings files, so the restart brings more than the program. stays: why the client
+	// stays old, when nothing moves.
+	stopAgent := func(moves bool, stays string) error {
 		if opts.quiet != nil {
 			row, err := holdForRestart(runFW, agent, scopeArgs())
 			if err != nil {
@@ -560,10 +634,16 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			}
 			if !moves && !row.Program {
 				releaseHold(runFW, agent, scopeArgs())
+				if stays != "" {
+					return nothingMoved(agent, stays)
+				}
 				return refuse(codeRefreshNothingMoves, "a restart does not bring what is old of it (%s): only a new agent gets it", strings.Join(row.Reasons, ", "))
 			}
 		}
-		if _, stopErr := runFW(stopArgs()...); stopErr != nil {
+		rawStop, stopErr := runFW(stopArgs()...)
+		if restartEnded(stopErr) {
+			return opts.quiet.leaveStopped()
+		} else if stopErr != nil {
 			if opts.quiet != nil {
 				releaseHold(runFW, agent, scopeArgs())
 			}
@@ -575,6 +655,16 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 				return refuse(stopFWErr.Code, "%s", stopFWErr.Message)
 			}
 			return stopErr
+		}
+		if failed := failedStop(rawStop); failed != nil {
+			recordStep("stop", "failed", failed.Message)
+			next := fmt.Sprintf("When it has ended, start %s with `aweb start %s --continue`, and refresh it again", agent, agent)
+			if opts.quiet != nil {
+				// The hold stays, for two minutes at most. The program was asked to end, and can end late: the
+				// next run then finds the hold, and starts the agent.
+				next = "The next run looks again"
+			}
+			return refuse(failed.Code, "the program of %s did not end: %s. Nothing of the agent moved, and nothing was started beside it. %s", agent, strings.TrimRight(failed.Message, "."), next)
 		}
 		stopped = true
 		recordStep("stop", "stopped", "")
@@ -593,7 +683,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil, refuse(fwErr.Code, "%s", fwErr.Message)
 		}
 		// Step 1: agent is running and framework requires a stopped home to plan.
-		if err := stopAgent(true); err != nil {
+		if err := stopAgent(true, ""); err != nil {
 			return nil, err
 		}
 
@@ -640,12 +730,14 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	}
 
 	if !plan.hasChanges() {
-		status := "already_current"
-		if behind != "" {
-			status = refreshBehind
+		status, clientStays := "already_current", plan.clientStays()
+		if behind != "" || clientStays != "" {
 			recordStep("plan", "nothing to move", "")
 		} else {
 			recordStep("plan", "already current", "")
+		}
+		if behind != "" {
+			status = refreshBehind
 		}
 		if opts.quiet != nil && !stopped {
 			// What is old of it can be its program alone (a bridge from before the notices), which the
@@ -654,7 +746,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			if _, err := runFW(append([]string{"instance", "renew", agent, "--json"}, scopeArgs()...)...); err != nil {
 				return nil, err
 			}
-			if err := stopAgent(false); err != nil {
+			if err := stopAgent(false, clientStays); err != nil {
 				return nil, err
 			}
 		}
@@ -664,6 +756,13 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 				return nil, refuse(startFWErr.Code, "%s", startFWErr.Message)
 			}
 			return nil, err
+		}
+		// (A quiet restart brought the program, and says so.)
+		if clientStays != "" && opts.quiet == nil {
+			if behind != "" {
+				clientStays += "; " + behind
+			}
+			return nil, nothingMoved(agent, clientStays)
 		}
 		return &refreshApplyOutput{
 			Agent:        agent,
@@ -680,7 +779,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 	// If pre-stop plan succeeded while the agent was running, check status and stop before applying.
 	if opts.quiet != nil && !stopped {
 		// The hold says whether it still runs.
-		if err := stopAgent(true); err != nil {
+		if err := stopAgent(true, ""); err != nil {
 			return nil, err
 		}
 	} else if !stopped {
@@ -693,7 +792,7 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil, statusErr
 		}
 		if running {
-			if err := stopAgent(true); err != nil {
+			if err := stopAgent(true, ""); err != nil {
 				return nil, err
 			}
 		}
@@ -769,6 +868,10 @@ func refreshAgent(ctx context.Context, fw frameworkRunner, out, errOut io.Writer
 			return nil, refuse(startFWErr.Code, "%s", startFWErr.Message)
 		}
 		return nil, err
+	}
+
+	if stays := plan.clientStays(); nothingLeft && stays != "" && opts.quiet == nil {
+		return nil, nothingMoved(agent, stays)
 	}
 
 	status := "refreshed"
@@ -975,6 +1078,8 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	if !p.hasChanges() {
 		if behind != "" {
 			fmt.Fprintf(out, "%s: behind (%s)\n", agent, behind)
+		} else if p.clientStays() != "" {
+			fmt.Fprintf(out, "%s: nothing can move, and it keeps its old client\n", agent)
 		} else {
 			fmt.Fprintf(out, "%s: already current\n", agent)
 		}
@@ -984,6 +1089,9 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	fmt.Fprintf(out, "refresh plan %s (%s):\n", agent, p.PlanRevision)
 	if behind != "" {
 		fmt.Fprintf(out, "  = behind: %s\n", behind)
+	}
+	if p.Undoable {
+		fmt.Fprintf(out, "  undo: its last refresh can be undone, until `aweb refresh %s --live` brings new files\n", agent)
 	}
 	defer writeKept()
 	for _, m := range p.Modules {

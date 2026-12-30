@@ -33,11 +33,11 @@ func rewriteStoredBody(t *testing.T, ctx context.Context, database, messageID, b
 
 // A mail that starts with a key is hidden, and taken out of a count, only
 // when it counts as a line: verified, and the thread's agent's mail to the
-// person, or the person's rename (Task task-hermione-100). On the real
-// service, from the person's side: the agent's verified line is hidden and
-// not counted by inbox (text and --count-only), show, threads --state and
-// plain threads; a mail whose stored body the service changed into a line is
-// shown, counted, and marked read by the read that showed it. A third agent
+// person, or the person's rename. On the real service, from the person's
+// side: the agent's verified line is hidden and not counted by inbox (text
+// and --count-only), show, threads --state and plain threads; a mail whose
+// stored body the service changed into a line is shown, counted, and marked
+// read by the read that showed it. A third agent
 // cannot write into the thread: the service refuses it, so a third sender's
 // mail reaches a reader of the thread only as a stored row that is not its
 // own, whose check fails as the changed mail's does. The unit tests cover a

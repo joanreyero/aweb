@@ -77,6 +77,9 @@ type idProxy struct {
 	loseAs string
 	// unanswered sends are not passed on, and get no answer.
 	unanswered bool
+	// unchecked is how many of the next sends are not passed on, and are
+	// answered as a service answers that cannot check its caller yet.
+	unchecked int
 	// failReads answers each read of a message by its ID with a 500.
 	failReads bool
 	// failPath, when set, answers each read of a path that begins with it with
@@ -95,6 +98,9 @@ type idProxy struct {
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
+	// answers are the statuses of the service's own answers to the sends that
+	// were passed on, in the order in which they came.
+	answers []int
 	// hold, when set, is told each send that the service has answered, and
 	// keeps the answer until the function that it gives returns.
 	hold func() (answer func())
@@ -147,6 +153,10 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
 	}
+	unchecked := send && p.unchecked > 0
+	if unchecked {
+		p.unchecked--
+	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -164,6 +174,12 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case unchecked:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"detail":{"code":"standing_unavailable","message":"feed evidence is not fresh. Retry shortly."}}`)
+		return
 	case send && unanswered:
 		hangUp()
 		return
@@ -195,6 +211,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if send {
+		p.set(func(p *idProxy) { p.answers = append(p.answers, response.StatusCode) })
+	}
 	if send && hold != nil {
 		hold()()
 	}
@@ -1018,8 +1037,8 @@ func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
 	holdsOnce(t, ctx, bob, conversation, id, 1)
 }
 
-// Sync sends into a thread only when it reads as plaintext. Where its
-// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// Sync sends into a thread as the thread is, which the service says. Where
+// its encryption cannot be told, `mail reply` and `mail send --conversation-id`
 // send plaintext with a notice; sync answers not_sent and sends nothing. The
 // service here is one of before the conversation's `encrypted` field, over a
 // thread longer than its page.
@@ -1042,7 +1061,7 @@ func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.
 	sends := len(proxy.sent())
 	line := send("untold")
 	proxy.set(func(p *idProxy) { p.long = false })
-	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "plaintext mode could not be verified") {
+	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "whether the conversation is encrypted could not be verified") {
 		t.Fatalf("a send into a thread that cannot be told was answered %v", line)
 	}
 	if got := len(proxy.sent()); got != sends {

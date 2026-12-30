@@ -58,7 +58,7 @@ test("the flags give the record, or the refusal's words", () => {
   assert.equal(ok({}), null, "no tie");
   assert.deepEqual(ok({ forThread: THREAD, threadTitle: "  Fix\tthe   sidebar \n" }), { conversationId: THREAD, opensThread: true, title: "Fix the sidebar", doing: null, task: null });
   assert.deepEqual(ok({ forThread: THREAD, doing: "Review of the fix" }), { conversationId: THREAD, opensThread: false, title: null, doing: "Review of the fix", task: null });
-  assert.deepEqual(ok({ forThread: THREAD, doing: "Review", forTask: "task-d13-28" }), { conversationId: THREAD, opensThread: false, title: null, doing: "Review", task: "task-d13-28" });
+  assert.deepEqual(ok({ forThread: THREAD, doing: "Review", forTask: "task-example-1" }), { conversationId: THREAD, opensThread: false, title: null, doing: "Review", task: "task-example-1" });
   // Cut at 60 code points, then trimmed: an astral character counts as one.
   const long = `${"é".repeat(30)}${"😀".repeat(29)} tail`;
   assert.equal(ok({ forThread: THREAD, threadTitle: long }).title, `${"é".repeat(30)}${"😀".repeat(29)}`);
@@ -171,9 +171,9 @@ test("spawn records the tie, both forms; refuses each wrong use before anything 
   assert.equal(opens.ok, true, JSON.stringify(opens));
   const opensRecord = { conversationId: THREAD, opensThread: true, title: "Fix the sidebar", doing: null, task: null };
   assert.deepEqual(metaOf(opens.result.home).forThread, opensRecord);
-  const works = spawn("--name", "works", `--for-thread=${THREAD}`, "--doing", "Review of the fix", "--for-task", "task-d13-28");
+  const works = spawn("--name", "works", `--for-thread=${THREAD}`, "--doing", "Review of the fix", "--for-task", "task-example-1");
   assert.equal(works.ok, true, JSON.stringify(works));
-  const worksRecord = { conversationId: THREAD, opensThread: false, title: null, doing: "Review of the fix", task: "task-d13-28" };
+  const worksRecord = { conversationId: THREAD, opensThread: false, title: null, doing: "Review of the fix", task: "task-example-1" };
   assert.deepEqual(metaOf(works.result.home).forThread, worksRecord);
   const doingOnly = spawn("--name", "doing-only", "--for-thread", THREAD, "--doing", "Tests");
   assert.equal(metaOf(doingOnly.result.home).forThread.task, null);

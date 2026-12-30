@@ -144,6 +144,9 @@ func TestRefreshLiveTellsItsOutcomesApart(t *testing.T) {
 		{"one agent renewed", `{"ok":true,"result":{"status":"done","agents":[{"agent":"dev-1","status":"renewed","told":{"rules":2,"skills":1},"restart":["old client"]}]}}`,
 			[]string{"dev-1", "--dir", "/d"}, "instance renew dev-1 --dir /d",
 			"dev-1: renewed; it is told at its next turn; needs a restart (old client)\n", 0},
+		{"one agent renewed, and its undo ended", `{"ok":true,"result":{"status":"done","agents":[{"agent":"dev-1","status":"renewed","told":{"rules":2,"skills":1},"restart":["old client"],"undo":"gone"}]}}`,
+			[]string{"dev-1"}, "instance renew dev-1",
+			"dev-1: renewed; it is told at its next turn; the undo of its last refresh is gone; needs a restart (old client)\n", 0},
 		{"every agent current", `{"ok":true,"result":{"status":"nothing","agents":[{"agent":"dev-1","status":"current"}]}}`,
 			[]string{"--all"}, "instance renew --running", "dev-1: current\n", 3},
 		{"no agent runs", `{"ok":true,"result":{"status":"nothing","agents":[],"reason":"no agent runs"}}`,
@@ -180,6 +183,25 @@ func TestRefreshLiveJSONNamesAnUnreachableSource(t *testing.T) {
 	}
 }
 
+func TestRefreshLiveJSONSaysThatAnUndoIsGone(t *testing.T) {
+	restingOats(t, map[string]string{"instance renew": `{"ok":true,"result":{"status":"done","agents":[{"agent":"dev-1","status":"renewed","undo":"gone"},{"agent":"dev-2","status":"renewed"}]}}`})
+	if code, doc := runJSON(t, "refresh", "--live", "--all"); code != 0 || doc.Agents[0].Undo != "gone" || doc.Agents[1].Undo != "" {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+}
+
+func TestRefreshHelpSaysWhatEndsTheUndoAndWhenItEndsWithOne(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := runCLI([]string{"refresh", "--help"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	for _, want := range []string{"It ends the undo of the agent's last refresh.", `A refresh without them ends with 1 for "behind" too.`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the help does not say %q: %q", want, out.String())
+		}
+	}
+}
+
 func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
 	first, second := dueRow("dev-1", ""), dueRow("dev-2", `,"turn":true,"program":true`)
 	logPath := restingOats(t, map[string]string{
@@ -202,11 +224,11 @@ func TestRefreshWhenQuietRestartsTheDueAgentsOneAfterTheOther(t *testing.T) {
 	}
 	want := []string{
 		"instance rest --running",
-		"instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive",
-		"instance upgrade dev-1 --members --plan-revision rev1", "start dev-1 --continue --no-turn", "status",
+		"instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive --for-restart",
+		"instance upgrade dev-1 --members --plan-revision rev1", "start dev-1 --continue --no-turn --for-restart", "status",
 		// Its files are current, and its program is old: only the restart. It waits for something of its
 		// own, so it gets a turn.
-		"instance upgrade dev-2 --members --plan", "instance renew dev-2", "instance rest dev-2 --hold", "stop dev-2 --no-recursive", "start dev-2 --continue", "status",
+		"instance upgrade dev-2 --members --plan", "instance renew dev-2", "instance rest dev-2 --hold", "stop dev-2 --no-recursive --for-restart", "start dev-2 --continue --for-restart", "status",
 	}
 	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls\n%s", strings.Join(got, "\n"))
@@ -246,6 +268,22 @@ func TestRefreshWhenQuietDoesNotRestartWhenARestartBringsNothing(t *testing.T) {
 	}
 }
 
+func TestRefreshWhenQuietSaysWhyTheClientStays(t *testing.T) {
+	logPath := restingOats(t, map[string]string{
+		"instance upgrade":              `{"ok":true,"result":` + clientStaysPlan + `}`,
+		"instance rest dev-1":           restRows(dueRow("dev-1", "")),
+		"instance rest dev-1 --hold":    holdAnswer(dueRow("dev-1", "")),
+		"instance rest dev-1 --release": `{"ok":true,"result":{}}`,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "dev-1")
+	if code != 1 || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "nothing of dev-1 moved") || !strings.Contains(doc.Agents[0].Reason, "the registry gave no answer") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	if got := calls(t, logPath); got[len(got)-1] != "instance rest dev-1 --release" {
+		t.Fatalf("calls %q", got)
+	}
+}
+
 func TestRefreshWhenQuietLeavesTheAgentWhoseMomentPassed(t *testing.T) {
 	logPath := restingOats(t, map[string]string{
 		"instance rest dev-1":        restRows(dueRow("dev-1", "")),
@@ -280,6 +318,32 @@ func TestRefreshWhenQuietLeavesTheAgentThatAnotherCommandHas(t *testing.T) {
 	}
 }
 
+// notEnded is the framework's answer to a stop whose program runs on: the
+// envelope says "ok", and the row does not.
+const notEnded = `{"ok":true,"result":{"action":"stop","ok":false,"results":[{"instance":"dev-1","ok":false,"code":"E_SESSION_STOP_FAILED","message":"dev-1 was asked to stop (SIGTERM to claude pid 4711) and is still running after 20284 ms; nothing was escalated","stillRunning":[4711]}]}}`
+
+func TestRefreshWhenQuietStartsNothingBesideAProgramThatDidNotEnd(t *testing.T) {
+	first, second := dueRow("dev-1", ""), dueRow("dev-2", "")
+	logPath := restingOats(t, map[string]string{
+		"instance upgrade":        `{"ok":true,"result":` + planOf(movedRules) + `}`,
+		"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
+		"stop dev-1": notEnded,
+	})
+	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+	if code != 1 || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "claude pid 4711") || strings.Contains(doc.Agents[0].Reason, "it is stopped") {
+		t.Fatalf("exit %d, %+v", code, doc)
+	}
+	if doc.Agents[1].Status != "restarted" {
+		t.Fatalf("the next agent: %+v", doc.Agents[1])
+	}
+	// Its hold stays: when the program ends late, the next run finds the hold and starts the agent.
+	for _, call := range calls(t, logPath) {
+		if strings.HasPrefix(call, "start dev-1") || strings.HasPrefix(call, "instance upgrade dev-1 --members --plan-revision") || strings.HasPrefix(call, "instance rest dev-1 --release") {
+			t.Fatalf("calls %q", call)
+		}
+	}
+}
+
 func TestRefreshWhenQuietPlansAgainWhenAPlanMovedBeforeTheStop(t *testing.T) {
 	logPath := restingOats(t, map[string]string{
 		"instance rest dev-1":                                restRows(dueRow("dev-1", "")),
@@ -292,9 +356,9 @@ func TestRefreshWhenQuietPlansAgainWhenAPlanMovedBeforeTheStop(t *testing.T) {
 		t.Fatalf("exit %d, %+v", code, doc)
 	}
 	want := []string{
-		"instance rest dev-1", "instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive",
+		"instance rest dev-1", "instance upgrade dev-1 --members --plan", "instance rest dev-1 --hold", "stop dev-1 --no-recursive --for-restart",
 		"instance upgrade dev-1 --members --plan-revision rev1", "instance upgrade dev-1 --members --plan", "instance upgrade dev-1 --members --plan-revision rev1",
-		"start dev-1 --continue --no-turn", "status",
+		"start dev-1 --continue --no-turn --for-restart", "status",
 	}
 	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls\n%s", strings.Join(got, "\n"))
@@ -345,7 +409,7 @@ func TestRefreshWhenQuietEndsARestartThatWasKilled(t *testing.T) {
 	if code, doc := runJSON(t, "refresh", "--when-quiet", "--all"); code != 0 || doc.Agents[0].Reason != "unfinished" {
 		t.Fatalf("exit %d, %+v", code, doc)
 	}
-	want := []string{"instance rest --running", "instance upgrade dev-1 --members --plan", "start dev-1 --continue --no-turn", "status"}
+	want := []string{"instance rest --running", "instance upgrade dev-1 --members --plan", "start dev-1 --continue --no-turn --for-restart", "status"}
 	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls %q", got)
 	}
@@ -356,7 +420,8 @@ func TestRefreshWhenQuietStopsNoFurtherAgentWhenOneDoesNotStart(t *testing.T) {
 	dead := `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false},{"instance":"dev-2","running":true}]}]}`
 	logPath := restingOats(t, map[string]string{
 		"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
-		"status --json": dead,
+		"status --json":       dead,
+		"instance rest dev-1": restRows(),
 	})
 	code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
 	if code != 1 || doc.Code != "" || doc.Agents[0].Status != "failed" || !strings.Contains(doc.Agents[0].Reason, "it is stopped: the next run starts it") {
@@ -387,6 +452,96 @@ func TestRefreshWhenQuietStopsNoFurtherAgentWhenOneDoesNotStart(t *testing.T) {
 		if strings.HasPrefix(call, "stop") {
 			t.Fatalf("calls %q", call)
 		}
+	}
+}
+
+// A stop by somebody ends the restart at the framework: no second try, and it
+// is no sign that programs do not start here, so the next agent has its turn.
+func TestRefreshWhenQuietLeavesAnAgentThatSomebodyStopped(t *testing.T) {
+	const ended = `{"ok":false,"error":{"code":"E_RESTART_ENDED","message":"somebody stopped dev-1"}}`
+	unfinished := dueRow("dev-1", `,"why":"unfinished","stopped":true`)
+	due, next := dueRow("dev-1", `,"program":true`), dueRow("dev-2", `,"program":true`)
+	for _, tc := range []struct {
+		name, row, refused string
+		more               map[string]string
+		stops, starts      int
+	}{
+		{name: "before the restart's own stop", row: due, refused: "stop dev-1", stops: 1},
+		{name: "between its stop and its start", row: due, refused: "start dev-1", stops: 1, starts: 1},
+		{name: "between the two tries of its start", row: due, refused: "2:start dev-1 --continue", stops: 1, starts: 2,
+			more: map[string]string{"1:start dev-1 --continue": `{"ok":false,"error":{"code":"E_LIFECYCLE_BUSY","message":"busy"}}`}},
+		{name: "after the run read that its restart is unfinished", row: unfinished, refused: "start dev-1", starts: 1},
+		{name: "just after its start", row: due, refused: "none", stops: 1, starts: 1, more: map[string]string{
+			"1:status --json":     `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":false},{"instance":"dev-2","running":true}]}]}`,
+			"instance rest dev-1": restRows(`{"agent":"dev-1","needs":false,"due":false,"staysStopped":true,"reason":"does not run"}`),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answers := map[string]string{
+				"instance rest --running":    restRows(tc.row, next),
+				"instance rest dev-1 --hold": holdAnswer(tc.row), "instance rest dev-2 --hold": holdAnswer(next),
+				tc.refused: ended,
+			}
+			for key, value := range tc.more {
+				answers[key] = value
+			}
+			logPath := restingOats(t, answers)
+			code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+			if code != 0 || doc.Status != "done" || doc.Agents[0].Status != "current" || doc.Agents[0].Reason != "somebody stopped it" || doc.Agents[1].Status != "restarted" {
+				t.Fatalf("exit %d, %+v", code, doc)
+			}
+			stops, starts := 0, 0
+			for _, call := range calls(t, logPath) {
+				if strings.HasPrefix(call, "stop dev-1") {
+					stops++
+				}
+				if strings.HasPrefix(call, "start dev-1") {
+					starts++
+				}
+				if strings.HasPrefix(call, "instance rest dev-1 --release") {
+					t.Fatalf("calls %q", call)
+				}
+			}
+			if stops != tc.stops || starts != tc.starts {
+				t.Fatalf("%d stops and %d starts of dev-1, want %d and %d", stops, starts, tc.stops, tc.starts)
+			}
+		})
+	}
+}
+
+// One look at the new program that is not answered is no word that somebody
+// stopped the agent: it runs, and no further agent is stopped.
+func TestRefreshWhenQuietTakesAnUnansweredLookForNoStop(t *testing.T) {
+	first, second := dueRow("dev-1", `,"program":true`), dueRow("dev-2", `,"program":true`)
+	for name, answer := range map[string]string{
+		"it runs and needs no restart":  restRows(`{"agent":"dev-1","needs":false,"due":false,"reason":"needs no restart"}`),
+		"nothing is known of it":        restRows(),
+		"the question is not answered":  `{"ok":false,"error":{"code":"E_SESSION_UNAVAILABLE","message":"tmux does not answer"}}`,
+		"it runs and is due once more ": restRows(first),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logPath := restingOats(t, map[string]string{
+				"instance rest --running": restRows(first, second), "instance rest dev-1 --hold": holdAnswer(first), "instance rest dev-2 --hold": holdAnswer(second),
+				"status --json":       `{"agents":[{"name":"dev","instances":[{"instance":"dev-1","running":null},{"instance":"dev-2","running":true}]}]}`,
+				"instance rest dev-1": answer,
+			})
+			code, doc := runJSON(t, "refresh", "--when-quiet", "--all")
+			if code != 1 || doc.Agents[0].Status != "failed" || doc.Agents[1].Status != "waiting" {
+				t.Fatalf("exit %d, %+v", code, doc)
+			}
+			holds := 0
+			for _, call := range calls(t, logPath) {
+				if strings.HasPrefix(call, "stop dev-2") {
+					t.Fatalf("calls %q", call)
+				}
+				if strings.HasPrefix(call, "instance rest dev-1 --hold") {
+					holds++
+				}
+			}
+			if holds != 1 {
+				t.Fatalf("%d holds: the question after the start must only read", holds)
+			}
+		})
 	}
 }
 

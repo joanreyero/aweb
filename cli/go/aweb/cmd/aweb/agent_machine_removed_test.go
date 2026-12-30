@@ -185,6 +185,21 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 // the founder is a member of the team, and their key holder answers.
 func connectedFounderAgent(t *testing.T, ctx context.Context, name string, env ...string) (foundedWorld, string, firstFounderStart, time.Time) {
 	t.Helper()
+	founder, team := founderInTheirTeam(t, ctx, env...)
+	holdTeamKeys(t, ctx, founder)
+
+	started := founderSeatStart(t, ctx, founder, team, nil)(name, "false", routeKeyHolder)
+	connected := time.Now()
+	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
+		t.Fatalf("the agent's start: %+v", started)
+	}
+	return founder, team, started, connected
+}
+
+// founderInTheirTeam is a founding on an added machine, whose first team a
+// service serves, with the founder connected to it.
+func founderInTheirTeam(t *testing.T, ctx context.Context, env ...string) (foundedWorld, string) {
+	t.Helper()
 	founder := newFoundedWorld(t, ctx, env...)
 	resolver := founder.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
@@ -210,17 +225,82 @@ func connectedFounderAgent(t *testing.T, ctx context.Context, name string, env .
 	if _, err := executePersonConnect(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), founder.stack.ServerURL, team, resolver); err != nil {
 		t.Fatalf("the founder connects to %s: %v", team, err)
 	}
+	return founder, team
+}
+
+// holdTeamKeys runs the holder of the teams' keys of the founder homes here
+// until the test ends.
+func holdTeamKeys(t *testing.T, ctx context.Context, founder foundedWorld) {
+	t.Helper()
 	holderCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
+	go func() { defer close(done); newTeamKeyHolder(founder.stack.TXTResolver(), t.Logf).run(holderCtx) }()
 	t.Cleanup(func() { stop(); <-done })
+}
 
-	started := founderSeatStart(t, ctx, founder, team, nil)(name, "false", routeKeyHolder)
-	connected := time.Now()
-	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
-		t.Fatalf("the agent's start: %+v", started)
+// recordedSettings are a seat's settings as its start had them: the kernel
+// hands retire the settings it recorded, and reading them again can give
+// others, or none.
+func recordedSettings(t *testing.T, ctx context.Context, founder foundedWorld, team string) string {
+	t.Helper()
+	return string(nodeAnswer(t, ctx, founder, `
+const [pair, team] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
+enterFrameworkPair();
+console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } }).settings));
+`, team))
+}
+
+// seatRetired is what a retire of a seat answers, with what it tells whoever
+// retires when it keeps the home.
+type seatRetired struct {
+	founderRetired
+	Refusal string
+}
+
+// recordedSeatRetire is founderSeatRetire with the settings that the kernel
+// recorded for the seat.
+func recordedSeatRetire(t *testing.T, ctx context.Context, founder foundedWorld, settings string, start firstFounderStart) seatRetired {
+	t.Helper()
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return founder, team, started, connected
+	var retired seatRetired
+	if err := json.Unmarshal(nodeAnswer(t, ctx, founder, `
+const [pair, module, settings, home, receipt] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { retireSeat } = await import(module);
+enterFrameworkPair();
+console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_HOME: home, OATS_META: receipt })));
+`, "file://"+module, settings, start.Home, string(start.Raw)), &retired); err != nil {
+		t.Fatal(err)
+	}
+	return retired
+}
+
+// teamStatusOf reads the status of a certificate of the founder's first team
+// at the team's registry.
+func teamStatusOf(t *testing.T, ctx context.Context, founder foundedWorld) func(certificate string) string {
+	t.Helper()
+	resolver := founder.stack.TXTResolver()
+	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, founder.domain, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(resolver, teamRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(certificate string) string {
+		t.Helper()
+		status, err := registry.GetTeamCertificateStatus(ctx, teamRegistry, founder.domain, orgcreate.MainTeam, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Status
+	}
 }
 
 // What status, start and stop tell people to run works: once the machine is
@@ -238,15 +318,8 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	founder, team, started, connected := connectedFounderAgent(t, ctx, "on-removed", "AWEB_PRESENCE_TTL_SECONDS=40", "AWEB_MEMBER_STANDING=false", shortEvidenceSetting)
 	resolver := founder.stack.TXTResolver()
 	certificate := admittedCertificate(t, started)
-	// The seat's settings as its start had them: the kernel hands retire the
-	// settings it recorded, and reading them again needs an added machine.
-	settings := nodeAnswer(t, ctx, founder, `
-const [pair, team] = process.argv.slice(1);
-const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
-const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
-enterFrameworkPair();
-console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } }).settings));
-`, team)
+	// Reading them again needs an added machine.
+	settings := recordedSettings(t, ctx, founder, team)
 
 	pkg, err := os.Getwd()
 	if err != nil {
@@ -262,40 +335,9 @@ console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }
 	// passes. Past it, the team refuses the seat as revoked.
 	time.Sleep(shortEvidence + 2*time.Second)
 
-	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	retire := func() founderRetired {
-		t.Helper()
-		var retired founderRetired
-		if err := json.Unmarshal(nodeAnswer(t, ctx, founder, `
-const [pair, module, settings, home, receipt] = process.argv.slice(1);
-const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
-const { retireSeat } = await import(module);
-enterFrameworkPair();
-console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_HOME: home, OATS_META: receipt })));
-`, "file://"+module, string(settings), started.Home, string(started.Raw)), &retired); err != nil {
-			t.Fatal(err)
-		}
-		return retired
-	}
-	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, founder.domain, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := registrysel.Client(resolver, teamRegistry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	membership := func() string {
-		t.Helper()
-		status, err := registry.GetTeamCertificateStatus(ctx, teamRegistry, founder.domain, orgcreate.MainTeam, certificate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return status.Status
-	}
+	retire := func() seatRetired { t.Helper(); return recordedSeatRetire(t, ctx, founder, settings, started) }
+	statusOf := teamStatusOf(t, ctx, founder)
+	membership := func() string { t.Helper(); return statusOf(certificate) }
 
 	// Within the presence TTL of its last activity: the membership ends, and
 	// retire says when the workspace can be released; it is not retired yet.
@@ -332,22 +374,8 @@ func TestRetireAnAgentWhoseKeyIsGone(t *testing.T) {
 	if err := os.Remove(filepath.Join(seat, "signing.key")); err != nil {
 		t.Fatal(err)
 	}
-	teamRegistry, err := registrysel.DomainRegistry(ctx, founder.stack.TXTResolver(), founder.domain, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := registrysel.Client(founder.stack.TXTResolver(), teamRegistry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	membership := func() string {
-		t.Helper()
-		status, err := registry.GetTeamCertificateStatus(ctx, teamRegistry, founder.domain, orgcreate.MainTeam, certificate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return status.Status
-	}
+	statusOf := teamStatusOf(t, ctx, founder)
+	membership := func() string { t.Helper(); return statusOf(certificate) }
 	if held := membership(); held != "active" {
 		t.Fatalf("the membership before retire: %s", held)
 	}
