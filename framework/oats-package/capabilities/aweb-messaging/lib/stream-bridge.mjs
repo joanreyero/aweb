@@ -787,7 +787,9 @@ export function gateOf(answer) {
  * person, then the others; of these, the one sent first. A message's send
  * time is the time that the service stamped on it (`sent_at`, which the seat's channel adds); a
  * turn with none (a typed line, a channel from before it) has the time that it came (`at`). At
- * the same time, the one that came first.
+ * the same time, the one that came first. The turn that the notice of changed rules has for itself
+ * (`told`, tellRules) comes last, whatever the times are: each other turn but `short` has the notice
+ * at its top, and then this one is not given (give).
  */
 export function nextTurn(turns, humanId) {
   const short = turns.findIndex((turn) => turn.short);
@@ -808,6 +810,7 @@ export function nextTurn(turns, humanId) {
 }
 
 function sendTime(turn) {
+  if (turn.told) return Infinity;
   const sent = Date.parse(turn.awakening?.meta.sent_at ?? "");
   return Number.isFinite(sent) ? sent : turn.at ?? Infinity;
 }

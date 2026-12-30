@@ -2153,6 +2153,7 @@ test("the next turn: the prompt, then a cut turn's notice, then the person's, th
   assert.equal(nextTurn(sent, undefined), 1, "while the person is not known: by send time alone");
   assert.equal(nextTurn([turn(at(1), 1), { at: 9, prompt: true }], PERSON), 1);
   assert.equal(nextTurn([{ at: 5 }, { at: 2 }], PERSON), 1, "a typed line has the time it came");
+  for (const other of [turn(undefined, 5), turn(at(9), 9), { at: 9 }]) assert.equal(nextTurn([{ at: 5, told: true }, other], PERSON), 1, "the notice's own turn comes last, at the same time and at an earlier one");
   assert.equal(nextTurn([{ at: 1, prompt: true }, { at: 9, cut: "a" }, { at: 10, short: { text: "" } }], PERSON), 2, "the extra turn on a held reply before everything");
   assert.equal(nextTurn([turn(at(1), 1, { awakening: mail({ sent_at: at(1), ...FROM_PERSON_META }) }), { at: 9, cut: "a" }, { at: 10, cut: "b" }], PERSON), 1, "a cut turn's notice before the person's mail, the first cut first");
   assert.equal(nextTurn([{ at: 9, cut: "a" }, { at: 10, prompt: true }], PERSON), 1, "the start's own prompt before a cut turn's notice");
@@ -3630,6 +3631,17 @@ test("after a restart that ended a background command, the agent at rest gets on
 test("a mail that waits when Claude's own turn ends has the notice, and there is no second turn for it", async (t) => {
   const { dir, home, notice } = changedHome(t);
   const r = await bridge(t, { dir, own: { steps: [START, { waitsFor: MAIL }] }, awakenings: [mail()], turns: [[START, text(0, "Four.")], [START]], stopAtRest: true });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.ok(r.given[0].startsWith(`${notice}<channel source="aweb" type="mail"`), r.given[0]);
+  assert.deepEqual([replies(r), noticeOf(home)], [[[MAIL, "Four.\n"]], null]);
+});
+
+// The notice's turn waits in the queue before the mail does: the start's answers come only after Claude's own turn. The
+// mail has the later time too, as when the service's clock is ahead (in the test above: the same millisecond).
+test("a mail that waits for the start's answers has the notice too, also when its time is later than the notice's", async (t) => {
+  const { dir, home, notice } = changedHome(t);
+  const r = await bridge(t, { dir, files: ["slow-who"], own: { steps: [START, { waitsFor: MAIL }] }, awakenings: [mail({ sent_at: new Date(Date.now() + 3_600_000).toISOString() })], turns: [[START, text(0, "Four.")], [START]], stopAtRest: true,
+    during: async ({ dir, shown }) => { await once(() => shown().includes("Claude's own turn ended")); writeFileSync(join(dir, "who-now"), ""); } });
   assert.equal(r.given.length, 1, r.shown);
   assert.ok(r.given[0].startsWith(`${notice}<channel source="aweb" type="mail"`), r.given[0]);
   assert.deepEqual([replies(r), noticeOf(home)], [[[MAIL, "Four.\n"]], null]);
