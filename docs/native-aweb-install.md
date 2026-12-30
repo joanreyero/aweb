@@ -182,7 +182,8 @@ then d.
 
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows, and `aweb restart`
-starts one again with its conversation. After a restart of the computer an
+starts one again with its conversation. `aweb model` shows the models that one can
+run on, and changes it to another. After a restart of the computer an
 agent does not come back by itself: `aweb status` names the command that starts
 it. One that you made always on does come back; on Linux before you sign in
 only after `loginctl enable-linger NAME`, with your login's name.

@@ -3635,6 +3635,20 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   const planWarnings = [...(hooks.warnings || []), ...previewNotices, ...providerWarnings];
   return { recipe, command, trustHome, declaredEnv, removedEnv, harness, model: model || undefined, modelSource, yolo, config, executable, executablePaneSide, preflight: problems, ok: problems.every((c) => c.ok), selectionSource, frozen, launchChoice, warnings: [...planWarnings, ...relayedCheckWarnings(checkWarned, planWarnings.length)], previewedHooks: hooks.previewed || [], volatileEnv: hooks.volatileEnv || [], ...(hooks.meta ? { hookMeta: hooks.meta } : {}), ...(hooks.dialogClaims ? { hookDialogClaims: hooks.dialogClaims } : {}) };
 }
+/** What a start of `home` under `selection` (or `reselect`: homeLaunchLayers) would run, planned as a preview
+ *  that runs no launch hook → `{ recipe, model, of, env }`, or the first refusal that the start would answer.
+ *  `of(name)`: launchEnvironment's one answer for a name of its environment. `env()`: launchEffectiveEnv. */
+export function plannedLaunchOf(home, meta, { selection = {}, reselect = null, teams, defaultTeam, teamsSource, env = process.env, io } = {}) {
+  const contextDir = meta.repo && existsSync(meta.repo) ? resolve(meta.repo) : dirname(dirname(dirname(dirname(home))));
+  let agent; try { agent = findAgent(dirname(dirname(dirname(home))), meta.agent); } catch { agent = undefined; }
+  let read; const pane = () => (read ??= previewPaneEnvironment({ home, meta, io }));
+  const plan = planLaunch({ home, instance: meta.instance, meta, contextDir, agentLike: agent || { harness: meta.harness, model: meta.model, yolo: meta.yolo }, selection, reselect, resolvedCfg: resolvedFromHome(home, meta, { teams, defaultTeam, teamsSource }), env, preview: true, noHooks: true, pane });
+  const failed = plan.preflight.find((check) => !check.ok);
+  if (failed) throw oatsError(failed.code, failed.detail);
+  const { recipe, harness } = plan, configEnv = recipe.env, hooksEnv = recipe.hooks?.env || {};
+  const launch = launchEnvironment({ configEnv, configName: recipe.launchConfig, capabilities: { env: hooksEnv }, removed: plan.removedEnv, env, pane, cwd: home });
+  return { recipe, model: recipe.model, of: launch.of, env: () => launchEffectiveEnv({ base: env, hooksEnv, configEnv, launch, harness }) };
+}
 /** The names a package probe of `harness` depends on: where its program is found and runs, the
  *  home directory, and that harness's own selector. */
 const probeNames = (harness) => ["PATH", "HOME", ...(HARNESS_FOLDER_VAR[harness] ? [HARNESS_FOLDER_VAR[harness]] : [])];
@@ -8521,11 +8535,95 @@ function startClaimed(verb, home, o) {
     if (o.forRestart === true) refuseEndedRestart(real);
     const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
-    try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
+    try { started = (o[TRIAL] ? startOnTrial : startSession)(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
     return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
+}
+/** An option of startSession: this start is on trial (startOnTrial). A symbol, for the same reason as
+ *  REQUESTED_HOME_GUARD. */
+const TRIAL = Symbol("oats.launchTrial");
+/** The start of `home` with another launch (`o.launchConfig` or `o.reselectLaunch`), on trial (feature
+ *  agent-model, lib/agent-model.mjs): the home records the launch only when its program lived for
+ *  `settleMs`. When it did not, the agent is as it was: one that ran runs on the launch that it had, with
+ *  the conversation that it had, and one that did not run stays stopped (E_MODEL_START_FAILED). All of it is
+ *  under the one claim of the home. `recipe`: the launch that was checked (plannedLaunchOf); another one, of a
+ *  setting that was changed since then, is refused. `noTurn`: nothing of the agent was cut, so the way back
+ *  gives it no turn. */
+export function tryInstanceLaunch(home, o, { recipe, settleMs, noTurn = false }) {
+  assertHostRunAdmission();
+  return startClaimed("start", home, { ...o, [TRIAL]: { recipe, settleMs, noTurn, stopped: false, launch: null } });
+}
+/** Whether two launch recipes are one launch: what a setting says of it, and not where its program was found or
+ *  what the capabilities give it at each start. (Through JSON, as a home records it.) */
+export function sameLaunch(a, b) {
+  const said = (recipe) => JSON.parse(JSON.stringify(["harness", "launchConfig", "executableDeclared", "args", "env", "model", "yolo"].map((key) => recipe?.[key] ?? null)));
+  return isDeepStrictEqual(said(a), said(b));
+}
+function startOnTrial(home, o) {
+  const trial = o[TRIAL], nothing = "nothing was stopped or started";
+  const read = () => upgradeHomeMeta(identifiedHomeRecord(home, nothing).meta, home);
+  const meta = read(), recorded = { model: meta.model ?? null, launchConfig: meta.launch?.launchConfig ?? null };
+  // Noted now: a new program that begins an empty conversation is the last one after it.
+  trial.conversation = o.continue === true ? continuedConversation(home, meta, nothing) : resumeConversation(home, meta);
+  // Until the new launch is recorded, the values that a resume compares (lib/start-env.mjs) are those of the one
+  // that the home has: null when they cannot be told, and then none are recorded for this start.
+  const { env: kept, warnings: unverified } = launchCanReturn(home, meta, o);
+  trial.keptEnv = kept;
+  const lives = () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, trial.settleMs);
+    if (inspectInstanceSession(home, { io: o.io }).running === false) throw Object.assign(oatsError("E_SESSION_START_FAILED", `the program of ${meta.instance} ended in its first ${trial.settleMs / 1000} s`), { ended: true });
+  };
+  let failure;
+  try {
+    const started = startSession(home, o);
+    lives();
+    o[REQUESTED_HOME_GUARD]?.();
+    sessionDirectoryGuard(home);
+    const now = read(), env = startEnvOf(trial.launch.launch, o.env || process.env);
+    writeHomeRecord(home, { ...now, ...trial.launch });
+    recordStartEnv(home, now.startId, env.names, env.values);
+    return { ...started, before: recorded, warnings: [...started.warnings, ...unverified] };
+  } catch (error) {
+    // Refused before anything was stopped; or it did not run, and the start itself says what became of it.
+    if (!trial.stopped && !error?.ended) throw error;
+    failure = error;
+  }
+  const failed = { model: trial.recipe.model, launchConfig: trial.recipe.launchConfig, code: failure?.code ?? null }, old = recorded.model ?? "the model that it had";
+  const refusal = (code, message, cause = failure) => Object.assign(oatsError(code, message), { details: { ...recorded, failed }, cause });
+  const tried = `could not be started on ${failed.model} (${failed.code ?? "unknown"})`;
+  if (!trial.stopped) throw refusal("E_MODEL_START_FAILED", `${meta.instance} did not run, and ${tried}: it is still stopped, on ${old}`);
+  const { launchConfig: _config, reselectLaunch: _reselect, launchOffered: _offered, continue: _continue, noTurn: _noTurn, mustRun: _mustRun, ...same } = o;
+  const back = trial.conversation.sessionId ? { continue: true, ...(trial.noTurn ? { noTurn: true } : {}) } : {};
+  try {
+    startSession(home, { ...same, ...back, restart: true, [TRIAL]: { back: true, conversation: trial.conversation } });
+    lives();
+  } catch (error) {
+    throw refusal("E_SESSION_START_FAILED", `${meta.instance} ${tried}, and it could not be started again on ${old} (${error?.code ?? "unknown"})${back.continue ? "; its conversation is kept" : ""}`, error);
+  }
+  throw refusal("E_MODEL_START_FAILED", `${meta.instance} ${tried}: it runs again on ${old}, with ${back.continue ? "its" : "an empty"} conversation`);
+}
+/** The references of a launch, by the names of their sources, with their values now (lib/start-env.mjs). */
+function startEnvOf(recipe, env) {
+  const refs = launchEnvRefs(recipe, env);
+  return { names: refs.map((r) => r.source), values: Object.fromEntries(refs.map((r) => [r.source, r.value])) };
+}
+/** Whether the launch that the home records can be started again, asked before a start on trial stops it: its
+ *  program is there, and so are its references, with the values that the running program was started under
+ *  (as a resume asks it) → `{ env, warnings }`: those values, or null when no start recorded them; or the
+ *  refusal that a start of it would answer. */
+function launchCanReturn(home, meta, o) {
+  const recipe = meta.launch;
+  if (!recipe || typeof recipe !== "object") return { env: null, warnings: [] }; // refused by the start itself (E_LAUNCH_LEGACY)
+  if (o.restart) {
+    const bad = checkLaunchExecutable(recipe.executable, recipe.harness);
+    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `the launch that ${meta.instance} runs could not be started again: ${bad}; nothing was stopped`);
+  }
+  if (!o.restart && o.continue !== true) return { env: null, warnings: [] };
+  const env = startEnvOf(recipe, o.env || process.env), fit = checkStartEnv(home, meta.startId, env.names, env.values);
+  if (fit.changed) throw oatsError("E_LAUNCH_ENV_CHANGED", launchEnvChangedMessage(fit.changed));
+  return fit.unverified ? { env: null, warnings: [launchEnvUnverifiedWarning(meta.instance)] } : { env, warnings: [] };
 }
 /** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
  *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
@@ -8601,7 +8699,7 @@ function startSession(home, o) {
   const rawIo = o.io;
   const guardedExec = (...args) => { checkRoots(); return (rawIo?.exec || execFileSync)(...args); };
   o = { ...o, io: { ...rawIo, exec: guardedExec, kill: (...args) => { checkRoots(); return (rawIo?.kill || process.kill)(...args); } } };
-  const metaPath = join(realHome, "instance.json");
+  const metaPath = join(realHome, "instance.json"), trial = o[TRIAL];
   if (!existsSync(metaPath)) throw oatsError("E_RUNTIME_ENDPOINT_UNKNOWN", `${realHome} is not an OATS instance home (no instance.json); nothing was started`);
   const lock = join(realHome, ".oats-start.lock");
   const pendingPath = join(realHome, ".oats-start-pending.json");
@@ -8637,7 +8735,7 @@ function startSession(home, o) {
   // The independent receipt first (retire and session consult it), then the
   // mutable metadata; both tmp+rename. A failure between them is what the
   // pending receipt exists for.
-  const record = (meta, { id, target, model, command, startedAt, reused, launch, harness: newHarness, yolo: newYolo, stop, nativeRecordId, hookMeta, hookDialogClaims, modelFrom, launchFrom, launchAt, launchDeclared, launchPrompts, launchPromptTarget }, clearPending = true) => {
+  const record = (meta, { id, target, model, command, startedAt, reused, launch, harness: newHarness, yolo: newYolo, stop, nativeRecordId, hookMeta, hookDialogClaims, modelFrom, launchFrom, launchAt, launchDeclared, launchPrompts, launchPromptTarget, trial: onTrial }, clearPending = true) => {
     checkRoots();
     const { path: baselinePath, baseline } = readSessionReceipt(realHome);
     baseline.runtime = { launched: true, tmux: { session: target.session, window: target.window, socket: resolve(target.socket) } };
@@ -8646,9 +8744,11 @@ function startSession(home, o) {
     const recorded = meta.startId === id;
     const restarts = (Array.isArray(meta.restarts) ? meta.restarts : []).slice(recorded ? -20 : -19);
     if (!recorded) restarts.push({ startedAt, model: model ?? null, reused });
-    const next = { ...meta, model, command, launched: true, startId: id, restarts, restartCount: (meta.restartCount || 0) + (recorded ? 0 : 1), ...(modelFrom ? { modelFrom } : {}),
-      ...(launch ? { launch } : {}), ...(newHarness ? { harness: newHarness } : {}), ...(newYolo !== undefined ? { yolo: newYolo } : {}),
-      ...(launchFrom ? { launchFrom, launchAt: launchAt ?? null, launchDeclared: launchDeclared ?? null } : {}),
+    const launched = { model, command, ...(modelFrom ? { modelFrom } : {}), ...(launch ? { launch } : {}), ...(newHarness ? { harness: newHarness } : {}), ...(newYolo !== undefined ? { yolo: newYolo } : {}),
+      ...(launchFrom ? { launchFrom, launchAt: launchAt ?? null, launchDeclared: launchDeclared ?? null } : {}) };
+    // A start on trial (startOnTrial) records the launch itself, once its program has lived. So one that was
+    // killed before that, and is adopted here, leaves the launch that the home had.
+    const next = { ...meta, ...(onTrial ? {} : launched), launched: true, startId: id, restarts, restartCount: (meta.restartCount || 0) + (recorded ? 0 : 1),
       // Launch-hook meta lands per capability over the spawn's record; a hook
       // that answered without meta keeps its previous entry (retire reads it).
       ...(hookMeta ? { capabilityMeta: { ...(meta.capabilityMeta || {}), ...hookMeta } } : {}) };
@@ -8665,7 +8765,9 @@ function startSession(home, o) {
     next.tmux = { session: target.session, window: target.window, socket: resolve(target.socket) };
     writeHomeRecord(realHome, next);
     if (clearPending) { checkRoots(); rmSync(pendingPath, { force: true }); }
-    return { ...(drift.length ? { drift } : {}), instance: meta.instance, agent: meta.agent, home: realHome, harness: next.harness, backend: "tmux", model: model ?? null, launchConfig: next.launch?.launchConfig ?? null, yolo: next.yolo ?? null, target, startedAt, restartCount: next.restartCount, reused, warnings: cleanupWarnings, ...(launchPrompts ? { launchPrompts } : {}), ...(nativeRecordId ? { nativeRecordId } : {}), ...(stop ? { stop } : {}) };
+    if (onTrial && trial && reused !== "adopted") trial.launch = launched;
+    const runs = { ...next, ...launched };
+    return { ...(drift.length ? { drift } : {}), instance: meta.instance, agent: meta.agent, home: realHome, harness: runs.harness, backend: "tmux", model: model ?? null, launchConfig: runs.launch?.launchConfig ?? null, yolo: runs.yolo ?? null, target, startedAt, restartCount: next.restartCount, reused, warnings: cleanupWarnings, ...(launchPrompts ? { launchPrompts } : {}), ...(nativeRecordId ? { nativeRecordId } : {}), ...(stop ? { stop } : {}) };
   };
   refuseStartMutex(realHome, lock);
   // An upgrade holds the home's claim while it applies, and this start holds it now: what an
@@ -8855,7 +8957,7 @@ function startSession(home, o) {
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
     if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
     // (A restart reads it here too, before its stop below: with none, nothing is stopped.)
-    resume = o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
+    resume = trial ? trial.conversation : o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -8885,6 +8987,7 @@ function startSession(home, o) {
     };
     const plan = planLaunch({ home: realHome, instance: meta.instance, meta, contextDir: context, agentLike: agent || { harness: meta.harness, model: meta.model, yolo: meta.yolo }, selection: { launchConfig: o.launchConfig, harness: o.harness, model: o.model, yolo: o.yolo, launchChoices: o.launchChoices }, reselect, resolvedCfg, env: o.env || process.env, assertRoots: checkRoots,
       pane });
+    if (trial && !trial.back && !sameLaunch(plan.recipe, trial.recipe)) throw Object.assign(oatsError("E_MODEL_UNCHECKED", `the launch setting for ${meta.instance} was changed after its model was checked; nothing was stopped or started`), { details: { reason: "setting-changed" } });
     launchPlan = { recipe: plan.recipe, command: plan.command, declaredEnv: plan.declaredEnv, harness: plan.harness, model: plan.model, yolo: plan.yolo, executable: plan.executable, executablePaneSide: plan.executablePaneSide, config: plan.config, launchChoice: plan.launchChoice, trustHome: plan.trustHome, modelFrom: modelFromOf(plan.modelSource, { at: "start", prior: meta.modelFrom ?? null }),
       ...(plan.launchChoice ? { launchFrom: plan.launchChoice.from, launchAt: plan.launchChoice.at, launchDeclared: plan.launchChoice.declared } : {}) };
     // The plan ran preview-aware launch hooks as a preview: their real run, over the planned
@@ -8916,7 +9019,8 @@ function startSession(home, o) {
   const paneEnv = recipeForEnv ? launchEnvRefs(recipeForEnv, o.env || process.env) : [];
   const referenceNames = paneEnv.map((r) => r.source), referenceValues = Object.fromEntries(paneEnv.map((r) => [r.source, r.value]));
   let envUnverified = null;
-  if (resume && recipeForEnv) {
+  // (A start on trial runs another launch, and its way back follows a start of that one: launchCanReturn.)
+  if (resume && recipeForEnv && !trial) {
     const fit = checkStartEnv(realHome, meta.startId, referenceNames, referenceValues);
     if (fit.changed) throw oatsError("E_LAUNCH_ENV_CHANGED", launchEnvChangedMessage(fit.changed));
     if (fit.unverified) warnings.push(envUnverified = launchEnvUnverifiedWarning(meta.instance));
@@ -8987,6 +9091,7 @@ function startSession(home, o) {
     writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
     appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
     if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
+    if (trial) trial.stopped = true;
     try { state = inspectSessionTarget(target, o.io); }
     catch (e) {
       const lost = lostServer(e);
@@ -9039,6 +9144,7 @@ function startSession(home, o) {
   const planExtra = launchPlan ? { launch: launchPlan.recipe, harness: launchPlan.harness, yolo: launchPlan.yolo, ...(launchPlan.modelFrom ? { modelFrom: launchPlan.modelFrom } : {}),
     ...(launchPlan.launchFrom ? { launchFrom: launchPlan.launchFrom, launchAt: launchPlan.launchAt, launchDeclared: launchPlan.launchDeclared } : {}),
     ...(hookMeta ? { hookMeta } : {}), ...(hookDialogClaims ? { hookDialogClaims } : {}) } : (explicitModelFrom ? { modelFrom: explicitModelFrom } : {});
+  if (trial && !trial.back) planExtra.trial = true;
   if (resume?.warning) { warnings.push(resume.warning); appendEvent(realHome, { kind: "launch-warning", data: { message: resume.warning } }); }
   warnings.push(...launchStartNotices(dirname(dirname(dirname(dirname(home)))), launchPlan?.harness || harness, command));
   if (kernelNode().warning) warnings.push(kernelNode().warning);
@@ -9055,7 +9161,10 @@ function startSession(home, o) {
   if (!engaged) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
-  const recordEnv = () => { if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues); };
+  const recordEnv = () => {
+    if (trial && !trial.back) { if (trial.keptEnv) recordStartEnv(realHome, id, trial.keptEnv.names, trial.keptEnv.values); }
+    else if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues);
+  };
   const makeLaunchController = () => engaged ? promptController(realHome, id, { harness: launchHarness, channel, command }, o.io, originalHomeIdentity) : null;
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
