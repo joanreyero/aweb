@@ -322,14 +322,24 @@ A self-contained package has an `oats.json`:
     The spawn has made nothing outside the home then: `outstanding` is empty, and
     `capabilityRuntime` names no capability, so a retire runs no hook. (Before
     this, a spawn that was killed ahead of its hooks, or whose capabilities
-    have no retire hook, left a home that only `--force` could remove);
+    have no retire hook, left a home that only `--force` could remove.) The
+    kernel keeps a retired home's receipt by its path, and the spawn takes the
+    one of an earlier agent of its name away right after the rename. When it is
+    killed between the two, the retire does it, and only when the home holds
+    that first file alone, the marker owes nothing, the spawn is gone, and the
+    receipt is older than the spawn and records another folder, by its inode or
+    its time of birth (the path is the same for both). Any other receipt is read
+    as the home's own;
   - before Git makes the **work tree**, for a `work: worktree` spawn: the
     Git steps `worktree` and `branch` are owed. Git can go on with a checkout
     when its spawn is killed: a retire refuses while a process works in the
     home, and it unlocks a tree that Git left locked as `initializing`. A
     `work/` that Git had only begun (empty, or with its `.git` file alone, and
     no `HEAD` in the tree's entry) is removed too; one that holds anything else
-    without an entry is kept, as in every retire;
+    without an entry is kept, as in every retire. A spawn that lives on when
+    Git fails, or when the repository's `post-checkout` hook does, takes back the
+    tree and the branch itself. It makes the branch in a step of its own, so it
+    never takes back one that somebody else made in that moment;
   - before its first **spawn hook**, in every work mode, when a capability
     with a spawn hook also has a retire hook. Until the spawn writes its
     final `instance.json`, the home's record is a stub that names neither the
