@@ -5,14 +5,36 @@
 # A change above `teams:` needs the yes of every person.
 organization: aweb.pilot.aweb.ai
 repositories: []
-packages: {}
+# The shared souls and rules, at one full commit: a push there changes nobody's
+# agents. A new version is a change of this one line.
+packages:
+  aweb.team: git:github.com/awebai/aweb@e85f131db177b4756fccb53f98f0029f85fccff2
 defaults:
   capabilities: []
 rules:
   every-agent-answers-to-a-person: true
 teams:
   admin: {}
-  main: {souls: []}
-  joan: {souls: []}
-  juan: {souls: [aweb-agent]}
+  main: {souls: [aweb.team/kingsley]}
+  joan:
+    warm-coordinator: aweb.team/kingsley
+    souls:
+      - aweb.team/kingsley
+      - aweb.team/aweb-expert
+      - aweb.team/ui-expert
+      - aweb.team/coordination-expert
+      - aweb.team/weasley
+      - aweb.team/luna
+      - aweb.team/moody
+  juan:
+    warm-coordinator: aweb.team/kingsley
+    souls:
+      - aweb-agent
+      - aweb.team/kingsley
+      - aweb.team/aweb-expert
+      - aweb.team/ui-expert
+      - aweb.team/coordination-expert
+      - aweb.team/weasley
+      - aweb.team/luna
+      - aweb.team/moody
   pepe: {souls: []}
