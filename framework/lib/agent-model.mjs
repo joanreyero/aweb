@@ -87,7 +87,9 @@ export async function setModel(home, { launchConfig, soul = false, now = false, 
     const { recipe, model } = planned;
     if (recipe.harness !== HARNESS) throw oatsError("E_LAUNCH_CONFIG_MISMATCH", `the soul of ${instance} names ${recipe.harness}, and ${instance} runs ${HARNESS}; ${NOTHING}`);
     if (!model) throw oatsError("E_MODEL_UNKNOWN", `the soul of ${instance} names no model; ${NOTHING}`);
-    if (hasLaunch(home, meta, recipe)) return { instance, home, changed: false, model, launchConfig: recipe.launchConfig, running: look(home, io).runs, warnings: [] };
+    // (Read before Claude is asked: an agent that is stopped meanwhile stays stopped.)
+    const running = look(home, io).runs;
+    if (hasLaunch(home, meta, recipe)) return { instance, home, changed: false, model, launchConfig: recipe.launchConfig, running, warnings: [] };
 
     if (!empty) continuedConversation(home, meta, NOTHING);
     say?.(`Claude is asked for one word on ${model}`);
@@ -95,7 +97,7 @@ export async function setModel(home, { launchConfig, soul = false, now = false, 
     const warnings = empty ? [] : summaryWarning(home, meta, model, contextWindow);
     for (const line of warnings) say?.(line);
     const again = `${clientCommand()} model set ${instance} ${soul ? "--soul" : launchConfig}${empty ? " --empty" : ""}`;
-    const started = await restartAgent(home, { ...start, ...choice, io, now, empty, waitMs, settleMs, say, trial: { recipe, again } });
+    const started = await restartAgent(home, { ...start, ...choice, io, now, empty, waitMs, settleMs, say, trial: { recipe, again, running } });
     return { ...started, changed: true, warnings: [...started.warnings, ...warnings] };
   } catch (error) {
     if (error && typeof error === "object") error.details = { ...recordedChoice(meta), running: look(home, io).runs, ...error.details };

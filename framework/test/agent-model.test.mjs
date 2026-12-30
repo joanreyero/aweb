@@ -25,7 +25,7 @@ async function world(t) {
   const bin = dirname(w.program), silent = join(bin, "silent"), log = join(bin, "asked.log");
   const answers = (rows) => { writeFileSync(join(bin, "answer"), rows.map((row) => `${JSON.stringify(row)}\n`).join("")); writeFileSync(join(bin, "exit"), rows.at(-1).is_error ? "1" : "0"); };
   answers(good());
-  w.setting("new", { harness: "claude", executable: w.program, model: NEW, args: ["--verbose", "--settings", "own.json"], env: { EFFORT: "high", ANTHROPIC_API_KEY: { fromEnv: "SEAT_KEY" } } });
+  w.setting("new", { harness: "claude", executable: w.program, model: NEW, args: ["--verbose", "--settings", "/settings/own.json"], env: { EFFORT: "high", ANTHROPIC_API_KEY: { fromEnv: "SEAT_KEY" } } });
   w.fx.env.SEAT_KEY = SECRET;
   const seat = await w.agent("seat");
   const asked = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -73,7 +73,7 @@ test("a change of the model keeps the conversation, and the home records it when
   // The one request ran as the new launch will, and not in the agent's home or as the agent.
   const [[folder, instance, key, effort, args], ...rest] = asked().map((line) => line.split("|"));
   assert.deepEqual([rest.length, instance, key, effort], [0, "none", SECRET, "high"]);
-  assert.match(args, new RegExp(`^--verbose --settings own.json -p --safe-mode .*--no-session-persistence.*--model ${NEW} `));
+  assert.match(args, new RegExp(`^--verbose --settings /settings/own.json -p --safe-mode .*--no-session-persistence.*--model ${NEW} `));
   assert.equal(args.split("--settings").length, 2, "the launch's own --settings is the only one: another would take its place");
   assert.notEqual(folder, seat.home);
   assert.equal(existsSync(folder), false, "its folder is gone");
@@ -142,6 +142,29 @@ test("a model that Claude does not answer on, and a setting that is no choice, s
   const { error } = await inProcess({ launchConfig: "stream" });
   assert.deepEqual([error.code, error.details.reason, seat.pid(), seat.runs()], ["E_MODEL_UNCHECKED", "harness", pid, true]);
   writeFileSync(join(seat.home, "instance.json"), JSON.stringify(record));
+});
+
+test("a stop or a start that comes while Claude is asked wins over the change", async (t) => {
+  const { ok, seat, asked, inProcess, launch } = await world(t);
+  seat.talked();
+  const before = launch();
+  /** The change, with `meanwhile` done once the change has begun and before Claude is asked. */
+  const change = (meanwhile, more = {}) => inProcess({ launchConfig: "new", ...more, say: (line) => { if (/asked for one word/.test(line)) meanwhile(); } });
+  for (const now of [false, true]) {
+    const starts = seat.starts().length;
+    const { error } = await change(() => ok("stop", "seat", "--no-recursive"), { now });
+    assert.deepEqual([error?.code, error?.details.running, error?.details.model], ["E_SESSION_NOT_RUNNING", false, OLD], error?.message);
+    assert.deepEqual([seat.runs(), seat.starts().length, seat.held(), launch()], [false, starts, false, before], "the stop stays");
+    if (now) break;
+    ok("start", "seat", "--continue");
+    await seat.ran(starts + 1);
+  }
+  // It is stopped now, and somebody starts it: that program runs on, on the model that it had.
+  const starts = seat.starts().length;
+  const { error } = await change(() => ok("start", "seat", "--continue"));
+  await seat.ran(starts + 1);
+  assert.deepEqual([error?.code, error?.details.running, seat.runs(), seat.starts().length, seat.held(), launch().model], ["E_SESSION_RUNNING", true, true, starts + 1, false, OLD], error?.message);
+  assert.equal(asked().length, 3);
 });
 
 test("the account of the check is the agent's, and not that of who gives the command", async (t) => {

@@ -60,7 +60,8 @@ async function turnEnded(home, meta, { ran, waitMs, say, again, io }) {
  *  Every refusal says in `details.running` whether the agent runs after it: true, false or null. Until the
  *  old program was asked to end, a refusal leaves the agent as it was.
  *  `trial`: the start is another launch, chosen in `start`, on trial (core.mjs tryInstanceLaunch, which watches
- *  the new program itself): { recipe: the launch that was checked, again: the command that a refusal names }. */
+ *  the new program itself): { recipe: the launch that was checked, again: the command that a refusal names,
+ *  running: whether the program ran when the change began, so that a stop since then wins here too }. */
 export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, trial = null, ...start } = {}) {
   let holds = false;
   try {
@@ -73,7 +74,7 @@ export async function restartAgent(home, { now = false, empty = false, waitMs = 
       if (providerHomeOf(instanceSessionTarget(home))) return restartInstanceSession(home, how);
       continuedConversation(home, meta, "nothing was stopped or started");
     }
-    const running = look(home, io).runs, ran = running === true;
+    const running = trial ? trial.running : look(home, io).runs, ran = running === true;
     if (!hold(home)) throw lifecycleBusy("running", `another restart of ${meta.instance} is at work; nothing was stopped or started`, "wait for it to finish, two minutes at most", { instance: basename(home), home });
     holds = true;
     const before = running === false ? { turn: false } : now ? doing(home, meta, Date.now()) : null;

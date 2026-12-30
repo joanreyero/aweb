@@ -1725,8 +1725,12 @@ in this order:
    arguments name (`--settings`, `--mcp-config`) stay off too, by Claude's safe
    mode: a Claude before 2.1.169 does not have it, and the answer is
    `E_MODEL_UNCHECKED`. The rest of the setting's `--settings` counts, as the
-   account and the service can be named there. A good model and a wrong one both
-   answer in about two seconds.
+   account and the service can be named there. A path in a setting's arguments has
+   to be absolute: the request runs in an empty folder of its own, and does not
+   find another one (`E_MODEL_UNCHECKED`). A good model and a wrong one both
+   answer in about two seconds. A stop wins here too: an agent that is stopped
+   while Claude is asked is not started again (`E_SESSION_NOT_RUNNING`), and one
+   that somebody starts meanwhile runs on as it is (`E_SESSION_RUNNING`).
    Without this, a wrong model shows only in the agent's next turn, while its
    program looks alive. Nothing of the environment, and nothing that Claude
    writes, goes into an answer or a log: only the kind of an error, such as
