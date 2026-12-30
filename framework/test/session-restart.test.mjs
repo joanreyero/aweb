@@ -6,7 +6,8 @@ import { chmodSync, existsSync, readdirSync, symlinkSync, mkdirSync, mkdtempSync
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { restartInstanceSession, startInstanceSession, inspectInstanceSession } from "../lib/core.mjs";
+import { pathToFileURL } from "node:url";
+import { deferredRetireResultPath, restartInstanceSession, startInstanceSession, inspectInstanceSession } from "../lib/core.mjs";
 import { readStartExited } from "../lib/session-end.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "../lib/instance-background.mjs";
 import { readInstancePin, writeInstancePin } from "../lib/instance-pin.mjs";
@@ -14,6 +15,7 @@ import { askBoardQuestion, readBoardRow, setBoardFact } from "../lib/instance-bo
 import { soulFiles, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
+import { FS_GATE_PRELOAD } from "./helpers/fs-gate-preload.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -912,7 +914,7 @@ test("#778 T3: plain retire with an already idle child succeeds and leaves the c
 
 test("#778 T4: a deferred --self retirement stops recorded children before it retires the caller; a refusing child fails the completion and keeps the home", async () => {
   // As a scheduled run's task says it: --self alone, the caller's name from its own environment.
-  const selfRetire = (name, home) => spawnSync(process.execPath, [CLI, "retire", "--self", "--dir", repo, "--json"], { encoding: "utf8", env: { ...env(), OATS_INSTANCE: name, OATS_INSTANCE_HOME: home } });
+  const selfRetire = (name, home, extra) => spawnSync(process.execPath, [CLI, "retire", "--self", "--dir", repo, "--json"], { encoding: "utf8", env: { ...env(), OATS_INSTANCE: name, OATS_INSTANCE_HOME: home, ...extra } });
   const parent = await kidHome("c778-p4", null), kid = await kidHome("c778-k4", "c778-p4");
   await launched(parent.home, kid.home);
   const s = selfRetire("c778-p4", parent.home);
@@ -936,10 +938,20 @@ test("#778 T4: a deferred --self retirement stops recorded children before it re
   const p5 = await kidHome("c778-p5", null), k5 = await kidHome("c778-k5", "c778-p5", { exe: "stubborn" });
   await launched(p5.home, k5.home);
   const k5Pid = runningPid(k5.home);
-  const s5 = selfRetire("c778-p5", p5.home);
+  // The completion is held inside the write of its outcome. It alone loads the gate: the command that schedules it
+  // hands its own environment on, and only the completion is given an intent.
+  const gateDir = join(base, "c778-gates"), gate = { name: "outcome", fn: "writeFileSync", prefix: deferredRetireResultPath(p5.home), when: "midway", waitMs: 60000 };
+  mkdirSync(gateDir);
+  const inCompletion = `if (process.env.OATS_RETIRE_INTENT) await import(${JSON.stringify(pathToFileURL(FS_GATE_PRELOAD).href)});`;
+  const s5 = selfRetire("c778-p5", p5.home, { NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(inCompletion)}`, OATS_TEST_GATE_DIR: gateDir, OATS_TEST_GATES: JSON.stringify([gate]) });
   assert.equal(s5.status, 0, s5.stdout + s5.stderr);
   const { resultPath, pendingMarker, completionPid } = JSON.parse(s5.stdout);
   assert.ok(Number.isSafeInteger(completionPid), "fixture premise: the scheduling names its completion");
+  try {
+    assert.ok(await waitUntil(() => existsSync(join(gateDir, "outcome.entered")), "the completion to write its outcome", 60000));
+    const agent = oats(["status", "--dir", repo]).json.agents.find((a) => a.instances.some((i) => i.instance === "c778-p5"));
+    assert.deepEqual([existsSync(resultPath), agent.retireFailures, agent.instances.find((i) => i.instance === "c778-p5").retire.state], [false, undefined, "running"], "an outcome that is being written is not there yet");
+  } finally { writeFileSync(join(gateDir, "outcome.release"), ""); }
   assert.ok(await waitUntil(() => existsSync(resultPath), "the completion's failure result", 60000));
   const result = readJson(resultPath);
   assert.equal(result.ok, false); assert.equal(result.error.code, "E_CHILDREN_RUNNING");
