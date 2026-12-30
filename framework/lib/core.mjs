@@ -29,7 +29,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { hookCleanupComplete } from "./hook-outcome.mjs";
-import { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord, isEmptyStart, nonEmptyString, retireCleanupAdmission } from "./retire-admission.mjs";
+import { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, hasEarlierReceipt, identifiedHomeRecord, isEmptyStart, nonEmptyString, retireCleanupAdmission } from "./retire-admission.mjs";
 export { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord } from "./retire-admission.mjs";
 import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
@@ -5208,10 +5208,14 @@ function* spawnBody(root, agent, o = {}) {
     }
     // Git goes on with a checkout when this process is killed, so what it makes is owed from here.
     try { writeSpawnInProgressMarker("tree", {}); } catch (e) { throw rollbackEmptyOrPreparedHome(e); }
-    let added = false;
+    let made = false, added = false;
     try {
       // (A provider home's tree: no hook of the repository runs, here or in the rollback: PROVIDER_TREE_GIT.)
-      execFileSync("git", [...treeGit, ...filters.args, "-C", repoAbs, "worktree", "add", wt, "-b", branch, plannedBase.oid],
+      // The branch by itself first, as `worktree add -b` does it too: Git refuses it when somebody has made one
+      // of that name since the plan, so the rollback below takes back a branch only when this spawn made it.
+      execFileSync("git", [...treeGit, "-C", repoAbs, "branch", branch, plannedBase.oid], { stdio: ["ignore", "pipe", "pipe"] });
+      made = true;
+      execFileSync("git", [...treeGit, ...filters.args, "-C", repoAbs, "worktree", "add", wt, branch],
         { stdio: ["ignore", "pipe", "pipe"] });
       added = true;
       // Git registers a canonical path. Retain it now: compensation hooks can
@@ -5220,10 +5224,12 @@ function* spawnBody(root, agent, o = {}) {
     } catch (e) {
       const original = e.stderr?.toString().trim() || e.message;
       const incomplete = [];
-      if (added) {
-        // Canonicalization failed AFTER add: cleanup is a transaction too.
-        // Capture every failure and verify Git effects; because canonical
-        // identity was unavailable, never claim confirmed worktree absence.
+      if (made) {
+        // Cleanup is a transaction too: capture every failure and verify Git effects.
+        // When canonicalization failed AFTER add, canonical identity is unavailable:
+        // never claim confirmed worktree absence. When the add itself failed, Git has
+        // taken back what it made of the tree, or a hook of the repository failed
+        // (post-checkout) and the whole tree is there.
         const run = (argv) => {
           try { return { ok: true, out: execFileSync(argv[0], [...treeGit, ...argv.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) }; }
           // With encoding:"utf8" a silent command yields stderr === "" — FALSY — so
@@ -5235,12 +5241,13 @@ function* spawnBody(root, agent, o = {}) {
           catch (e2) { return { ok: false, status: e2.status, err: String(e2.stderr ?? e2.message ?? "").trim() }; }
         };
         const remove = run(["git", "-C", repoAbs, "worktree", "remove", "--force", wt]);
-        if (!remove.ok) incomplete.push(`git worktree ${wt}: remove failed (${remove.err || `exit ${remove.status}`})`);
+        if (added && !remove.ok) incomplete.push(`git worktree ${wt}: remove failed (${remove.err || `exit ${remove.status}`})`);
         const prune = run(["git", "-C", repoAbs, "worktree", "prune"]);
         if (!prune.ok) incomplete.push(`git worktree ${wt}: prune failed (${prune.err || `exit ${prune.status}`})`);
         const list = run(["git", "-C", repoAbs, "worktree", "list", "--porcelain", "-z"]);
         if (!list.ok) incomplete.push(`git worktree ${wt}: could not verify removal (${list.err || "worktree list failed"})`);
-        else incomplete.push(`git worktree ${wt}: could not verify removal (canonical path unavailable after add)`);
+        else if (added) incomplete.push(`git worktree ${wt}: could not verify removal (canonical path unavailable after add)`);
+        else if (parseWorktreeList(list.out).some((r) => canonicalHomePath(r.worktree) === canonicalHomePath(wt))) incomplete.push(`git worktree ${wt}: still registered`);
         incomplete.push(...deleteBranchAsCreated(run, repoAbs, branch, plannedBase.oid));
       }
       try { removeHome(home); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
@@ -11969,6 +11976,8 @@ function retireUnderClaim(root, name, o) {
       // anything of the home. What it returns of the plan binds the retire.
       const confirmed = o[RETIRE_UNDER_CLAIM]?.();
       const bound = confirmed ? { ...o, ...(confirmed.children ? { children: confirmed.children } : {}), ...(confirmed.plannedExtraWorktrees ? { plannedExtraWorktrees: confirmed.plannedExtraWorktrees } : {}), ...(confirmed.ambiguous ? { ambiguous: confirmed.ambiguous } : {}) } : o;
+      // (removeStaleReceipt is a spawn's: the one that made this home was killed before it came to it.)
+      if (hasEarlierReceipt(now.home)) removeStaleReceipt(now.home);
       return retireEmptyHome(root, name, o, now) ?? retireClaimed(root, name, { ...bound, [RETIRE_CLAIM]: held }, now);
     } finally {
       releaseHomeClaim(held);

@@ -6,12 +6,13 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { startGated } from "./helpers/fs-gate-preload.mjs";
 import { waitUntil } from "./helpers/host-fixture.mjs";
+import { hasEarlierReceipt } from "../lib/retire-admission.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 const MARKER = ".oats-rollback-incomplete.json";
@@ -164,7 +165,10 @@ test("a start that is killed while Git makes its work tree: a retire waits for t
     org.cutAt("builder", "whole", { fn: "renameSync", arg: 1, path: join(at("whole"), "instance.json"), nth: 2 }),
   ]);
   assert.deepEqual([org.trees(), org.branches().length, existsSync(join(at("whole"), "work", "c.txt"))], [1, 1, true]);
-  // Git makes the branch and no tree, and the start is killed while it takes its home back.
+  // As it is when Git has made the branch and no tree yet.
+  const { branch, baseOid } = JSON.parse(readFileSync(join(at("before"), MARKER), "utf8")).inProgress;
+  git(org.clone, "branch", branch, baseOid);
+  // Git makes no tree, and the start is killed while it takes its home back.
   const undone = startGated(org.start("builder", "undone"), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", "undone"), gates: [
     { name: "tree", fn: "renameSync", arg: 1, path: join(at("undone"), MARKER), when: "after" }, { name: "taken-back", fn: "rmSync", path: join(at("undone"), ".oats") }] });
   try {
@@ -196,6 +200,93 @@ test("a start that is killed while Git makes its work tree: a retire waits for t
 
   for (const name of ["undone", "before", "whole", "checkout"]) org.retires("builder", name, name);
   assert.deepEqual([org.trees(), org.branches()], [0, []], "no tree and no branch is left");
+});
+
+test("a start whose work tree fails, and that lives on, takes back the branch that it made and no other", async (t) => {
+  const org = organisation(t), at = (name) => org.home("builder", name), hook = join(org.clone, ".git", "hooks", "post-checkout");
+  const whole = (name) => { const r = spawnSync(process.execPath, org.start("builder", name), { cwd: org.dir, env: org.env, encoding: "utf8" }); return { exit: r.status, error: JSON.parse(r.stdout).error }; };
+  /** The start of `name`, held after its last write before Git, while `meanwhile` runs. */
+  const fails = async (name, meanwhile = () => {}, left = null) => {
+    const run = startGated(org.start("builder", name), { cwd: org.dir, env: org.env, gateDir: join(org.fx.base, "gates", name), gates: [{ name: "tree", fn: "renameSync", arg: 1, path: join(at(name), MARKER), when: "after" }] });
+    try { await run.waitGate("tree", 60_000); meanwhile(JSON.parse(readFileSync(join(at(name), MARKER), "utf8")).inProgress); } finally { await run.finish(); }
+    const { error } = JSON.parse((await run.done).stdout);
+    assert.match(error?.message ?? "", /^git worktree add/, name);
+    assert.deepEqual([error.message.split("rollback INCOMPLETE — clean up manually: ")[1] ?? null, error.details?.unconfirmed ?? false], [left, left !== null], error.message);
+    assert.equal(existsSync(at(name)), false, name);
+  };
+  // Git makes the branch, and no tree.
+  await fails("filled", () => { mkdirSync(join(at("filled"), "work")); writeFileSync(join(at("filled"), "work", "in-the-way"), ""); });
+  assert.deepEqual([org.trees(), org.branches()], [0, []]);
+  // It makes both, and a hook of the repository fails.
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await fails("hooked");
+  assert.deepEqual([org.trees(), org.branches()], [0, []]);
+  // What Git does not take away again is said.
+  writeFileSync(hook, "#!/bin/sh\ngit worktree lock .\nexit 1\n");
+  await fails("locked", undefined, `git worktree ${join(at("locked"), "work")}: still registered`);
+  assert.deepEqual([org.trees(), org.branches()], [1, []]);
+  rmSync(hook);
+  git(org.clone, "worktree", "remove", "--force", "--force", join(at("locked"), "work"));
+  // Somebody else makes the branch in that moment, at the same commit.
+  let theirs;
+  await fails("taken", ({ branch, baseOid }) => { theirs = branch; git(org.clone, "branch", branch, baseOid); });
+  assert.deepEqual([org.trees(), org.branches()], [0, [theirs]], "the branch of somebody else stays");
+
+  for (const name of ["filled", "hooked"]) assert.equal(whole(name).exit, 0, "the next start of the name");
+  assert.equal(whole("taken").error?.code, "E_BRANCH_EXISTS");
+});
+
+test("a start of a reused name that is killed right after its home is there is retired, and a receipt that may be the home's own stays", async (t) => {
+  const org = organisation(t), homes = ["again", "once"], at = (name) => org.home("helper", name);
+  const receipts = join(dirname(at("again")), ".oats-retirement", "baselines");
+  const receipt = (name) => { const found = readdirSync(receipts).map((file) => join(receipts, file)).filter((path) => JSON.parse(readFileSync(path, "utf8")).home.endsWith(`/${name}`)); return found[0]; };
+  for (const name of homes) assert.equal(spawnSync(process.execPath, org.start("helper", name), { cwd: org.dir, env: org.env }).status, 0);
+  assert.equal(org.oats("retire", "again").exit, 0);
+  const home = at("again"), marker = join(home, MARKER), kept = receipt("again");
+  const refused = (what, code = "E_WORK_INSPECTION_FAILED", name = "again") => {
+    const path = receipt(name), before = readFileSync(path, "utf8");
+    for (const more of [[], ["--force"]]) {
+      const answer = org.oats("retire", name, ...more);
+      assert.deepEqual([answer.exit, answer.error?.code, existsSync(at(name))], [1, code, true], `${what} ${more}: ${JSON.stringify(answer)}`);
+      assert.equal(readFileSync(path, "utf8"), before, what);
+    }
+  };
+  /** The JSON file at `path` as `edit` changes it, while `during` runs. */
+  const edited = (path, edit, during) => {
+    const text = readFileSync(path, "utf8"), value = JSON.parse(text);
+    edit(value); writeFileSync(path, JSON.stringify(value));
+    during(); writeFileSync(path, text);
+  };
+  await org.cutAt("helper", "again", { fn: "renameSync", prefix: starting(home), when: "after" }, () => refused("its start runs", "E_LIFECYCLE_BUSY"));
+  assert.deepEqual([readdirSync(home), existsSync(kept)], [[MARKER], true]);
+
+  writeFileSync(join(home, "notes.md"), "mine\n");
+  refused("the home holds more than its first file");
+  rmSync(join(home, "notes.md"));
+  edited(marker, (value) => { value.cleanup.outstanding.directory = true; }, () => refused("the marker owes something"));
+  // A process that runs, and whose start the marker does not name: --force goes on, and the receipt stays.
+  edited(marker, (value) => { value.inProgress = { pid: process.pid, startedAt: value.inProgress.startedAt }; }, () => {
+    assert.equal(org.oats("retire", "again").error?.code, "E_LIFECYCLE_BUSY");
+    assert.equal(org.oats("retire", "again", "--force").error?.code, "E_WORK_INSPECTION_FAILED");
+    assert.equal(existsSync(kept), true);
+  });
+  const { ino, birthtimeNs } = lstatSync(home, { bigint: true });
+  edited(kept, (value) => { delete value.directoryRoots; }, () => refused("the receipt records no folder"));
+  edited(kept, (value) => { Object.assign(value.directoryRoots.home, { dev: 1, ino: Number(ino), birthtimeNs: String(birthtimeNs) }); }, () => refused("the receipt records this folder, on a volume that was mounted again"));
+  edited(kept, (value) => { value.directoryRoots.home.ino = Number(ino); delete value.directoryRoots.home.birthtimeNs; }, () => refused("the same inode, and no time of birth"));
+  // A home that was whole once, and of which the marker alone is left.
+  for (const file of readdirSync(at("once"))) rmSync(join(at("once"), file), { recursive: true, force: true });
+  cpSync(marker, join(at("once"), MARKER));
+  refused("the home was whole once", "E_WORK_INSPECTION_FAILED", "once");
+
+  // An inode that the volume gave again is another folder by its time of birth.
+  edited(kept, (value) => { value.directoryRoots.home.ino = Number(ino); }, () => {
+    if (birthtimeNs !== 0n) assert.equal(hasEarlierReceipt(home), true);
+  });
+  assert.equal(hasEarlierReceipt(home), true);
+  org.retires("helper", "again", "again");
+  assert.equal(existsSync(kept), false);
 });
 
 test("a start that is killed while Git writes the first files of its work tree: a retire removes the tree, and keeps one that holds a file", async (t) => {
