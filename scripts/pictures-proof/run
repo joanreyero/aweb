@@ -1,0 +1,16 @@
+#!/bin/bash
+# run <apps/local/src/main.ts of the app>: the proof of the pictures with two homes that stand for two
+# machines (README.md). The whole output goes to a file, which the last line names.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+app=$(realpath -e "${1:?the path of the app\'s apps/local/src/main.ts}") || exit 1
+test=$here/../../cli/go/aweb/cmd/aweb/zz_pictures_proof_test.go
+out=$(mktemp "${TMPDIR:-/tmp}/pictures-proof.XXXXXX")
+trap 'rm -f "$test"' EXIT
+cp "$here/zz_pictures_proof_test.go" "$test"
+node=$(cd "$here" && mise where node)/bin
+PROOF_APP_SERVER=$app PATH=$node:$PATH "$here/stack-test" -count=1 -run TestProofPicturesTwoHomes -v > "$out" 2>&1
+code=$?
+grep -E '^ +[0-9]+\.[0-9] s  |^ +server: |zz_pictures|^(---|ok|FAIL|PASS|panic)' "$out"
+echo "the whole output: $out"
+exit $code

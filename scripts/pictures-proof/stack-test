@@ -1,0 +1,22 @@
+#!/bin/bash
+# stack-test <go test arguments>: tests of the client that start the real service, on a PostgreSQL and
+# a Redis of this run alone (podman). Example: scripts/pictures-proof/stack-test -run TestMailPicturesAsks
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../cli/go/aweb" || exit 1
+name=pictures-proof-$$
+export PICTURES_PROOF_REDIS=$name-redis
+clean() {
+  podman rm -f -t 0 "$name-pg" >/dev/null 2>&1
+  podman ps -a --format '{{.Names}}' | grep "^$name-redis-[0-9][0-9]*\$" | xargs -r podman rm -f -t 0 >/dev/null
+}
+trap clean EXIT
+podman run -d --rm --name "$name-pg" --memory=1g --tmpfs /var/lib/postgresql/data:rw,size=512m \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 docker.io/library/postgres:17 >/dev/null || exit 1
+PGPORT=$(podman port "$name-pg" 5432/tcp | sed 's/.*://')
+for _ in $(seq 60); do podman exec "$name-pg" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.5; done
+export PGPORT PGHOST=127.0.0.1 PGUSER=postgres
+# The tests set a HOME of their own: uv keeps the Python and the packages that this user has.
+export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$HOME/.local/share/uv/python} UV_CACHE_DIR=${UV_CACHE_DIR:-$HOME/.cache/uv}
+go=$(mise where go@1.26.11)/bin
+PATH=$go:$here/bin:$PATH timeout 280 nice go test ./cmd/aweb "$@"

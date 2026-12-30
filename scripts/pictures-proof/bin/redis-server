@@ -1,0 +1,6 @@
+#!/bin/sh
+# A redis-server for one test (stack-test), in a container that ends with the test. Called as the tests
+# call it: --port <port> … . The test has a HOME of its own, and podman needs the user's.
+home=$(getent passwd "$(id -u)" | cut -d: -f6)
+exec env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$(id -u)" podman run --rm --init --network=host --memory=256m \
+  --name "${PICTURES_PROOF_REDIS:?}-$2" docker.io/library/redis:7 redis-server --port "$2" --bind 127.0.0.1 --save "" --appendonly no
