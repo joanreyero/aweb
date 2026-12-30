@@ -361,20 +361,20 @@ func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
 		"spawn", "writer", "--team", "main", "--name", "writer-fix",
 		"--for-thread", testParentConvID,
 		"--doing", "  The fix of\nthe count ",
-		"--for-task", "task-d13-28",
+		"--for-task", "task-example-1",
 		"--task", "Spec: fix the count",
 	}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
 	}
 	args := capturedArgs(t, argsPath)
-	if !hasArgs(args, "--for-thread", testParentConvID, "--doing", "The fix of the count", "--for-task", "task-d13-28") {
+	if !hasArgs(args, "--for-thread", testParentConvID, "--doing", "The fix of the count", "--for-task", "task-example-1") {
 		t.Fatalf("the tie was not handed to the framework: %q", args)
 	}
 	if !hasArgs(args, "--task", "Spec: fix the count") || hasArgs(args, "--task-file") || hasArgs(args, "--thread-title") {
 		t.Fatalf("the task was not given as it was: %q", args)
 	}
-	if *conv != testParentConvID || *body != "agent: writer-fix | The fix of the count\ntask: task-d13-28" {
+	if *conv != testParentConvID || *body != "agent: writer-fix | The fix of the count\ntask: task-example-1" {
 		t.Fatalf("sent %q to %q", *body, *conv)
 	}
 	if !strings.Contains(out.String(), "sent to thread "+testParentConvID+": agent: writer-fix | The fix of the count") {
@@ -440,7 +440,7 @@ echo '{"ok":true,"result":{"instance":"designer-threads","agent":"designer","hom
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
 		"spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb",
-		"--for-task", " task-d13-28 ", "--task", "Spec: the threads",
+		"--for-task", " task-example-1 ", "--task", "Spec: the threads",
 	}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
@@ -454,10 +454,10 @@ echo '{"ok":true,"result":{"instance":"designer-threads","agent":"designer","hom
 		t.Fatalf("task file was not passed to framework: %v", err)
 	}
 	want := "## Parent thread\n" +
-		"You work for thread `" + testParentConvID + "`, on the Task `task-d13-28`.\n" +
+		"You work for thread `" + testParentConvID + "`, on the Task `task-example-1`.\n" +
 		"When you open a thread with the person, use the title \"Threads in aweb\", make it a child of that thread, and give it that Task:\n" +
-		"  aweb mail send --to <person> --subject 'Threads in aweb' --parent " + testParentConvID + " --task task-d13-28 --body-file <file>\n" +
-		"Do not open a thread with the person without `--parent " + testParentConvID + " --task task-d13-28`.\n\n" +
+		"  aweb mail send --to <person> --subject 'Threads in aweb' --parent " + testParentConvID + " --task task-example-1 --body-file <file>\n" +
+		"Do not open a thread with the person without `--parent " + testParentConvID + " --task task-example-1`.\n\n" +
 		"Spec: the threads"
 	if string(data) != want {
 		t.Fatalf("task:\n%s\nwant:\n%s", data, want)
@@ -470,7 +470,7 @@ echo '{"ok":true,"result":{"instance":"designer-threads","agent":"designer","hom
 	*body = ""
 	out.Reset()
 	errOut.Reset()
-	code = runCLI([]string{"--json", "spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-d13-28", "--preview"}, &out, &errOut)
+	code = runCLI([]string{"--json", "spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-example-1", "--preview"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("preview exit=%d stderr=%q", code, errOut.String())
 	}
@@ -478,7 +478,7 @@ echo '{"ok":true,"result":{"instance":"designer-threads","agent":"designer","hom
 	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
 		t.Fatalf("stdout %q: %v", out.String(), err)
 	}
-	if block, _ := answer["task_block"].(string); !strings.Contains(block, "--parent "+testParentConvID+" --task task-d13-28 --body-file") || answer["sent"] != false {
+	if block, _ := answer["task_block"].(string); !strings.Contains(block, "--parent "+testParentConvID+" --task task-example-1 --body-file") || answer["sent"] != false {
 		t.Fatalf("--json preview %v", answer)
 	}
 	if *body != "" {
@@ -491,7 +491,7 @@ func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
 	spawnArgsCapture(t, "writer-fix")
 	_, body := captureThreadLine(t)
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"spawn", "writer", "--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "task-d13-28", "--preview", "--json"}, &out, &errOut)
+	code := runCLI([]string{"spawn", "writer", "--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "task-example-1", "--preview", "--json"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
@@ -499,7 +499,7 @@ func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
 		t.Fatalf("stdout %q: %v", out.String(), err)
 	}
-	if answer["agent_line"] != "agent: writer-fix | The fix\ntask: task-d13-28" || answer["sent"] != false || answer["task"] != "task-d13-28" || answer["task_block"] != nil {
+	if answer["agent_line"] != "agent: writer-fix | The fix\ntask: task-example-1" || answer["sent"] != false || answer["task"] != "task-example-1" || answer["task_block"] != nil {
 		t.Fatalf("--json answer %v", answer)
 	}
 	if *body != "" {
@@ -515,10 +515,10 @@ func TestSpawnForThreadDoingUsage(t *testing.T) {
 		want string
 	}{
 		{[]string{"--doing", "The fix"}, "--doing requires --for-thread"},
-		{[]string{"--for-task", "task-d13-28"}, "--for-task requires --for-thread"},
+		{[]string{"--for-task", "task-example-1"}, "--for-task requires --for-thread"},
 		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--doing", "The fix"}, "not both"},
 		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--for-task", "none"}, "--for-task must be a Task's slug"},
-		{[]string{"--thread-title", "T", "--for-task", "task-d13-28"}, "--thread-title requires --for-thread"},
+		{[]string{"--thread-title", "T", "--for-task", "task-example-1"}, "--thread-title requires --for-thread"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "  "}, "--doing requires what the agent does"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "none"}, "--for-task must be a Task's slug"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "Task D13"}, "--for-task must be a Task's slug"},
@@ -544,8 +544,8 @@ func TestSpawnForThreadSaysThatTheLineWasNotSent(t *testing.T) {
 		name, launched, state, kind, line, sentKey string
 		flags                                      []string
 	}{
-		{"--doing", "true", "runs", "agent line", "agent: writer-fix | The fix\ntask: task-d13-37", "agent_sent",
-			[]string{"--doing", "The fix", "--for-task", "task-d13-37"}},
+		{"--doing", "true", "runs", "agent line", "agent: writer-fix | The fix\ntask: task-example-2", "agent_sent",
+			[]string{"--doing", "The fix", "--for-task", "task-example-2"}},
 		{"--doing, not started", "false", "is spawned and not started", "agent line", "agent: writer-fix | The fix", "agent_sent",
 			[]string{"--doing", "The fix", "--no-launch"}},
 		{"--thread-title", "true", "runs", "starting line", "starting: writer-fix | The fix", "starting_sent",
