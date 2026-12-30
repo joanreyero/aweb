@@ -274,15 +274,14 @@ A self-contained package has an `oats.json`:
   proves that no capability's spawn hook ran. Missing
   information proves nothing.
 - <a id="empty-home"></a>**An empty home of an organisation's agent is retired
-  without `--force`.** A spawn that is killed in the moment between its home's
-  folder and the marker leaves the folder empty: nothing outside it was made.
+  without `--force`.** A spawn of an earlier version, killed in the moment
+  between its home's folder and its first file, left the folder empty: nothing
+  outside it was made. (Now the folder comes with [its first file](#first-file).)
   `oats retire` removes it, as an empty folder only (`rmdir`), when it is
   `<organisation>/agents/<soul>/instances/<name>` by its real path, `<soul>`
   is a soul that is there, and the kernel holds no receipt of the home. A home
   with a receipt was whole once and somebody emptied it, so it is refused as
-  any home without a record. Nothing in an empty folder names a process: when
-  its spawn still runs, that spawn is refused with `E_PLACEMENT_TAKEN`, and has
-  made nothing.
+  any home without a record.
 - The **escape hatch is `oats retire <instance> --force`**. This includes
   homes spawned before `capabilityRuntime`, captured homes without proof of
   no spawn hooks, a home without a usable record or cleanup descriptor, and
@@ -314,8 +313,13 @@ A self-contained package has an `oats.json`:
   first file of its home, and again before each step whose effects a retire
   would have to undo, so a parent killed from there on (SIGKILL, a container
   stop, a dropped connection) leaves a home `oats retire` can clean up:
-  - as its home's **first file**, in every work mode and for every soul. The
-    spawn has made nothing outside the home then: `outstanding` is empty, and
+  - <a id="first-file"></a>as its home's **first file**, in every work mode and
+    for every soul. The spawn makes a folder beside the homes
+    (`.oats-starting-<name>.<six characters>`), writes the marker in it, and
+    renames it to the home. So a home is never there without its marker, and a
+    rename never takes the place of another home. A spawn that is killed before
+    the rename leaves no home; the next spawn of that name removes the folder.
+    The spawn has made nothing outside the home then: `outstanding` is empty, and
     `capabilityRuntime` names no capability, so a retire runs no hook. (Before
     this, a spawn that was killed ahead of its hooks, or whose capabilities
     have no retire hook, left a home that only `--force` could remove);

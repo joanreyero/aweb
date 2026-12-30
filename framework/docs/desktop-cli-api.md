@@ -3413,10 +3413,10 @@ Feature `spawn-apply-2`, `spawnApplyApi: 1`. The Desktop gates on
 
 - Backend startup runs only after the decision check and the placement
   reservation; a missing backend binary is refused before placement.
-- The home is reserved with a non-recursive `mkdir`. A concurrent loser
-  refuses `E_PLACEMENT_TAKEN {instance, home}` having touched nothing, and so
-  does a spawn whose home was removed before its first file was in it, by a
-  retire of an [empty home](capabilities.md#empty-home). Names
+- The home is reserved with one rename, which brings it with
+  [its first file](capabilities.md#first-file) and never takes the place of
+  another home. A concurrent loser
+  refuses `E_PLACEMENT_TAKEN {instance, home}` having touched nothing. Names
   are deployment-wide: a same-name race with another soul ends in
   `E_INSTANCE_NAME_TAKEN` (for `--name` and a suggested name) or
   `E_PLACEMENT_TAKEN`.
@@ -4526,7 +4526,8 @@ its absence.
     launch sent to a session provider has no recorded outcome while no
     command is launching it, the home holds `rollbackIncomplete` (a
     spawn or a retire that did not finish, which no start brings back), or
-    the home is an empty folder (a spawn killed at once);
+    the home is an empty folder (left by an earlier version's spawn that was killed
+    at once);
   - `"stopped"`: its session is not there and nothing failed: stopped,
     ended, never launched, at its fallback shell, or a spawn or a start
     still on its way;
