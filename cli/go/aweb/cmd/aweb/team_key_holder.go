@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -92,7 +93,9 @@ type teamKeyHolder struct {
 	report   func(wake.KeyHolderStatus)
 	state    wake.KeyHolderStatus
 	services map[string]heldService
-	said     map[string]string
+	// lasting is each failure that is not over, by what it is of: a team, a
+	// founder home or heldTeamsList (say).
+	lasting map[string]lastingFault
 	// left is when it left the answer to a request to another holder, by the
 	// signed request (sayLeft).
 	left   map[string]time.Time
@@ -105,11 +108,25 @@ type teamKeyHolder struct {
 	invited map[string]holderPause
 }
 
+// lastingFault is a failure that the holder logged at a time, and that is not
+// over.
+type lastingFault struct {
+	text string
+	at   time.Time
+}
+
+// heldTeamsList is what a failure to read which teams' keys this computer
+// holds is of.
+const heldTeamsList = "the list of teams:"
+
 // holderPause is how long a holder leaves a team alone after its service or
 // registry failed it, and until when.
 type holderPause struct {
 	length time.Duration
 	until  time.Time
+	// err is what failed an invitation or its issuer when it was last asked
+	// (carryOutInvitations).
+	err error
 }
 
 // longer is the pause after p: twice as long, up to keyHolderRests.
@@ -125,7 +142,7 @@ type heldService struct {
 }
 
 func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *teamKeyHolder {
-	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, left: map[string]time.Time{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
+	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, lasting: map[string]lastingFault{}, left: map[string]time.Time{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
 }
 
 // run answers requests until ctx ends. Between them it holds no lock and no
@@ -188,8 +205,8 @@ func (h *teamKeyHolder) announce() {
 }
 
 func (h *teamKeyHolder) answerAll(ctx context.Context) {
-	teams, err := orgcreate.HeldTeams(chosenFounding())
-	h.say("", err)
+	teams, unread := orgcreate.HeldTeams(chosenFounding())
+	h.say(heldTeamsList, unread)
 	if set := teamServerSetAt(); !set.Equal(h.serverSet) {
 		h.serverSet = set
 		clear(h.faults)
@@ -215,11 +232,23 @@ func (h *teamKeyHolder) answerAll(ctx context.Context) {
 		}
 		h.faults[team.TeamID] = pause.longer()
 	}
-	homes := map[string]bool{}
+	held := map[string]bool{heldTeamsList: true}
 	for _, team := range teams {
-		if !homes[team.Home] {
-			homes[team.Home] = true
+		held[team.TeamID] = true
+		if !held[team.Home] {
+			held[team.Home] = true
 			h.say(team.Home, h.carryOutInvitations(ctx, team.Home))
+		}
+	}
+	if unread != nil {
+		return // a list that was not read says of no team that it is gone
+	}
+	// What this computer holds no more cannot fail, and is asked at once when
+	// it is held again.
+	maps.DeleteFunc(h.faults, func(team string, _ holderPause) bool { return !held[team] })
+	for of := range h.lasting {
+		if !held[of] {
+			h.say(of, nil)
 		}
 	}
 }
@@ -248,18 +277,42 @@ func teamServerSetAt() time.Time {
 	return info.ModTime()
 }
 
-// say logs err, once for as long as it lasts.
-func (h *teamKeyHolder) say(team string, err error) {
+// ownAddress is this computer's end of a connection, as an error of net names
+// it before the other end.
+var ownAddress = regexp.MustCompile(`\S+:\d+->`)
+
+// lastingText is what err says without this computer's end of a connection,
+// whose port is another one at each try.
+func lastingText(err error) string {
+	return ownAddress.ReplaceAllString(err.Error(), "")
+}
+
+// say logs err, the failure of a team, a founder home or heldTeamsList: once
+// for as long as it lasts with the same words, and once when it is over, which
+// a nil err says. The state's last error is the latest that is not over.
+func (h *teamKeyHolder) say(of string, err error) {
+	last, failed := h.lasting[of]
 	text := ""
 	if err != nil {
-		text = err.Error()
+		text = lastingText(err)
 	}
-	if h.said[team] != text && text != "" {
-		h.logf("key holder: %s %s", team, text)
-		h.state.LastError, h.state.LastErrorAt = strings.TrimSpace(team+" "+text), time.Now().UTC()
-		h.publish()
+	switch {
+	case err == nil && !failed, err != nil && failed && last.text == text:
+		return
+	case err == nil:
+		delete(h.lasting, of)
+		h.logf("key holder: %s the last error is over", of)
+	default:
+		h.lasting[of] = lastingFault{text: text, at: time.Now().UTC()}
+		h.logf("key holder: %s %s", of, text)
 	}
-	h.said[team] = text
+	h.state.LastError, h.state.LastErrorAt = "", time.Time{}
+	for of, fault := range h.lasting {
+		if fault.at.After(h.state.LastErrorAt) {
+			h.state.LastError, h.state.LastErrorAt = of+" "+fault.text, fault.at
+		}
+	}
+	h.publish()
 }
 
 // sayLeft logs that the answer to team's request signed is left to another

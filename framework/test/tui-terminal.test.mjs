@@ -63,6 +63,22 @@ if (REAL_TMUX) {
 const INSTANCE_VARIABLES = ["PI_AGENTS_ROOT", "PI_AGENT_HOME", "PI_AGENT_INSTANCE", "OATS_HOME", "OATS_INSTANCE_HOME", "OATS_INSTANCE", "OATS_DEPLOYMENT", "OATS_RESOLUTION"];
 const withPath = async (path, fn) => { const saved = process.env.PATH; process.env.PATH = path; try { return await fn(); } finally { process.env.PATH = saved; } };
 
+/** Wait for the end of each process that has `dir` in its environment, as all has that a terminal on a
+ *  deployment starts, whatever folder it works in. Only /proc says it: on a host without one the
+ *  fixture's own check, by the working folder, is all there is. */
+function untilUnused(dir) {
+  if (!existsSync("/proc/self/environ")) return;
+  const uses = (pid) => { try { return readFileSync(`/proc/${pid}/environ`, "latin1").includes(dir); } catch { return false; } };
+  const deadline = Date.now() + 15000;
+  // Two looks that find none: one can miss what a process started and then ended while it looked.
+  for (let none = 0; none < 2;) {
+    const left = readdirSync("/proc").filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid && uses(name));
+    none = left.length ? 0 : none + 1;
+    if (left.length && Date.now() > deadline) throw new Error(`processes still run on the deployment in ${dir}: ${left.join(", ")}`);
+    if (left.length) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+
 /** A fixture deployment (test/helpers/v2-deployment.mjs) with three instances that never ran:
  *  `alpha` and its child `beta` of the soul `dev`, and `gamma` of the soul `reviewer`, alone.
  *  `gamma` is spawned first: the list is newest first (docs/tui.md), so alpha's cluster is on top.
@@ -71,6 +87,9 @@ const withPath = async (path, fn) => { const saved = process.env.PATH; process.e
  *  `enter` is a script that sets the fixture's environment and then becomes its arguments: a
  *  terminal's shell is started through it, so the TUI typed there reads this deployment with the
  *  fixture's home, cache and tools, as `fx.cli` does.
+ *  `terminals` are the ones opened on it. The clean-up ends them before it removes the folder, and
+ *  waits for what they started: a TUI that ends stops no change it started (docs/tui.md), and the
+ *  machine sweep of its start would write into the folder after it was removed.
  *
  *  A home that never ran has no recorded tmux socket, and for such a home the shared liveness
  *  collector asks the default tmux server, which no test may reach. So the first `tmux` on that
@@ -88,7 +107,8 @@ const withPath = async (path, fn) => { const saved = process.env.PATH; process.e
  *  warm reader (`oats reader --stdio`) answers only background reads, never the refresh key's. */
 async function deployment(t, { souls = { dev: {}, reviewer: {} }, capabilities = {} } = {}) {
   const fx = v2Deployment({ souls, capabilities, t });
-  const world = { fx, dep: fx.dep, enter: join(fx.base, "enter.sh"), holdFile: join(fx.base, "hold"), heldFile: join(fx.base, "held"), seenFile: join(fx.base, "collector-tmux.env") };
+  const world = { fx, dep: fx.dep, enter: join(fx.base, "enter.sh"), holdFile: join(fx.base, "hold"), heldFile: join(fx.base, "held"), seenFile: join(fx.base, "collector-tmux.env"), terminals: [] };
+  fx.beforeCleanup(() => { for (const term of world.terminals) term.kill(); untilUnused(fx.base); });
   world.spawn = (soul, options) => withPath(fx.env.PATH, () => fx.spawn(soul, { harness: "claude", ...options }));
   await world.spawn("reviewer", { name: "gamma" });
   world.home = (await world.spawn("dev", { name: "alpha" })).home;
@@ -544,6 +564,7 @@ async function terminal(t, { cols = 80, rows = 24, locale = UTF8.locale, command
     after(fn) { t.after(fn); },
   };
   t.after(term.kill); // a failed test leaves nothing for the next one
+  world?.terminals.push(term);
   if (!command) await term.prompt("when its shell has started");
   return term;
 }

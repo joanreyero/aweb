@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -58,6 +59,9 @@ type inviteAdmission struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// anInvitationID is an invitation's ID, anywhere in a text.
+var anInvitationID = regexp.MustCompile(strings.Trim(invitationIDPattern.String(), "^$"))
+
 func inviteAdmissionFile(home, invitationID string) awconfig.RecoveryFile {
 	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home}, Name: filepath.Join(inviteAdmissionsDir, invitationID+".json")}
 }
@@ -87,13 +91,13 @@ func readInviteAdmission(home, invitationID string) (*inviteAdmission, error) {
 }
 
 // waitingInviteAdmissions are home's instructions still to be carried out.
-func waitingInviteAdmissions(home string) (waiting []*inviteAdmission, errs error) {
+func waitingInviteAdmissions(home string) (waiting []*inviteAdmission, errs []error) {
 	entries, err := os.ReadDir(filepath.Join(home, inviteAdmissionsDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, []error{err}
 	}
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
@@ -102,7 +106,7 @@ func waitingInviteAdmissions(home string) (waiting []*inviteAdmission, errs erro
 		}
 		a, err := readInviteAdmission(home, id)
 		if err != nil {
-			errs = errors.Join(errs, err)
+			errs = append(errs, err)
 		} else if a != nil && a.State == inviteAdmissionWaiting {
 			waiting = append(waiting, a)
 		}
@@ -160,7 +164,9 @@ func teamToAdmitTo(ctx context.Context, p *personSelection, domain, team string,
 // for a team, once each is issued and has an address. The round that calls it
 // also answers the machines that wait for the team's key, so an issuer or a
 // registry that does not answer is waited for once, and then left alone for
-// every invitation of that issuer.
+// every invitation of that issuer. What failed an invitation or its issuer is
+// an error of each round until it is asked again; the error names no
+// invitation, and says the same thing once.
 func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) error {
 	waiting, errs := waitingInviteAdmissions(home)
 	for _, a := range waiting {
@@ -169,21 +175,38 @@ func (h *teamKeyHolder) carryOutInvitations(ctx context.Context, home string) er
 			continue
 		}
 		done, err := h.carryOut(ctx, home, a.InvitationID)
-		errs = errors.Join(errs, err)
 		// A request that got no answer, the issuer's or the registry's.
 		var unanswered *url.Error
 		if errors.As(err, &unanswered) {
-			h.invited[a.Issuer] = away.longer()
+			away = away.longer()
+			away.err, pause.err = err, nil
+			h.invited[a.Issuer], h.invited[a.InvitationID] = away, pause
 			continue
 		}
-		delete(h.invited, a.Issuer)
 		if done {
 			delete(h.invited, a.InvitationID)
 			continue
 		}
-		h.invited[a.InvitationID] = pause.longer()
+		pause = pause.longer()
+		pause.err = err
+		h.invited[a.InvitationID] = pause
 	}
-	return errs
+	for _, a := range waiting {
+		errs = append(errs, h.invited[a.InvitationID].err, h.invited[a.Issuer].err)
+	}
+	var told error
+	said := map[string]bool{}
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		text := anInvitationID.ReplaceAllString(lastingText(err), "<id>")
+		if !said[text] {
+			said[text] = true
+			told = errors.Join(told, errors.New(text))
+		}
+	}
+	return told
 }
 
 // carryOut takes one instruction as far as it goes now, and reports whether
@@ -222,6 +245,8 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 		return false, err
 	}
 	defer request.close()
+	// The issuer is asked again: what it failed before counts no more.
+	delete(h.invited, a.Issuer)
 	shown, err := showIssuanceInvitation(ctx, request, a.Issuer, a.InvitationID)
 	if err != nil {
 		return false, err

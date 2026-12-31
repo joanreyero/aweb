@@ -340,6 +340,10 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	holder := newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
 	if err := holder.carryOutInvitations(ctx, home); err == nil || !holder.invited[invited.InvitationID].until.After(time.Now()) {
 		t.Fatalf("a round that could not keep its result: %v, and the pause %+v", err, holder.invited)
+	} else if again := holder.carryOutInvitations(ctx, home); again == nil || again.Error() != err.Error() {
+		t.Fatalf("while it waits for the next round it says %v, not %v", again, err)
+	} else if strings.Contains(err.Error(), invited.InvitationID) {
+		t.Fatalf("the round's error names the invitation: %v", err)
 	}
 	if err := os.Chmod(kept, 0o700); err != nil {
 		t.Fatal(err)
@@ -374,10 +378,13 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	}
 
 	// The issuer stops answering, with three invitations open.
+	var open []string
 	for _, name := range []string{"carol", "dave", "erin"} {
-		if _, err := w.inviteToTeam(t, ctx, name, "main"); err != nil {
+		invited, err := w.inviteToTeam(t, ctx, name, "main")
+		if err != nil {
 			t.Fatal(err)
 		}
+		open = append(open, invited.InvitationID)
 	}
 	w.Holder.stop(t)
 	listener, err := net.Listen("tcp", strings.TrimPrefix(w.Holder.Origin, "http://"))
@@ -398,9 +405,21 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	}()
 	w.at(t, w.AliceHome)
 	holder = newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
+	var said []string
 	for range 2 {
-		if err := holder.carryOutInvitations(ctx, home); asked.Load() != 1 {
+		err := holder.carryOutInvitations(ctx, home)
+		if asked.Load() != 1 || err == nil {
 			t.Fatalf("an issuer that does not answer was asked %d times: %v", asked.Load(), err)
+		}
+		said = append(said, err.Error())
+	}
+	// It lasts while the holder leaves the issuer alone, and is one error.
+	if said[0] != said[1] || strings.Count(said[1], "\n") != 0 {
+		t.Fatalf("the rounds said %q", said)
+	}
+	for _, id := range open {
+		if strings.Contains(said[0], id) || !strings.Contains(said[0], w.Holder.Origin) {
+			t.Fatalf("the round's error names an invitation, or not its issuer: %q", said[0])
 		}
 	}
 }
