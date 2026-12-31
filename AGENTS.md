@@ -53,6 +53,32 @@ not replace the full run.
   0 green, 1 red, 2 no merge base, 5 not started for the load, 6 green but the
   change needs the full gate. `make` gives 2 for each of them but 0.
 
+## A test that starts agents
+
+A test or a proof script that starts an agent (`spawn`, `start`,
+`coordinators warm --ensure`, `take`) uses a stand-in for the harness program. It
+must never start the real harness program: that one runs with a real account,
+and nobody sees it.
+
+The trap: a command that runs with its working folder inside an agent's home (its
+`work` tree too) counts as that agent (`callerInstance` in
+`framework/lib/caller-instance.mjs`). With a test `HOME`, the login environment is
+not read, and the new tmux server then gets a copy of the environment of that
+agent's own tmux server: its real `HOME` and `PATH`. A clean environment
+(`env -i`) does not prevent it, because the working folder stays.
+
+So such a test keeps four rules:
+
+1. **It runs its starts from a folder outside every agent's home,** for example
+   one that `mktemp -d` made.
+2. **It names the stand-in by its full path,** in a launch configuration of the
+   test, and gives the harness's own settings folder (`CLAUDE_CONFIG_DIR` for
+   Claude Code) a folder of the test.
+3. **After its first start it reads `launch.executable` in the new agent's
+   `instance.json`,** and stops when that is not the stand-in.
+4. **It never filters out the warning `could not read your login environment`:**
+   that warning says which environment the start takes.
+
 ## The daily merge of upstream
 
 `scripts/fork-daily-merge`, made for a timer at night, starts one lead when
