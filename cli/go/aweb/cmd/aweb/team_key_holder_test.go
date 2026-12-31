@@ -840,7 +840,7 @@ func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		a := inviteAdmission{InvitationID: id, Issuer: issuer, Domain: "a.example", TeamID: team, ExpiresAt: ends.UTC().Format(time.RFC3339), State: inviteAdmissionWaiting}
+		a := inviteAdmission{InvitationID: id, Issuer: issuer, Domain: "a.example", TeamID: team, Name: "bob", ExpiresAt: ends.UTC().Format(time.RFC3339), State: inviteAdmissionWaiting}
 		if err := a.keep(home); err != nil {
 			t.Fatal(err)
 		}
@@ -935,8 +935,8 @@ func TestKeyHolderKeepsAnErrorItDidNotAskAbout(t *testing.T) {
 				t.Fatalf("the round said %v, want %v", err, gone)
 			}
 		}
-		if len(*logged) != 1 || !strings.Contains((*logged)[0], "the invitation expired") {
-			t.Fatalf("it said %q", *logged)
+		if want := "key holder: the invitation made for bob admits nobody to " + team + ": the invitation expired"; len(*logged) != 1 || (*logged)[0] != want {
+			t.Fatalf("it said %q, not %q", *logged, want)
 		}
 	})
 }

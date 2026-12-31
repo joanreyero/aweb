@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,13 +25,29 @@ func (w *issuanceWorld) inviteToTeam(t *testing.T, ctx context.Context, name, te
 }
 
 // round is one round of the wake service's key holder on Alice's computer,
-// one that has read no invitation before.
-func (w *issuanceWorld) round(t *testing.T, ctx context.Context) {
+// one that has read no invitation before. It returns what the holder logged,
+// which names no invitation by its ID.
+func (w *issuanceWorld) round(t *testing.T, ctx context.Context) (logged []string) {
 	t.Helper()
 	w.at(t, w.AliceHome)
-	if err := newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf).carryOutInvitations(ctx, w.Founding.Created.KeysDirectory); err != nil {
+	home := w.Founding.Created.KeysDirectory
+	holder := newTeamKeyHolder(w.Stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	if err := holder.carryOutInvitations(ctx, home); err != nil {
 		t.Fatalf("Alice's computer: %v", err)
 	}
+	kept, err := os.ReadDir(filepath.Join(home, inviteAdmissionsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range logged {
+		t.Log(line)
+		for _, file := range kept {
+			if strings.Contains(line, strings.TrimSuffix(file.Name(), ".json")) {
+				t.Errorf("the holder's log names an invitation: %s", line)
+			}
+		}
+	}
+	return logged
 }
 
 // admission is what Alice's computer kept of an invitation.
@@ -151,7 +168,9 @@ func TestAnInvitationAdmitsItsPersonToATeam(t *testing.T) {
 	if err := unkept.keep(w.Founding.Created.KeysDirectory); err != nil {
 		t.Fatal(err)
 	}
-	w.round(t, ctx)
+	if said, want := w.round(t, ctx), "key holder: admitted "+w.Domain+"/robert to "+main+" on the invitation made for bob"; len(said) != 1 || said[0] != want {
+		t.Fatalf("the holder logged %q, not %q", said, want)
+	}
 	if again := w.admission(t, invited.InvitationID); again.State != inviteAdmissionAdmitted || again.CertificateID != membership.cert.CertificateID {
 		t.Fatalf("after a round whose answer was lost: %+v", again)
 	}

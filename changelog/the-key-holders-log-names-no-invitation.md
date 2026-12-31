@@ -1,0 +1,1 @@
+- The key holder's log names an invitation by the name that it was made for, and no longer by its ID.
