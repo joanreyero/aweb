@@ -230,7 +230,7 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 		if err := a.keep(home); err != nil {
 			return false, err
 		}
-		h.logf("key holder: invitation %s admits nobody to %s: %s", a.InvitationID, a.TeamID, reason)
+		h.logf("key holder: the invitation made for %s admits nobody to %s: %s", a.Name, a.TeamID, reason)
 		return true, nil
 	}
 	expires, err := time.Parse(time.RFC3339, a.ExpiresAt)
@@ -301,7 +301,7 @@ func (h *teamKeyHolder) carryOut(ctx context.Context, home, invitationID string)
 	if err := a.keep(home); err != nil {
 		return false, err
 	}
-	h.logf("key holder: admitted %s to %s on invitation %s, made for %s", a.Address, a.TeamID, a.InvitationID, a.Name)
+	h.logf("key holder: admitted %s to %s on the invitation made for %s", a.Address, a.TeamID, a.Name)
 	return true, nil
 }
 
