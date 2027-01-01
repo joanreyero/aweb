@@ -82,6 +82,9 @@ type workspaceRetireOutput struct {
 	// MemberKeyGone says that the member's own key is lost, so the
 	// membership was ended, and the workspace released, without it.
 	MemberKeyGone bool `json:"member_key_gone,omitempty"`
+	// LastLook is what came for the agent while its membership ended, of a
+	// retirement with --only-if-nothing-owed.
+	LastLook *lastLook `json:"last_look,omitempty"`
 }
 
 // retirementReceipt is aw's localRetirementReceipt, in its format.
@@ -99,6 +102,8 @@ type retirementReceipt struct {
 	// teammate releases the workspace once it is stale (aweb-aehv; Protocol
 	// 5c68e09f).
 	MemberRevoked bool `json:"member_revoked,omitempty"`
+	// Look is for the last look of a retirement with --only-if-nothing-owed.
+	Look *lookFacts `json:"look,omitempty"`
 }
 
 const (
@@ -127,10 +132,22 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 	var retire bool
 	var expect string
 	var authority retirementAuthority
+	var only bool
+	var not []string
 	cmd := &cobra.Command{
 		Use:   "delete WORKSPACE_ID",
 		Short: "Retire this home's own membership: delete its workspace and revoke its certificate",
-		Args:  cobra.ExactArgs(1),
+		Long: "Retire this home's own membership: delete its workspace and revoke its certificate.\n\n" +
+			"With --only-if-nothing-owed it first reads what is owed in the agent's threads with its person,\n" +
+			"as `aweb thread owed` does, and deletes directly after that read, only when nothing is owed. It\n" +
+			"then looks one last time, with the agent's own key, for a message that came in between.\n" +
+			"Exit codes with it:\n" +
+			"  0   retired\n" +
+			"  10  not retired: something is owed\n" +
+			"  11  not retired: what is owed is not known\n" +
+			"  12  retired, and the last look found a message of the person, or could not be made\n" +
+			"  Every other code is an error.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !retire {
 				return usage("workspace delete needs --retire-member: the standing client carries only the exact retirement of this home's own membership")
@@ -141,11 +158,15 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 			if cmd.Flags().Changed("founder-home") && strings.TrimSpace(authority.founderHome) == "" {
 				return usage("--founder-home must name the home holding the team's key")
 			}
+			condition, err := retireConditionOf(cmd, only, not)
+			if err != nil {
+				return err
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeWorkspaceRetire(cmd.Context(), home, args[0], expect, teamServiceResolver, authority)
+			out, err := retireWorkspace(cmd.Context(), home, args[0], expect, teamServiceResolver, authority, condition)
 			var retained *retainedResult
 			if err == nil || errors.As(err, &retained) {
 				if perr := printOutput(cmd, out, formatWorkspaceDelete); perr != nil {
@@ -159,6 +180,8 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&expect, "expect-certificate", "", "The certificate ID the retirement revokes")
 	cmd.Flags().StringVar(&authority.founderHome, "founder-home", "", "After cleanup, revoke with the team key the founding's home holds")
 	cmd.Flags().BoolVar(&authority.keyHolder, "key-holder", false, "After cleanup, ask the holder of the team's key on another computer")
+	cmd.Flags().BoolVar(&only, "only-if-nothing-owed", false, "Retire only when nothing is owed in the threads with the person")
+	cmd.Flags().StringArrayVar(&not, "not", nil, "With --only-if-nothing-owed: leave this kind out of what is owed, as thread owed does, but never question (several times)")
 	cmd.MarkFlagsMutuallyExclusive("founder-home", "key-holder")
 	return cmd
 }
@@ -197,6 +220,11 @@ type retirement struct {
 	receiptPath, lockPath string
 	// keyGone is that the member's own key is lost (loadMember).
 	keyGone bool
+	// condition is --only-if-nothing-owed, or nil; reader reads for it, and
+	// facts is what its read left for the last look.
+	condition *retireCondition
+	reader    messaging
+	facts     *lookFacts
 }
 
 // loadMember is the home's reading for this retirement. A member whose own
@@ -219,10 +247,20 @@ func (r *retirement) loadMember() (standinghome.SignedService, error) {
 // or a cleanup not confirmed, returns a *refusal carrying its release. The
 // answer echoes this invocation's own workspaceID and expect, as given.
 func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspaceID, expect string, resolver awid.TXTResolver, authority retirementAuthority) (workspaceRetireOutput, error) {
+	return retireWorkspace(ctx, home, workspaceID, expect, resolver, authority, nil)
+}
+
+// retireWorkspace is executeWorkspaceRetire with a condition, or nil
+// (workspace_retire_owed.go). A refusal for the condition ended nothing.
+func retireWorkspace(ctx context.Context, home standinghome.Home, workspaceID, expect string, resolver awid.TXTResolver, authority retirementAuthority, condition *retireCondition) (workspaceRetireOutput, error) {
+	flags := authority.flags()
+	if condition != nil {
+		flags = append(flags, condition.flags()...)
+	}
 	r := &retirement{
-		ctx: ctx, home: home, workspaceID: workspaceID, expect: expect, resolver: resolver, authority: authority,
+		ctx: ctx, home: home, workspaceID: workspaceID, expect: expect, resolver: resolver, authority: authority, condition: condition,
 		release: retireRelease{Effect: "retire_member", Target: retireTarget{WorkspaceID: workspaceID, CertificateID: expect}},
-		retry:   retryCommand(home.Root, workspaceID, expect, authority.flags()...),
+		retry:   retryCommand(home.Root, workspaceID, expect, flags...),
 	}
 	// A refusal reports the subject the home's reading names wherever that
 	// reading can be made, locally: no request and no write.
@@ -245,16 +283,21 @@ func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspa
 	}
 	switch _, err := os.Lstat(r.receiptPath); {
 	case err == nil:
-		return r.withKeyGone(r.resume())
+		return r.ended(r.resume())
 	case !errors.Is(err, os.ErrNotExist):
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "the retirement receipt: %v", err)
 	}
-	return r.withKeyGone(r.fresh())
+	return r.ended(r.fresh())
 }
 
-func (r *retirement) withKeyGone(out workspaceRetireOutput, err error) (workspaceRetireOutput, error) {
+// ended adds to the answer of a run what both of its ways say at their end.
+func (r *retirement) ended(out workspaceRetireOutput, err error) (workspaceRetireOutput, error) {
+	r.reader.Close()
 	out.MemberKeyGone = r.keyGone
-	return out, err
+	if err != nil || r.condition == nil {
+		return out, err
+	}
+	return r.afterLook(out)
 }
 
 func (r *retirement) refused(code, format string, args ...any) error {
@@ -388,6 +431,14 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	if err != nil {
 		return workspaceRetireOutput{}, err
 	}
+	if r.condition != nil {
+		if r.keyGone {
+			return workspaceRetireOutput{}, r.cannotReadOwed(errors.New("this agent's key is gone from its home"))
+		}
+		if r.reader, err = r.condition.open(r.ctx); err != nil {
+			return workspaceRetireOutput{}, r.cannotReadOwed(err)
+		}
+	}
 	cert, pin := signed.Certificate, signed.Registry
 	domain, team, _ := awid.ParseTeamID(signed.Team)
 	registry, err := r.registryClient(pin)
@@ -437,6 +488,12 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 		Delete:        workspaceDeleteRecord{WorkspaceID: strings.ToLower(r.workspaceID), Alias: cert.Alias},
 		MemberRevoked: r.keyGone,
 	}
+	if r.condition != nil {
+		if r.facts, err = r.nothingOwed(false); err != nil {
+			return workspaceRetireOutput{}, err
+		}
+		receipt.Look = r.facts
+	}
 	if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save the prepared retirement receipt: %v", err)
 	}
@@ -479,6 +536,7 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 	if err := r.matchReceipt(receipt, signed); err != nil {
 		return workspaceRetireOutput{}, err
 	}
+	r.facts = receipt.Look
 	registry, err := r.registryClient(signed.Registry)
 	if err != nil {
 		return workspaceRetireOutput{}, err
@@ -497,6 +555,20 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 		client, _, err := r.signedClient(false, &receipt)
 		if err != nil {
 			return workspaceRetireOutput{}, err
+		}
+		if r.condition != nil {
+			if r.reader, err = r.condition.open(r.ctx); err != nil {
+				return workspaceRetireOutput{}, r.unconfirmed("workspace_cleanup_incomplete", "workspace cleanup is not confirmed, and what is owed could not be read: %v", err)
+			}
+			facts, err := r.nothingOwed(true)
+			if err != nil {
+				// The service still answers this member: no delete came to it.
+				_ = os.Remove(r.receiptPath)
+				return workspaceRetireOutput{}, err
+			}
+			if facts != nil {
+				receipt.Look, r.facts = facts, facts
+			}
 		}
 		if receipt, err = r.cleanup(client, receipt); errors.Is(err, errMemberRevoked) {
 			return r.releaseRevoked(registry, signed.Base, receipt)
@@ -796,6 +868,9 @@ func formatWorkspaceDelete(v any) string {
 	}
 	if out.NextStep != "" {
 		fmt.Fprintf(&sb, "%s\n", out.NextStep)
+	}
+	if out.LastLook != nil {
+		sb.WriteString(formatLastLook(out.LastLook))
 	}
 	return sb.String()
 }

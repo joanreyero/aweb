@@ -80,6 +80,12 @@ func (s personSide) movedTo() string { return s.escape.movedTo() }
 // brackets is the person's own.
 const checkMail = "[check]"
 
+// saysNoWord reports whether row, a mail of the person, is only a rename or the
+// app's check mail.
+func saysNoWord(row awid.InboxMessage) bool {
+	return row.ThreadAct() == nil && row.DecryptError == "" && (rowLineKey(row) != "" && isPersonRename(row.Body) || firstLine(row.Body) == checkMail)
+}
+
 // personSideOf reads rows, the whole mail of conversationID in the server's
 // order, as reader. A message of the person is one of theirs that is no rename,
 // no resolve and no check mail: their reopen and their answer are messages, and
@@ -112,7 +118,7 @@ func personSideOf(conversationID string, rows []awid.InboxMessage, person string
 				if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
 					archived = i
 				}
-			case act == nil && row.DecryptError == "" && (rowLineKey(row) != "" && isPersonRename(row.Body) || firstLine(row.Body) == checkMail):
+			case saysNoWord(row):
 			default:
 				said, side.message, place[row.MessageID] = i, row.MessageID, i
 				side.reopened = act != nil && act.Act == awid.ThreadReopen
