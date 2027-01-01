@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -397,47 +398,59 @@ func TestThreadsOwedNotKnown(t *testing.T) {
 	wantOwed(t, "owed beside a thread that cannot be read", w.owed(t), "owed; 1 question; 2 ?thread")
 }
 
+// overTime is a context whose time is over when the test says so.
+type overTime struct {
+	context.Context
+	over chan struct{}
+}
+
+func (c overTime) Done() <-chan struct{} { return c.over }
+
+func (c overTime) Err() error {
+	select {
+	case <-c.over:
+		return context.DeadlineExceeded
+	default:
+		return c.Context.Err()
+	}
+}
+
 // When the time is over, what was not read is not known. What was kept is said.
 func TestThreadsOwedInTime(t *testing.T) {
 	w := newOwedWorld(t)
 	w.say(t, 1, 0, w.person, "I start.")
 	w.say(t, 2, 90, w.person, "News.")
-	soon := func(not ...string) threadsOwed {
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
-		return readThreadsOwed(ctx, w.messaging(w.home), not)
-	}
-	held := make(chan struct{})
-	holds := func(path string) {
+	// until is the answer when the time is over at the first read of path, which
+	// never ends. The agents are left out: their status takes a time of its own.
+	until := func(path string) threadsOwed {
+		t.Helper()
+		ctx, held, first := overTime{t.Context(), make(chan struct{})}, make(chan struct{}), sync.Once{}
+		defer close(held)
 		w.behind(t, func(next http.Handler) http.HandlerFunc {
 			return func(out http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, path) {
-					select {
-					case <-r.Context().Done():
-					case <-held:
-					}
+				if !strings.HasSuffix(r.URL.Path, path) {
+					next.ServeHTTP(out, r)
 					return
 				}
-				next.ServeHTTP(out, r)
+				first.Do(func() { close(ctx.over) })
+				select {
+				case <-r.Context().Done():
+				case <-held:
+				}
 			}
 		})
+		return readThreadsOwed(ctx, w.messaging(w.home), []string{owedAgent, owedThread})
 	}
-	defer close(held)
-	w.o.answer(t, "rows", []any{})
-	agents := []string{owedAgent, owedThread} // The status takes a time of its own.
 	wantOwed(t, "with time enough", w.owed(t), "nothing_owed; 1; 2")
-	holds(threadID(2))
-	wantOwed(t, "a thread that does not come", soon(agents...), "not_known; ?list; ?time; 1; 2 ?thread")
+	wantOwed(t, "a thread that does not come", until(threadID(2)), "not_known; ?list; ?time; 1; 2 ?thread")
 	w.say(t, 1, 91, w.person, "More.")
-	holds("/v1/conversations")
-	wantOwed(t, "a list that does not come", soon(agents...), "not_known; ?list; ?time")
+	wantOwed(t, "a list that does not come", until("/v1/conversations"), "not_known; ?list; ?time")
 	// A question whose count was kept is owed, whatever else did not come.
 	w.behind(t, func(next http.Handler) http.HandlerFunc { return next.ServeHTTP })
 	w.asks(t, 1, 92)
 	w.say(t, 2, 200, w.person, "News.")
 	w.owed(t)
-	holds(threadID(2))
-	wantOwed(t, "a question that was kept", soon(agents...), "owed; ?list; ?time; 1 question; 2 ?thread")
+	wantOwed(t, "a question that was kept", until(threadID(2)), "owed; ?list; ?time; 1 question; 2 ?thread")
 }
 
 // The walk of the list: each page one time, the newest again after more than
@@ -731,8 +744,8 @@ func TestThreadsOwedOnTheService(t *testing.T) {
 	archived := lead("send", "--to-did", person, "--subject", "An old matter", "--body", "It is done.").thread(t).ConversationID
 	h.person("resolve", archived).thread(t)
 
-	// each is what the answer says of each thread, and compares it with the card
-	// of that thread.
+	// owed runs the command, and compares what it says of each thread with the
+	// card of that thread. The run of a person, in text, is in the test's log.
 	owed := func(when string, exit int, want map[string]string, args ...string) {
 		t.Helper()
 		run := runCommandLine(t, resolver, seat.Root, append([]string{"thread", "owed", "--within", "2m"}, args...)...)

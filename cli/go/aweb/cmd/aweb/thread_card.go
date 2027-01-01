@@ -227,18 +227,18 @@ func startReads(ctx context.Context, c messaging, withAgents bool) cardReads {
 			}
 			return organisationOf(ctx, folder)
 		}),
-		agents: started(ctx, func() ([]statusRow, error) {
-			if !withAgents {
-				return nil, nil
-			}
+		agents: func() ([]statusRow, error) { return nil, nil },
+		newest: started(ctx, func() (*awid.ConversationsResponse, error) {
+			return listMailThreadRows(ctx, c, childPageSize, "")
+		}),
+	}
+	if withAgents {
+		reads.agents = started(ctx, func() ([]statusRow, error) {
 			if folderErr != nil {
 				return nil, folderErr
 			}
 			return agentsNow(ctx, folder)
-		}),
-		newest: started(ctx, func() (*awid.ConversationsResponse, error) {
-			return listMailThreadRows(ctx, c, childPageSize, "")
-		}),
+		})
 	}
 	if record != nil {
 		reads.self = record.Instance
