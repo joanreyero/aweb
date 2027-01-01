@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -85,6 +86,9 @@ func agentFor(name, state string, n int, opens bool) map[string]any {
 	agent["forThread"] = map[string]any{"conversationId": threadID(n), "opensThread": opens}
 	return agent
 }
+
+// self is the agent, as a row of the list names it.
+func (w *owedWorld) self() string { return w.messaging(w.home).identity().id() }
 
 func (w *owedWorld) owed(t *testing.T, not ...string) threadsOwed {
 	t.Helper()
@@ -374,6 +378,15 @@ func TestThreadsOwedNotKnown(t *testing.T) {
 			w.say(t, 2, 2, w.person, "task: task-1")
 			w.taskIs(t, "exit 1\n")
 		}, "not_known; 1; 2 ?task"},
+		"a mail that is in no thread": {func(t *testing.T, w *owedWorld) {
+			w.behind(t, withRow(mailInNoThread("old-1", w.self(), w.person)))
+		}, "not_known; ?message; 1; 2"},
+		"such a mail whose parties the row does not tell": {func(t *testing.T, w *owedWorld) {
+			w.behind(t, withRow(mailInNoThread("old-1")))
+		}, "not_known; ?message; 1; 2"},
+		"such a mail with no ID": {func(t *testing.T, w *owedWorld) {
+			w.behind(t, withRow(mailInNoThread("", w.self(), w.person)))
+		}, "not_known; ?message; 1; 2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := world(t)
@@ -391,11 +404,58 @@ func TestThreadsOwedNotKnown(t *testing.T) {
 	w.inactive = ""
 	w.put(t, 2, madeMail{after: 3 * time.Minute, fromPerson: true, body: "Resolved.", act: &awid.ThreadAct{Act: awid.ThreadResolve}})
 	wantOwed(t, "such a mail before the person archived it", w.owed(t), "nothing_owed; 1")
+	// A mail in no thread is named, one time. One with another agent, as the row
+	// says it, is not the person's.
+	w = newOwedWorld(t)
+	w.person = "did:aw:person"
+	w.say(t, 1, 0, w.person, "I start.")
+	old, other := mailInNoThread("old-1", w.self(), w.person), mailInNoThread("old-2", w.self(), "did:aw:other")
+	w.behind(t, withRow(old, old, other))
+	if said := w.owed(t).NotKnown; len(said) != 1 || !strings.Contains(said[0].Why, "message old-1 is in no thread") {
+		t.Errorf("a mail in no thread: %+v; want message old-1, one time", said)
+	}
+	w.behind(t, withRow(other))
+	wantOwed(t, "a mail in no thread with another agent", w.owed(t), "nothing_owed; 1")
 	// What is owed wins in the whole answer, and each thread keeps its own.
 	w = world(t)
 	w.asks(t, 1, 2)
 	w.behind(t, fails(threadID(2)))
 	wantOwed(t, "owed beside a thread that cannot be read", w.owed(t), "owed; 1 question; 2 ?thread")
+}
+
+// mailInNoThread is the service's row of a mail from before threads, between
+// parties.
+func mailInNoThread(id string, parties ...string) map[string]any {
+	details := []any{}
+	for _, did := range parties {
+		details = append(details, map[string]any{"participant_ref": map[string]any{"kind": "native", "did": did}})
+	}
+	return map[string]any{"conversation_type": "mail", "conversation_id": nil, "legacy_message_id": id, "status": "legacy", "participant_details": details, "unread_count": 1}
+}
+
+// withRow puts rows at the end of each page of the list.
+func withRow(rows ...map[string]any) func(next http.Handler) http.HandlerFunc {
+	return func(next http.Handler) http.HandlerFunc {
+		return func(out http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.Path, "/v1/conversations") {
+				next.ServeHTTP(out, r)
+				return
+			}
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, r)
+			var page map[string]any
+			if err := json.Unmarshal(recorded.Body.Bytes(), &page); err != nil {
+				http.Error(out, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			listed, _ := page["conversations"].([]any)
+			for _, row := range rows {
+				listed = append(listed, row)
+			}
+			page["conversations"] = listed
+			_ = json.NewEncoder(out).Encode(page)
+		}
+	}
 }
 
 // overTime is a context whose time is over when the test says so.

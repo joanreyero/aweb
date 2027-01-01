@@ -1740,6 +1740,8 @@ which the person is not is left out.
 - a thread has a mail that is not verified, or not decrypted. The count leaves such a mail out
   or takes it as it is, and either can be wrong. Of a thread that the person archived, only
   such a mail after their resolve counts here, and then the thread is in the answer;
+- a mail from before threads is in the list, in no thread: one that may be the person's, as no
+  thread can be read for it. The service makes no such mail any more;
 - a Task, or the agents of this machine, could not be read;
 - the time was over (`--within`, 30 seconds with no flag);
 - the agent has no person, or they could not be read.
@@ -1751,14 +1753,17 @@ which the person is not is left out.
   there of them. So 0 with `--not` is not the whole truth.
 - A thread under another one that only such a kind holds open does not make the one above it
   owed.
-- It makes no "nothing owed" of what is not known: whatever cannot be told stays not known.
+- What is not read for `--not` cannot be not known either: with `--not task` that is a Task, and
+  with both `--not agent` and `--not thread` the agents. A Task or an agent that cannot be
+  read is then no reason for 11. All else that cannot be told stays not known, whatever is left
+  out.
 - **`--not task` leaves out the Task's own state, and not the points of a thread.** A Task is not
   read then, and a thread that owes one by its `task: ` line lists it, with no `name`. The
   points of a thread with no Task count, as on its card. A thread that names a Task and has open
   points of its own is the one case in which the Task is read all the same: when the Task system
   has no such item, its points count.
 - The agents are not read only with both `--not agent` and `--not thread`, as they say something
-  of both (below).
+  of both (below). So the answer does not name a stopped agent with a thread of its own then.
 
 `--json` gives one object:
 
@@ -1784,9 +1789,10 @@ which the person is not is left out.
 - **`answer`** of a thread is for that thread alone. In the whole, `owed` wins over `not_known`.
 - **`owed`** and **`not_counted`** have the things of the card's `owed`, in its order. An open
   point has only its `kind`, one entry for each: a kept count has no name of a point.
-- **`not_known`** of the whole has what belongs to no single thread. Its kinds are `list`, `time`
-  and `person`. That of a thread has the card's kinds: `thread` for a thread that could not be
-  read, and `message` for a mail that is not verified.
+- **`not_known`** of the whole has what belongs to no single thread. Its kinds are `list`, `time`,
+  `person`, and `message` for a mail that is in no thread, named in `why`. That of a thread has
+  the card's kinds: `thread` for a thread that could not be read, and `message` for a mail that
+  is not verified.
 - **`title`** is the one that `mail threads` gives.
 - **`last_message_at`** is the time of the newest message, of the person or of the agent. No line
   of a thread moves it ("Thread lines"): no title, no state, no list of points and no receipt. Of
@@ -1807,14 +1813,15 @@ follows.
 service gives an agent only its own threads. What is known of such a thread is the record of its
 agent on this machine ("An agent tied to a thread"):
 
-- An agent that was started for the thread and opened one of its own (`opensThread`), and that
-  runs, is owed itself.
+- An agent that was started for the thread to open one of its own (`--thread-title`, recorded as
+  `opensThread`), and that runs, is owed itself.
 - When it does not run, and is not retired, the thread above is `not_known`, with the agent's
   name in `why`. `--not agent` does not change that; it makes it so for one that runs too. So a
   script ends such an agent first: this command, with that agent's seat, says whether it may.
-- When it is retired, or on another machine, or when an agent that was not started for the
-  thread put its own there with `--parent`, nothing on this machine says so. **The answer does
-  not say it either.** Only the person sees all threads.
+- When it is retired, or on another machine, nothing on this machine says so. The same holds for
+  an agent that was started for the thread with `--doing`, or for no thread, and put a thread of
+  its own there with `--parent`: the one with `--doing` is owed itself only while it runs. **The
+  answer does not say such a thread either.** Only the person sees all threads.
 
 **The kept counts serve it too** ("What a card keeps"): an answer reads each thread whole one
 time, and then only those that changed and those that are not kept. They are of one build of the

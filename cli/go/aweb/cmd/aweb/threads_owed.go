@@ -91,21 +91,23 @@ func newThreadOwedCommand() *cobra.Command {
 			"  11  not known: something could not be read, and nothing that was read is owed\n" +
 			"  Every other code is an error, and says nothing of what is owed.\n\n" +
 			"Not known is the answer when the list of threads was cut, when a thread, a Task or the agents\n" +
-			"could not be read, when a mail is not verified, when the time was over, and when the agent has\n" +
-			"no person. It is never \"nothing is owed\".\n\n" +
+			"could not be read, when a mail is not verified or is in no thread, when the time was over, and\n" +
+			"when the agent has no person. It is never \"nothing is owed\".\n\n" +
 			"--not <kind> leaves a kind out of the answer and of the exit code. The answer names the kinds\n" +
 			"that were left out, and each thread lists what it has of them as not counted: so 0 is then not\n" +
-			"the whole truth. --not never makes \"nothing is owed\" of what is not known.\n" +
-			"With --not task, a Task is not read, and a thread that names one is listed with it. Only in a\n" +
-			"thread that names a Task and has open points of its own is the Task read all the same: with no\n" +
-			"such Task, its points count.\n\n" +
+			"the whole truth. What is not read for --not cannot be \"not known\" either: with --not task that\n" +
+			"is a Task, and with both --not agent and --not thread the agents. All else that could not be\n" +
+			"read stays \"not known\", whatever is left out.\n" +
+			"With --not task, a thread that names a Task is listed with it. Only in a thread that names a\n" +
+			"Task and has open points of its own is the Task read all the same: with no such Task, its\n" +
+			"points count.\n\n" +
 			"last_message_at is the time of the thread's newest message, of the person or of the agent. A\n" +
 			"line (a title, a state, a list of points, a receipt) is no message.\n\n" +
 			"What it cannot see: a thread that another agent has with the person under a thread of this one.\n" +
-			"When that agent was started for the thread, is on this machine and does not run, the answer is\n" +
-			"\"not known\", and names it: end that one first. When it is retired, or on another machine, or\n" +
-			"was not started for the thread, nothing here says that its thread is there, and the answer does\n" +
-			"not say so either.\n\n" +
+			"When that agent was started for the thread with --thread-title, is on this machine and does not\n" +
+			"run, the answer is \"not known\", and names it: end that one first. When it is retired, or on\n" +
+			"another machine, or was started with --doing or for no thread, nothing here says that its\n" +
+			"thread is there, and the answer does not say so either.\n\n" +
 			"It only reads: it sends nothing, and marks nothing read.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -263,13 +265,23 @@ type seenThread struct {
 //
 // A thread whose parent line cannot be checked now is not said: what is owed in
 // it is known, and it is in the list beside the thread that it may be under.
+//
+// A mail from before threads is a row with no conversation ID. No thread can be
+// read for it, so what it owes is not known.
 func readThreadsWithPerson(ctx context.Context, c messaging, person string, newest func() (*awid.ConversationsResponse, error)) ([]seenThread, []untoldThing) {
 	counts := newThreadCounts(c, person, "", "")
 	defer counts.save()
 	var threads []seenThread
-	self, listed := c.identity().id(), map[string]bool{"": true}
+	var untold []untoldThing
+	self, listed, alone := c.identity().id(), map[string]bool{"": true}, map[string]bool{}
 	read := func(page *awid.ConversationsResponse) error {
 		page = rowsWithPerson(page, person, self)
+		for _, row := range page.Conversations {
+			if row.ConversationID == "" && !alone[row.LegacyMessageID] {
+				alone[row.LegacyMessageID] = true
+				untold = append(untold, untoldThing{Kind: owedMessage, Why: "message " + cmp.Or(row.LegacyMessageID, "with no ID") + " is in no thread: whether it is the person's, and waits, is not known"})
+			}
+		}
 		page.Conversations = slices.DeleteFunc(page.Conversations, func(row awid.ConversationItem) bool { return listed[row.ConversationID] })
 		answer, err := counts.count(ctx, page)
 		for i, row := range page.Conversations {
@@ -291,9 +303,9 @@ func readThreadsWithPerson(ctx context.Context, c messaging, person string, newe
 		}
 	}
 	if err != nil {
-		return threads, []untoldThing{{Kind: unknownList, Why: untoldWhy(err)}}
+		untold = append(untold, untoldThing{Kind: unknownList, Why: untoldWhy(err)})
 	}
-	return threads, nil
+	return threads, untold
 }
 
 // walkAllThreads reads each page of the list, in at most childPages pages. A
