@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -126,12 +127,44 @@ type lookFacts struct {
 	Titles map[string]string `json:"titles,omitempty"`
 }
 
+// stillMember reports whether the service still takes this agent for a member,
+// for a retirement whose earlier run may have sent the delete. Its refusal (403)
+// is that of a member whose workspace was deleted, or whose certificate was
+// revoked; the service then takes nothing of it but the same delete again. Every
+// other failure says nothing of it: the person's message may wait behind it.
+func (r *retirement) stillMember() (bool, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, owedWithin)
+	defer cancel()
+	_, err := r.reader.Client.Client.Inbox(ctx, awid.InboxParams{UnreadOnly: true, Limit: 1, KeepUndecryptable: true})
+	var refused *awid.APIError
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden && refused.CfMitigated == "" {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// sayUntouched adds to the failure err of a retirement with the condition that
+// nothing was ended, where that is certain.
+func (r *retirement) sayUntouched(err error) error {
+	var ref *refusal
+	if r.condition == nil || !r.untouched || !errors.As(err, &ref) {
+		return err
+	}
+	rel := r.release
+	if said, ok := ref.release.(*retireRelease); ok {
+		rel = *said
+	}
+	rel.NothingEnded = true
+	ref.release = &rel
+	if ref.fields["release"] != nil {
+		ref.fields["release"] = &rel
+	}
+	return err
+}
+
 // nothingOwed reads what is owed, and refuses the retirement unless it is
-// nothing. Nothing may come between it and the delete. begun says that an
-// earlier run may have sent the delete already: when the service then says
-// nothing at all of this member's threads, the membership may have ended, and
-// the retirement goes on, with no facts of this read.
-func (r *retirement) nothingOwed(begun bool) (*lookFacts, error) {
+// nothing. Nothing may come between it and the delete.
+func (r *retirement) nothingOwed() (*lookFacts, error) {
 	// The person's unread messages are read first: what comes after this read
 	// is seen by the next one, or is new to the last look.
 	ctx, cancel := context.WithTimeout(r.ctx, owedWithin)
@@ -142,7 +175,7 @@ func (r *retirement) nothingOwed(begun bool) (*lookFacts, error) {
 		facts.Unread = append(facts.Unread, message.MessageID)
 	}
 	var answer threadsOwed
-	if err != nil && !begun {
+	if err != nil {
 		answer = newThreadsOwed(r.condition.not)
 		answer.NotKnown = append(answer.NotKnown, untoldThing{Kind: owedMessage, Why: "the unread mail could not be read: " + untoldWhy(err)})
 		answer = answer.ended(ctx)
@@ -158,8 +191,6 @@ func (r *retirement) nothingOwed(begun bool) (*lookFacts, error) {
 		return facts, nil
 	case answer.Answer == somethingDue:
 		return nil, r.notNow(exitThreadsOwed, retireOwed, answer, "nothing was ended: something is owed in the threads with the person")
-	case begun && len(answer.Threads) == 0:
-		return nil, nil
 	}
 	return nil, r.notNow(exitThreadsNotKnown, retireOwedNotKnown, answer, "nothing was ended: what is owed in the threads with the person is not known")
 }
@@ -247,7 +278,7 @@ func (r *retirement) look(facts *lookFacts) *lastLook {
 	return look
 }
 
-// afterLook is the end of a confirmed retirement with the condition.
+// afterLook is the end of a confirmed retirement that began with the condition.
 func (r *retirement) afterLook(out workspaceRetireOutput) (workspaceRetireOutput, error) {
 	out.LastLook = r.look(r.facts)
 	switch {

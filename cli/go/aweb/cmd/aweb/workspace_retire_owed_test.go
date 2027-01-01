@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,9 +82,8 @@ func TestUnreadOfPerson(t *testing.T) {
 	}
 }
 
-// What the read before the delete says, for a retirement that begins and for one
-// that goes on: only "nothing is owed" lets it end the membership, and one that
-// goes on also ends when the service says nothing of this member at all.
+// What the read before the delete says: only "nothing is owed" lets the
+// retirement end the membership.
 func TestNothingOwedBeforeTheEnd(t *testing.T) {
 	down := func(path string) func(w *owedWorld, t *testing.T) {
 		return func(w *owedWorld, t *testing.T) {
@@ -99,22 +99,16 @@ func TestNothingOwedBeforeTheEnd(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		make  func(w *owedWorld, t *testing.T)
-		not   []string
-		begun bool
-		exit  int
-		facts bool
+		make func(w *owedWorld, t *testing.T)
+		not  []string
+		exit int
 	}{
-		"nothing is owed":                          {facts: true},
-		"a message waits":                          {make: func(w *owedWorld, t *testing.T) { w.writes(t, 1, 1) }, exit: exitThreadsOwed},
-		"a question is open":                       {make: func(w *owedWorld, t *testing.T) { w.asks(t, 1, 1) }, not: []string{owedAgent, owedThread, owedTask}, exit: exitThreadsOwed},
-		"the inbox cannot be read":                 {make: down("/v1/messages/inbox"), exit: exitThreadsNotKnown},
-		"the threads cannot be read":               {make: down("/v1/conversations"), exit: exitThreadsNotKnown},
-		"a thread cannot be read":                  {make: down("/v1/messages/conversations/"), exit: exitThreadsNotKnown},
-		"it goes on: nothing is owed":              {begun: true, facts: true},
-		"it goes on: a message waits":              {begun: true, make: func(w *owedWorld, t *testing.T) { w.writes(t, 1, 1) }, exit: exitThreadsOwed},
-		"it goes on: a thread cannot be read":      {begun: true, make: down("/v1/messages/conversations/"), exit: exitThreadsNotKnown},
-		"it goes on: the service takes no request": {begun: true, make: down("/v1/")},
+		"nothing is owed":            {},
+		"a message waits":            {make: func(w *owedWorld, t *testing.T) { w.writes(t, 1, 1) }, exit: exitThreadsOwed},
+		"a question is open":         {make: func(w *owedWorld, t *testing.T) { w.asks(t, 1, 1) }, not: []string{owedAgent, owedThread, owedTask}, exit: exitThreadsOwed},
+		"the inbox cannot be read":   {make: down("/v1/messages/inbox"), exit: exitThreadsNotKnown},
+		"the threads cannot be read": {make: down("/v1/conversations"), exit: exitThreadsNotKnown},
+		"a thread cannot be read":    {make: down("/v1/messages/conversations/"), exit: exitThreadsNotKnown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newOwedWorld(t)
@@ -124,10 +118,10 @@ func TestNothingOwedBeforeTheEnd(t *testing.T) {
 				tc.make(w, t)
 			}
 			r := &retirement{ctx: t.Context(), home: w.home, reader: w.messaging(w.home), condition: &retireCondition{not: tc.not}, release: retireRelease{Effect: "retire_member"}}
-			facts, err := r.nothingOwed(tc.begun)
+			facts, err := r.nothingOwed()
 			var refused *refusal
 			if errors.As(err, &refused); tc.exit == 0 {
-				if err != nil || (facts != nil) != tc.facts || facts != nil && facts.PersonID != w.person {
+				if err != nil || facts == nil || facts.PersonID != w.person {
 					t.Fatalf("%+v, %v", facts, err)
 				}
 				return
@@ -139,6 +133,45 @@ func TestNothingOwedBeforeTheEnd(t *testing.T) {
 			release, _ := refused.fields["release"].(*retireRelease)
 			if release == nil || release.Outcome != "refused" || release.Code != refused.code || map[string]int{somethingDue: exitThreadsOwed, owedNotKnown: exitThreadsNotKnown}[answer.Answer] != tc.exit {
 				t.Fatalf("the refusal says %+v %+v", refused, release)
+			}
+		})
+	}
+}
+
+// A retirement that goes on sends its delete again with no read only when the
+// service refuses this member. A service that fails for a moment says nothing of
+// it: a message of the person may wait.
+func TestStillMember(t *testing.T) {
+	answers := func(status int, header string) http.HandlerFunc {
+		return func(out http.ResponseWriter, _ *http.Request) {
+			if header != "" {
+				out.Header().Set("Cf-Mitigated", header)
+			}
+			http.Error(out, `{"detail":"no"}`, status)
+		}
+	}
+	for name, tc := range map[string]struct {
+		answer      http.HandlerFunc
+		member, err bool
+	}{
+		"it answers":                  {member: true},
+		"it refuses the member":       {answer: answers(http.StatusForbidden, "")},
+		"something before it refuses": {answer: answers(http.StatusForbidden, "challenge"), err: true},
+		"500":                         {answer: answers(http.StatusInternalServerError, ""), err: true},
+		"503":                         {answer: answers(http.StatusServiceUnavailable, ""), err: true},
+		"429":                         {answer: answers(http.StatusTooManyRequests, ""), err: true},
+		"401":                         {answer: answers(http.StatusUnauthorized, ""), err: true},
+		"it closes the connection":    {answer: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOwedWorld(t)
+			w.inboxOf(t)
+			if tc.answer != nil {
+				w.behind(t, func(http.Handler) http.HandlerFunc { return tc.answer })
+			}
+			r := &retirement{ctx: t.Context(), home: w.home, reader: w.messaging(w.home)}
+			if member, err := r.stillMember(); member != tc.member || (err != nil) != tc.err {
+				t.Fatalf("a member: %v, %v", member, err)
 			}
 		})
 	}
@@ -181,7 +214,10 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 	type seat struct {
 		mail    func(...string) commandRun
 		retire  func(exit int, args ...string) map[string]any
+		plain   func(exit int) map[string]any
 		receipt func() bool
+		// with is a retirement whose reads go to the service at url.
+		with func(url string) error
 	}
 	newSeat := func(t *testing.T, name string) seat {
 		t.Helper()
@@ -198,21 +234,32 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 			t.Fatal(err)
 		}
 		workspace := signed.Workspace.Membership(h.w.op.teamID).WorkspaceID
+		run := func(exit int, args ...string) map[string]any {
+			t.Helper()
+			run := runCommandLine(t, resolver, home.Root, append([]string{"workspace", "delete", workspace, "--retire-member", "--expect-certificate", signed.Certificate.CertificateID}, args...)...)
+			var answer map[string]any
+			if err := json.Unmarshal(run.stdout, &answer); err != nil || run.exit != exit {
+				t.Fatalf("exit %d, %v; want %d: %s %s", run.exit, err, exit, run.stdout, run.stderr)
+			}
+			t.Logf("exit %d: %s", run.exit, run.stdout)
+			return answer
+		}
 		return seat{mail: mail,
+			with: func(url string) error {
+				_, err := retireWorkspace(ctx, home, workspace, signed.Certificate.CertificateID, resolver, retirementAuthority{}, &retireCondition{open: func(context.Context) (messaging, error) {
+					client, err := awid.NewWithIdentity(url, signed.SigningKey, signed.Certificate.MemberDIDKey)
+					return messaging{Client: &aweb.Client{Client: client}, Home: home}, err
+				}})
+				return err
+			},
 			receipt: func() bool {
 				_, err := os.Stat(filepath.Join(home.Root, "retirements", strings.ToLower(workspace)+".json"))
 				return err == nil
 			},
+			plain: func(exit int) map[string]any { t.Helper(); return run(exit) },
 			retire: func(exit int, args ...string) map[string]any {
 				t.Helper()
-				run := runCommandLine(t, resolver, home.Root, append([]string{"workspace", "delete", workspace, "--retire-member", "--expect-certificate", signed.Certificate.CertificateID,
-					"--only-if-nothing-owed", "--not", "agent", "--not", "thread", "--not", "task"}, args...)...)
-				var answer map[string]any
-				if err := json.Unmarshal(run.stdout, &answer); err != nil || run.exit != exit {
-					t.Fatalf("exit %d, %v; want %d: %s %s", run.exit, err, exit, run.stdout, run.stderr)
-				}
-				t.Logf("exit %d: %s", run.exit, run.stdout)
-				return answer
+				return run(exit, append([]string{"--only-if-nothing-owed", "--not", "agent", "--not", "thread", "--not", "task"}, args...)...)
 			}}
 	}
 	// late are the messages of the last look, and whether it was made.
@@ -228,6 +275,11 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 		}
 		made, _ = look["made"].(bool)
 		return ids, made
+	}
+	// untouched is the word that nothing was ended.
+	untouched := func(answer map[string]any) bool {
+		said, _ := answer["release"].(map[string]any)["nothing_ended"].(bool)
+		return said
 	}
 	// toAgent is a mail of the person in the thread of the agent's first mail.
 	toAgent := func(thread, words string) commandRun {
@@ -246,7 +298,7 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 		thread := answered(t, s)
 		question := s.mail("ask", "--conversation-id", thread, "--choice", "Yes", "--body", "Go?").thread(t).MessageID
 		answer := s.retire(exitThreadsOwed)
-		if code := answer["error"].(map[string]any)["code"]; code != retireOwed || answer["owed"].(map[string]any)["answer"] != somethingDue || s.receipt() {
+		if code := answer["error"].(map[string]any)["code"]; code != retireOwed || answer["owed"].(map[string]any)["answer"] != somethingDue || !untouched(answer) || s.receipt() {
 			t.Fatalf("%v, with a receipt: %v", answer, s.receipt())
 		}
 		// Nothing was ended: the agent still speaks.
@@ -282,12 +334,31 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 		retireDeleteWorkspace = func(context.Context, *aweb.Client, string) (*aweb.DeleteWorkspaceResponse, error) {
 			return nil, errors.New("connection reset")
 		}
-		s.retire(1)
-		retireDeleteWorkspace = deleteWorkspace
-		theirs := toAgent(thread, "One more thing.").thread(t).MessageID
-		if s.retire(exitThreadsOwed); s.receipt() {
-			t.Fatal("a refused retirement keeps its receipt")
+		if untouched(s.retire(1)) {
+			t.Fatal("a delete that was sent, and whose answer did not come, ended nothing for certain")
 		}
+		theirs := toAgent(thread, "One more thing.").thread(t).MessageID
+		// The service fails for a moment: whether the delete came is not known, so
+		// none is sent, and the receipt stays for the next run.
+		retireDeleteWorkspace = func(context.Context, *aweb.Client, string) (*aweb.DeleteWorkspaceResponse, error) {
+			t.Error("a delete was sent while a message waits")
+			return nil, errors.New("not sent")
+		}
+		failing := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+			http.Error(out, "no", http.StatusServiceUnavailable)
+		}))
+		defer failing.Close()
+		var unconfirmed *refusal
+		if err := s.with(failing.URL); !errors.As(err, &unconfirmed) || unconfirmed.exit != 1 || !s.receipt() {
+			t.Fatalf("%v, with a receipt: %v", err, s.receipt())
+		}
+		if release := unconfirmed.release.(*retireRelease); release.Outcome != "unknown" || release.NothingEnded {
+			t.Fatalf("%+v", release)
+		}
+		if answer := s.retire(exitThreadsOwed); !untouched(answer) || s.receipt() {
+			t.Fatalf("a refused retirement keeps its receipt, or does not say that nothing ended: %v", answer)
+		}
+		retireDeleteWorkspace = deleteWorkspace
 		s.mail("reply", theirs, "--body", "Done.").thread(t)
 		s.retire(0)
 	})
@@ -304,8 +375,32 @@ func TestWorkspaceRetireOnlyIfNothingOwedOnTheService(t *testing.T) {
 		}
 		s.retire(1)
 		retireDeleteWorkspace = deleteWorkspace
-		if ids, made := late(s.retire(exitRetiredUnread)); !made || !slices.Equal(ids, []string{message}) {
-			t.Fatalf("the last look: %v %v; want %s", ids, made, message)
+		// A run with no condition finishes it, and says what came all the same.
+		for _, answer := range []map[string]any{s.plain(exitRetiredUnread), s.retire(exitRetiredUnread)} {
+			if ids, made := late(answer); !made || !slices.Equal(ids, []string{message}) {
+				t.Fatalf("the last look: %v %v; want %s", ids, made, message)
+			}
 		}
 	})
+
+	t.Run("the registry gives no answer before the delete", func(t *testing.T) {
+		s := newSeat(t, "registry")
+		answered(t, s)
+		down := resolver
+		resolver = nobodyAnswers{}
+		answer := s.retire(2)
+		if resolver = down; !untouched(answer) || s.receipt() {
+			t.Fatalf("%v, with a receipt: %v", answer, s.receipt())
+		}
+		if _, said := s.plain(0)["last_look"]; said {
+			t.Fatal("a retirement with no condition made a last look")
+		}
+	})
+}
+
+// nobodyAnswers is a resolver of names that gives no answer.
+type nobodyAnswers struct{}
+
+func (nobodyAnswers) LookupTXT(context.Context, string) ([]string, error) {
+	return nil, errors.New("no answer")
 }

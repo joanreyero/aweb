@@ -74,6 +74,11 @@ type retireRelease struct {
 	Outcome  string         `json:"outcome"`
 	Code     string         `json:"code"`
 	NextStep string         `json:"next_step"`
+	// NothingEnded says for certain, of a retirement with
+	// --only-if-nothing-owed that failed, that neither it nor an earlier one
+	// ended anything. An outcome "refused" alone does not say it: an earlier
+	// run may have sent the delete.
+	NothingEnded bool `json:"nothing_ended,omitempty"`
 }
 
 type workspaceRetireOutput struct {
@@ -83,7 +88,7 @@ type workspaceRetireOutput struct {
 	// membership was ended, and the workspace released, without it.
 	MemberKeyGone bool `json:"member_key_gone,omitempty"`
 	// LastLook is what came for the agent while its membership ended, of a
-	// retirement with --only-if-nothing-owed.
+	// retirement that began with --only-if-nothing-owed.
 	LastLook *lastLook `json:"last_look,omitempty"`
 }
 
@@ -220,8 +225,11 @@ type retirement struct {
 	receiptPath, lockPath string
 	// keyGone is that the member's own key is lost (loadMember).
 	keyGone bool
+	// untouched is that nothing was sent that ends anything, by this run or by
+	// an earlier one.
+	untouched bool
 	// condition is --only-if-nothing-owed, or nil; reader reads for it, and
-	// facts is what its read left for the last look.
+	// facts is what its read, or that of an earlier run, left for the last look.
 	condition *retireCondition
 	reader    messaging
 	facts     *lookFacts
@@ -287,15 +295,21 @@ func retireWorkspace(ctx context.Context, home standinghome.Home, workspaceID, e
 	case !errors.Is(err, os.ErrNotExist):
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "the retirement receipt: %v", err)
 	}
+	r.untouched = true
 	return r.ended(r.fresh())
 }
 
-// ended adds to the answer of a run what both of its ways say at their end.
+// ended adds to the answer of a run what both of its ways say at their end. The
+// last look is made for each retirement that has the facts for it: one that
+// began with the condition can be finished without it.
 func (r *retirement) ended(out workspaceRetireOutput, err error) (workspaceRetireOutput, error) {
 	r.reader.Close()
 	out.MemberKeyGone = r.keyGone
-	if err != nil || r.condition == nil {
-		return out, err
+	if err != nil {
+		return out, r.sayUntouched(err)
+	}
+	if r.condition == nil && r.facts == nil {
+		return out, nil
 	}
 	return r.afterLook(out)
 }
@@ -476,10 +490,12 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	}
 	lock, err := awconfig.TryLockExclusive(r.lockPath)
 	if err != nil {
+		r.untouched = false
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "lock retirement receipt: %v; let the active retirement finish, then retry", err)
 	}
 	defer lock.Close()
 	if _, err := os.Lstat(r.receiptPath); !errors.Is(err, os.ErrNotExist) {
+		r.untouched = false
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "another retirement of workspace %s began meanwhile; rerun to resume it", r.workspaceID)
 	}
 	receipt := retirementReceipt{
@@ -489,7 +505,7 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 		MemberRevoked: r.keyGone,
 	}
 	if r.condition != nil {
-		if r.facts, err = r.nothingOwed(false); err != nil {
+		if r.facts, err = r.nothingOwed(); err != nil {
 			return workspaceRetireOutput{}, err
 		}
 		receipt.Look = r.facts
@@ -497,6 +513,7 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save the prepared retirement receipt: %v", err)
 	}
+	r.untouched = false
 	if r.keyGone {
 		return r.releaseRevoked(registry, signed.Base, receipt)
 	}
@@ -560,14 +577,23 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 			if r.reader, err = r.condition.open(r.ctx); err != nil {
 				return workspaceRetireOutput{}, r.unconfirmed("workspace_cleanup_incomplete", "workspace cleanup is not confirmed, and what is owed could not be read: %v", err)
 			}
-			facts, err := r.nothingOwed(true)
+			member, err := r.stillMember()
 			if err != nil {
-				// The service still answers this member: no delete came to it.
-				_ = os.Remove(r.receiptPath)
-				return workspaceRetireOutput{}, err
+				return workspaceRetireOutput{}, r.unconfirmed("workspace_cleanup_incomplete", "workspace cleanup is not confirmed, and whether it came to the service could not be read: %v", err)
 			}
-			if facts != nil {
+			if member {
+				// No delete came to the service: this is as a retirement that begins.
+				r.untouched = true
+				facts, err := r.nothingOwed()
+				if err != nil {
+					_ = os.Remove(r.receiptPath)
+					return workspaceRetireOutput{}, err
+				}
 				receipt.Look, r.facts = facts, facts
+				if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
+					return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save the prepared retirement receipt: %v", err)
+				}
+				r.untouched = false
 			}
 		}
 		if receipt, err = r.cleanup(client, receipt); errors.Is(err, errMemberRevoked) {
