@@ -13,9 +13,10 @@ export const SID = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff";
 
 /** A deployment with the soul `dev` (`soul`: more of its soul.yaml) and the launch setting `stream`.
  *  `asked`: shell lines that the program runs, and ends, when it is asked something (`-p`).
+ *  `capabilities`: what `dev` has beside the core (v2Deployment's).
  *  The file `dies`: a program ends in its first second when one of its arguments holds the file's text. */
-export function streamAgents(t, { soul = {}, setting = {}, asked = "exit 1" } = {}) {
-  const fx = v2Deployment({ t, souls: { dev: { soul: { work: "directory", capabilities: { "oats.core": { from: "here" } }, ...soul }, agents: "# Dev\n" } }, capabilities: briefingCore() });
+export function streamAgents(t, { soul = {}, setting = {}, asked = "exit 1", capabilities = {} } = {}) {
+  const fx = v2Deployment({ t, souls: { dev: { soul: { work: "directory", capabilities: Object.fromEntries(["oats.core", ...Object.keys(capabilities)].map((id) => [id, { from: "here" }])), ...soul }, agents: "# Dev\n" } }, capabilities: { ...briefingCore(), ...capabilities } });
   const program = join(fx.env.PATH.split(":")[0], "claude-stream"), dies = join(fx.base, "dies"), names = [];
   const idle = { api: 1, notices: true, pid: 1, turn: { running: false, since: "2026-01-01T10:00:00.000Z" }, waits: { background: 0, timers: 0, wakeAt: null } };
   // Each start is a line of the home's own log: its pid, its arguments, and its prompt in brackets.

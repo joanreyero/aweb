@@ -12356,7 +12356,7 @@ function retireSteps(root, name, o, found, at) {
   const beforeHooks = () => `${gone ? `${goneSaid()}Nothing` : "No retire hook has run and nothing"} was deleted: ${soFar("its home and work are kept")}`;
   // What a refusal after the hooks tells the operator about the retire so far.
   const hooksSaid = () => at.hooksStarted ? "The retire hooks have run" : "No retire hook was run";
-  const afterHooks = () => `${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
+  const afterHooks = () => `${goneSaid()}${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
   at.phase = "before-hooks";
   at.said = beforeHooks;
   let childrenStopped;
@@ -12538,7 +12538,7 @@ function retireSteps(root, name, o, found, at) {
     // From the call on the hooks count as run: one that fails part-way has started some.
     at.phase = "after-hooks";
     at.hooksStarted = true;
-    at.said = () => `The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
+    at.said = () => `${goneSaid()}The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
     if (ended.length) recordEnded();
     hookResults = runHooks("retire", { onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); } });
     recordWarnings(hookResults);
