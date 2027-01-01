@@ -531,7 +531,7 @@ func TestFormatThreadsOwed(t *testing.T) {
 	answer := threadsOwed{Answer: nothingOwed, NotCounted: []string{owedTask, owedPoint}, Threads: []threadOwed{
 		{ConversationID: "c1", Title: "Fix\x1b the count", LastMessageAt: "2026-12-19T10:00:00.5Z", Answer: nothingOwed, NotCounted: []owedThing{{Kind: owedTask, ID: "task-1"}}},
 		{ConversationID: "c2", LastMessageAt: "2026-12-19T11:00:00Z", Answer: nothingOwed}}}
-	want := `Nothing is owed, but this was not counted: task (in 1 thread), point (in 0 threads).
+	want := `Nothing is owed; not counted: task (in 1 thread), point (in 0 threads).
 
 Fix\x1b the count
   Conversation ID: c1
@@ -562,7 +562,7 @@ The count
 	if got := formatThreadsOwed(answer); got != want {
 		t.Errorf("owed:\n%s\nwant:\n%s", got, want)
 	}
-	if got := formatThreadsOwed(threadsOwed{Answer: owedNotKnown}); strings.Contains(got, "Nothing") || strings.Contains(got, "no thread") {
+	if got := formatThreadsOwed(threadsOwed{Answer: owedNotKnown}); got != "It is not known whether anything is owed.\n" {
 		t.Errorf("not known: %s", got)
 	}
 	if got := formatThreadsOwed(threadsOwed{Answer: nothingOwed}); got != "Nothing is owed.\nThere is no thread with the person that they did not archive.\n" {
@@ -704,4 +704,83 @@ func TestThreadsOwedReadsAnUnchangedThreadOneTime(t *testing.T) {
 	w.home = agentSeat(t, leadRecord())
 	w.card(t, w.home, 1)
 	whole("after the first card of the oldest thread", 2)
+}
+
+// On the real service, as a script runs it: from outside the agent's home, one
+// answer for all its threads, with its exit code. It marks nothing read.
+func TestThreadsOwedOnTheService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	h := newHelperWorld(t, ctx)
+	person := h.w.person.Person.StableID
+	seat, lead := h.newSeat("lead")
+	o := newCoordinatorsOrg(t, "")
+	o.answer(t, "rows", []any{})
+	record := leadRecord()
+	record["instance"], record["topLevelThreads"] = "lead", true
+	record["workspace"] = map[string]any{"deployment": o.folder}
+	writeAgentRecord(t, seat.Root, record)
+	o.nameTaskReader(t, taskReaderScript(t, taskGoesOn))
+	resolver := h.w.op.stack.TXTResolver()
+
+	work := lead("send", "--to-did", person, "--subject", "Fix the count", "--task", "task-1", "--body", "I start.").thread(t).ConversationID
+	first := lead("show", "--conversation-id", work).thread(t).Messages[0]
+	review := lead("send", "--to-did", person, "--subject", "The review", "--parent", work, "--body", "It starts.").thread(t).ConversationID
+	question := lead("ask", "--conversation-id", review, "--choice", "Yes", "--body", "Is it right?").thread(t).MessageID
+	theirs := h.person("send", "--to-did", firstNonEmpty(first.FromStableID, first.FromDID), "--subject", "The list", "--body", "Is the list right?").thread(t)
+	archived := lead("send", "--to-did", person, "--subject", "An old matter", "--body", "It is done.").thread(t).ConversationID
+	h.person("resolve", archived).thread(t)
+
+	// each is what the answer says of each thread, and compares it with the card
+	// of that thread.
+	owed := func(when string, exit int, want map[string]string, args ...string) {
+		t.Helper()
+		run := runCommandLine(t, resolver, seat.Root, append([]string{"thread", "owed", "--within", "2m"}, args...)...)
+		var answer threadsOwed
+		if err := json.Unmarshal(run.stdout, &answer); err != nil || run.exit != exit {
+			t.Fatalf("%s: exit %d, %v: %s %s; want exit %d", when, run.exit, err, run.stdout, run.stderr, exit)
+		}
+		got := map[string]string{}
+		for _, thread := range answer.Threads {
+			got[thread.ConversationID] = debtsSaid(append(slices.Clone(thread.Owed), thread.NotCounted...), thread.NotKnown)
+			if len(args) > 0 {
+				continue
+			}
+			var card threadCard
+			if shown := runCommandLine(t, resolver, seat.Root, "thread", "card", "--conversation-id", thread.ConversationID); shown.exit != 0 || json.Unmarshal(shown.stdout, &card) != nil {
+				t.Fatalf("%s: the card: %s %s", when, shown.stdout, shown.stderr)
+			}
+			if said := debtsSaid(card.Owed, card.CannotTell); said != debtsSaid(thread.Owed, nil) {
+				t.Errorf("%s: %s owes %q; its card says %q", when, thread.Title, got[thread.ConversationID], said)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v; want %v", when, got, want)
+		}
+		previous := teamServiceResolver
+		teamServiceResolver = resolver
+		defer func() { teamServiceResolver = previous }()
+		var out, errOut bytes.Buffer
+		code := runCLI(append([]string{"--identity-home", seat.Root, "thread", "owed", "--within", "2m"}, args...), &out, &errOut)
+		t.Logf("%s:\n$ aweb --identity-home <seat> thread owed %s\n%s%sexit %d", when, strings.Join(args, " "), out.String(), errOut.String(), code)
+	}
+
+	owed("a Task, a question in a thread under it, and a message of the person", exitThreadsOwed,
+		map[string]string{work: "task task-1, thread " + review, review: "question " + question, theirs.ConversationID: "message " + theirs.MessageID})
+	if mails := lead("show", "--conversation-id", theirs.ConversationID).thread(t).Messages; len(mails) != 1 || mails[0].ReadAt != nil {
+		t.Fatalf("the read changed the person's thread: %+v", mails)
+	}
+
+	lead("withdraw", question).thread(t)
+	lead("reply", theirs.MessageID, "--body", "It is.").thread(t)
+	owed("only the Task is left", exitThreadsOwed, map[string]string{work: "task task-1", review: "", theirs.ConversationID: ""})
+	owed("only the Task is left, and it is left out", 0, map[string]string{work: "task task-1", review: "", theirs.ConversationID: ""}, "--not", "task")
+
+	tied := row("dev", "stopped")
+	tied["forThread"] = map[string]any{"conversationId": work, "opensThread": true}
+	o.answer(t, "rows", []any{tied})
+	owed("an agent with a thread of its own stopped", exitThreadsNotKnown, map[string]string{work: "task task-1, ?thread", review: "", theirs.ConversationID: ""}, "--not", "task")
+	o.answer(t, "rows", []any{})
+	o.nameTaskReader(t, taskReaderScript(t, strings.Replace(taskGoesOn, "in_progress", "done", 1)))
+	owed("all is done", 0, map[string]string{work: "", review: "", theirs.ConversationID: ""})
 }

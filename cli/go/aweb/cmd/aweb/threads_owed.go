@@ -127,7 +127,7 @@ func newThreadOwedCommand() *cobra.Command {
 				return reportThreadsOwed(cmd, newThreadsOwed(not).ended(ctx))
 			}
 			defer c.Close()
-			if self := c.identity(); c.person != nil || self.id() != "" && self.is(threadIdentity{stableID: c.threadPersonID(ctx)}) {
+			if self, person := c.identity(), c.threadPersonID(ctx); c.person != nil || person != "" && (self.stableID == person || self.did == person) {
 				return usage("this is a person's identity: thread owed is for an agent's, --identity-home <the agent's seat>")
 			}
 			return reportThreadsOwed(cmd, readThreadsOwed(ctx, c, not))
@@ -424,7 +424,7 @@ func (t *threadTree) threadsOfAgents(thread *countedThread) []untoldThing {
 func formatThreadsOwed(v any) string {
 	answer := v.(threadsOwed)
 	var text strings.Builder
-	text.WriteString(map[string]string{nothingOwed: "Nothing is owed", somethingDue: "Something is owed", owedNotKnown: "Not known: what is owed could not be read whole"}[answer.Answer])
+	text.WriteString(map[string]string{nothingOwed: "Nothing is owed", somethingDue: "Something is owed", owedNotKnown: "It is not known whether anything is owed"}[answer.Answer])
 	if len(answer.NotCounted) > 0 {
 		var left []string
 		for _, kind := range answer.NotCounted {
@@ -436,7 +436,7 @@ func formatThreadsOwed(v any) string {
 			}
 			left = append(left, fmt.Sprintf("%s (in %d %s)", kind, there, plural(there, "thread", "threads")))
 		}
-		text.WriteString(", but this was not counted: " + strings.Join(left, ", "))
+		text.WriteString("; not counted: " + strings.Join(left, ", "))
 	}
 	text.WriteString(".\n")
 	for _, untold := range answer.NotKnown {
