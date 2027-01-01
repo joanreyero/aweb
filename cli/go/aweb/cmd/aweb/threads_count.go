@@ -24,7 +24,10 @@ const workingHolds = 3 * time.Minute
 type countedThread struct {
 	id, title, parent string
 	// began is when its first mail was sent.
-	began    time.Time
+	began time.Time
+	// said is the time of its newest mail that is no line, as the service gave
+	// it, or "" when each of its mails is a line.
+	said     string
 	resolved bool
 	question string
 	task     string
@@ -202,6 +205,9 @@ func countedThreadOf(id, title string, rows []awid.InboxMessage, state threadSta
 	if open := state.open(); open != nil {
 		thread.question = open.MessageID
 	}
+	if said := filterVisibleMessages(rows, threadLines(person, state.partyPair(), reader)); len(said) > 0 {
+		thread.said = said[len(said)-1].CreatedAt
+	}
 	return thread
 }
 
@@ -216,6 +222,22 @@ type threadTree struct {
 	agentsErr error
 	self      string
 	tasks     map[string]cardTask
+	// leftOut are the kinds that the reader asked not to count
+	// (readThreadsOwed). A card has none.
+	leftOut map[string]bool
+}
+
+// split parts owed in what counts and what the reader left out.
+func (t *threadTree) split(owed []owedThing) (counted, not []owedThing) {
+	counted, not = []owedThing{}, []owedThing{}
+	for _, thing := range owed {
+		if t.leftOut[thing.Kind] {
+			not = append(not, thing)
+		} else {
+			counted = append(counted, thing)
+		}
+	}
+	return counted, not
 }
 
 // under are the threads right under id.
@@ -272,6 +294,9 @@ func (t *threadTree) cardTask(thread *countedThread) *cardTask {
 //
 // Nothing is owed in a thread that moved, nor in one that the person archived.
 // A dropped line changes nothing. A read that failed is never nothing owed.
+//
+// A kind that the reader left out is in the answer all the same (split), but a
+// thread under it that only such a kind holds open counts as closed.
 func (t *threadTree) debts(thread *countedThread) ([]owedThing, []untoldThing) {
 	return t.debtsBelow(thread, map[string]bool{})
 }
@@ -300,6 +325,8 @@ func (t *threadTree) debtsBelow(thread *countedThread, above map[string]bool) ([
 		for _, point := range thread.points {
 			owed = append(owed, owedThing{Kind: owedPoint, Name: point})
 		}
+	case task.Read == taskLeftOut:
+		owed = append(owed, owedThing{Kind: owedTask, ID: thread.task})
 	case task.Read != taskRead:
 		untold = append(untold, untoldThing{Kind: owedTask, Why: task.why})
 	case *task.State == taskInProgress:
@@ -318,7 +345,9 @@ func (t *threadTree) debtsBelow(thread *countedThread, above map[string]bool) ([
 		if above[child.id] {
 			continue
 		}
-		switch open := opens(t.debtsBelow(child, above)); {
+		below, unknown := t.debtsBelow(child, above)
+		below, _ = t.split(below)
+		switch open := opens(below, unknown); {
 		case open == nil:
 			untold = append(untold, untoldThing{Kind: owedThread, Why: "whether the thread under it, " + child.title + " (" + child.id + "), is open is not known now"})
 		case *open:

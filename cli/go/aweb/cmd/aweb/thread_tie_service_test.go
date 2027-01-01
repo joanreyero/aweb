@@ -68,9 +68,7 @@ func TestThreadTieOnTheService(t *testing.T) {
 		if deployment != "/org" {
 			t.Errorf("read the agents of %q; want /org", deployment)
 		}
-		return []statusRow{{Instance: "writer-fix", LiveState: state, ForThread: &struct {
-			ConversationID string `json:"conversationId"`
-		}{resolved}}}, nil
+		return []statusRow{{Instance: "writer-fix", LiveState: state, ForThread: &rowTie{ConversationID: resolved}}}, nil
 	}
 	refused := lead("resolve", resolved)
 	refused.refused(t, codeOpenAgents)

@@ -26,6 +26,9 @@ const (
 	taskNotFound  = "not_found"
 	taskReadFails = "failed"
 	taskElsewhere = "elsewhere"
+	// taskLeftOut: the reader asked not to count it (readThreadsOwed). No card
+	// has it.
+	taskLeftOut = "left_out"
 )
 
 // The kinds of what is owed in a thread, and of what could not be told.
@@ -208,6 +211,12 @@ type cardReads struct {
 // startCardReads starts the reads of the organisation of c's agent, that of
 // its newest threads, and that of the person, whom c then knows.
 func startCardReads(ctx context.Context, c messaging) cardReads {
+	return startReads(ctx, c, true)
+}
+
+// startReads is startCardReads, and reads the agents only when withAgents:
+// without, there are none.
+func startReads(ctx context.Context, c messaging, withAgents bool) cardReads {
 	record, recordErr := agentRecordOf(c.Home)
 	folder, folderErr := cardFolder(record, recordErr)
 	reads := cardReads{
@@ -218,15 +227,18 @@ func startCardReads(ctx context.Context, c messaging) cardReads {
 			}
 			return organisationOf(ctx, folder)
 		}),
-		agents: started(ctx, func() ([]statusRow, error) {
+		agents: func() ([]statusRow, error) { return nil, nil },
+		newest: started(ctx, func() (*awid.ConversationsResponse, error) {
+			return listMailThreadRows(ctx, c, childPageSize, "")
+		}),
+	}
+	if withAgents {
+		reads.agents = started(ctx, func() ([]statusRow, error) {
 			if folderErr != nil {
 				return nil, folderErr
 			}
 			return agentsNow(ctx, folder)
-		}),
-		newest: started(ctx, func() (*awid.ConversationsResponse, error) {
-			return listMailThreadRows(ctx, c, childPageSize, "")
-		}),
+		})
 	}
 	if record != nil {
 		reads.self = record.Instance

@@ -22,20 +22,9 @@ func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, per
 	counts := newThreadCounts(c, person, root.id, root.parent)
 	defer counts.save()
 	self := c.identity().id()
-	threads, untold := threadsUnder(root, counts.noted(func(cursor string) (*awid.ConversationsResponse, error) {
-		if cursor != "" {
-			return listMailThreads(ctx, c, childPageSize, cursor)
-		}
-		page, err := newest()
-		if err == nil {
-			readEncryptedThreadTitles(ctx, c, page)
-		}
-		return page, err
-	}), func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+	threads, untold := threadsUnder(root, counts.pages(ctx, newest), func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 		if withPerson {
-			theirs := *page
-			theirs.Conversations = slices.DeleteFunc(slices.Clone(page.Conversations), func(row awid.ConversationItem) bool { return withoutPerson(row, person, self) })
-			page = &theirs
+			page = rowsWithPerson(page, person, self)
 		}
 		return counts.count(ctx, page)
 	}, func(item mailThreadItem) *countedThread {

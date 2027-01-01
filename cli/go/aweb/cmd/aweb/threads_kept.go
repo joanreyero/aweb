@@ -88,6 +88,7 @@ type keptThread struct {
 	WithPerson bool       `json:"with_person,omitempty"`
 	Parent     string     `json:"parent,omitempty"`
 	Began      time.Time  `json:"began"`
+	Said       string     `json:"said,omitempty"`
 	Resolved   bool       `json:"resolved,omitempty"`
 	Archived   bool       `json:"archived,omitempty"`
 	Question   string     `json:"question,omitempty"`
@@ -97,7 +98,7 @@ type keptThread struct {
 }
 
 func (k keptThread) counted(id, title string) *countedThread {
-	return &countedThread{id: id, title: title, parent: k.Parent, began: k.Began, resolved: k.Resolved, question: k.Question, task: k.Task, points: make([]string, k.Points),
+	return &countedThread{id: id, title: title, parent: k.Parent, began: k.Began, said: k.Said, resolved: k.Resolved, question: k.Question, task: k.Task, points: make([]string, k.Points),
 		personSide: personSide{escape: movedLine(k.MovedTo), archived: k.Archived}}
 }
 
@@ -134,7 +135,7 @@ func keepThread(item mailThreadItem, readAt time.Time) (kept keptThread, ok bool
 		return keptThread{}, false
 	}
 	thread = countedUnder(*thread)
-	kept = keptThread{Row: markOf(item.ConversationItem), ReadAt: readAt, WithPerson: item.withPerson, Parent: thread.parent, Began: thread.began, Resolved: thread.resolved,
+	kept = keptThread{Row: markOf(item.ConversationItem), ReadAt: readAt, WithPerson: item.withPerson, Parent: thread.parent, Began: thread.began, Said: thread.said, Resolved: thread.resolved,
 		Archived: thread.archived, Question: thread.question, Task: thread.task, Points: len(thread.points), MovedTo: thread.movedTo()}
 	return kept, kept.sound() && reflect.DeepEqual(thread, kept.counted(thread.id, thread.title))
 }
@@ -301,7 +302,8 @@ func (t *threadCounts) save() {
 
 // count is each thread of page with its count, in the page's order. A thread
 // whose row is as it was when it was read is not read again. When ctx ends, what
-// was read by then is kept.
+// was read by then is kept, and given beside the error: a thread that was not read
+// is an empty item in its place.
 func (t *threadCounts) count(ctx context.Context, page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 	items := make([]mailThreadItem, len(page.Conversations))
 	changed := &awid.ConversationsResponse{QuietLinesExcluded: page.QuietLinesExcluded}
@@ -330,7 +332,7 @@ func (t *threadCounts) count(ctx context.Context, page *awid.ConversationsRespon
 		items[places[i]] = item
 	}
 	if err != nil {
-		return mailThreadsAnswer{}, err
+		return mailThreadsAnswer{Conversations: items}, err
 	}
 	return mailThreadsAnswer{Conversations: items, NextCursor: page.NextCursor}, nil
 }
@@ -352,12 +354,35 @@ func (t *threadCounts) noted(list func(cursor string) (*awid.ConversationsRespon
 	}
 }
 
+// pages is the list of the agent's threads, page by page, whose first page is
+// newest.
+func (t *threadCounts) pages(ctx context.Context, newest func() (*awid.ConversationsResponse, error)) func(cursor string) (*awid.ConversationsResponse, error) {
+	return t.noted(func(cursor string) (*awid.ConversationsResponse, error) {
+		if cursor != "" {
+			return listMailThreads(ctx, t.c, childPageSize, cursor)
+		}
+		page, err := newest()
+		if err == nil {
+			readEncryptedThreadTitles(ctx, t.c, page)
+		}
+		return page, err
+	})
+}
+
 // loops reports whether the thread child, right under root, is above it too:
 // then it counts as a top thread (walkThreadParents). No other loop has a thread
 // under root in it, since a thread has one parent.
 func (t *threadCounts) loops(ctx context.Context, child, root string) bool {
 	loop, _ := walkThreadParents(ctx, t.c, child, root, t.parents, parentByRow)
 	return loop
+}
+
+// rowsWithPerson is page without the threads that the person is not in, as far
+// as their rows say it (withoutPerson).
+func rowsWithPerson(page *awid.ConversationsResponse, person, self string) *awid.ConversationsResponse {
+	theirs := *page
+	theirs.Conversations = slices.DeleteFunc(slices.Clone(page.Conversations), func(row awid.ConversationItem) bool { return withoutPerson(row, person, self) })
+	return &theirs
 }
 
 // withoutPerson reports whether the row alone says that the person is not in the

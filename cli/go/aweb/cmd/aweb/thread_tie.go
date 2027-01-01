@@ -290,13 +290,18 @@ type tiedAgent struct {
 	LiveState string `json:"liveState"`
 }
 
+// rowTie is the thread that a row's agent was started for. With OpensThread it
+// opened a thread of its own under that one.
+type rowTie struct {
+	ConversationID string `json:"conversationId"`
+	OpensThread    bool   `json:"opensThread"`
+}
+
 // statusRow is what the client reads of a row of the framework's status.
 type statusRow struct {
-	Instance  string `json:"instance"`
-	LiveState string `json:"liveState"`
-	ForThread *struct {
-		ConversationID string `json:"conversationId"`
-	} `json:"forThread"`
+	Instance  string  `json:"instance"`
+	LiveState string  `json:"liveState"`
+	ForThread *rowTie `json:"forThread"`
 	// Retire and RetirePending are there while a retire of the agent runs, or
 	// is owed.
 	Retire        json.RawMessage `json:"retire"`
