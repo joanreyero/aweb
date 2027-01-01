@@ -26,6 +26,7 @@ import { readAutomation } from "./made-by-automation.mjs";
 import { HOST_STOP_REASON, lostReasonOf, sessionEndOf } from "./session-end.mjs";
 import { identityHolderState, recordSeen } from "./session-seen.mjs";
 import { listAgents, capabilityAgentDirs } from "./soul-listing.mjs";
+import { releasedHome, removalRecordPath } from "./retire-removal.mjs";
 import { recordsHerdr, readJsonOrUndefined, findRetirementBaseline, instanceSessionTarget, harnessRunning, isPlainObject, instancesRetirementRoot, providerMayWait } from "./session-inspect.mjs";
 import { rulesRow } from "./renewal-record.mjs";
 import { ACTIVITY, tmuxActivity } from "./turn-activity.mjs";
@@ -653,11 +654,20 @@ export function readQuarantineMarker(home) {
   if (!existsSync(path)) return undefined;
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return { reason: "rollback incomplete" }; }
 }
+/** What is said of it: the release that the mark was written for can have been cut short too. */
+export const RELEASED_SAID = "its removal did not finish, and its address has ended, or may have";
+/** What a home whose agent is gone for others reads as (releasedHome): a marker as a quarantine's, with
+ *  `released: true`, or undefined. */
+export function releasedMarker(home) {
+  if (!existsSync(removalRecordPath(home))) return undefined;
+  const record = readHomeRecord(home), created = record.state === "record" ? record.meta.createdAt : undefined;
+  return releasedHome(home, [created]) ? { instance: basename(home), createdAt: created, released: true, reason: RELEASED_SAID, cleanup: { outstanding: { hooks: [], git: [], directory: false } } } : undefined;
+}
 /** Whether nothing is in the folder `home`: a spawn of an earlier version that was killed at once left it so. */
 export function isEmptyHome(home) { try { return !readdirSync(home).length; } catch { return false; } }
 
 /** What is beside and in `home` about a retire of it, as its status row reads it (listInstances,
- *  openRetirements): `rollbackIncomplete` (the quarantine marker), `spawnInProgress`,
+ *  openRetirements): `rollbackIncomplete` (the quarantine marker, or releasedMarker's), `spawnInProgress`,
  *  `retirePending` (the pending marker) and `retire` (retireStateOf). Each is undefined when it
  *  does not apply. Only read: no claim is taken, no file removed, no process signalled. */
 export function readRetireFacts(home) {
@@ -678,6 +688,9 @@ export function readRetireFacts(home) {
   // detached child's or an operator's `oats retire`, never status.
   const { retirePending, marker } = readRetirePending(home);
   const retire = retireStateOf(home, marker);
+  // A retire that ended the agent's address and did not finish leaves no quarantine where it was stopped or
+  // failed on the way: its mark (retire-removal.mjs) reads as one, but never beside a retire at work.
+  if (!rollbackIncomplete && !spawnInProgress && retire?.state !== "running" && retire?.state !== "unknown") rollbackIncomplete = releasedMarker(home);
   return { rollbackIncomplete, spawnInProgress, retirePending, retire };
 }
 

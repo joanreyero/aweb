@@ -1,15 +1,19 @@
 // The seat's retire: undo what the receipt the kernel hands back (OATS_META) proves the start did
 // outside the home, and nothing beyond it (seat-binding r4 §5-6). An ephemeral agent's id dies with
-// it (product spec section 13): its wake registration is removed and its membership revoked, and
+// it (product spec section 13): its membership is revoked and its wake registration removed, and
 // the kernel then removes the home with the seat's key. Each may run again, so a retire that stops
-// keeps the home and the next one goes on. What the home can no longer say (an admission whose answer
-// never came, evidence that is gone with a part of the home) the team's registry does: it has every
-// certificate of the team, the revoked ones too, and this agent is known there by its own key. A
-// registry that gives no answer says nothing, and never that there is no certificate.
+// keeps the home and the next one goes on. The registration goes last: an agent whose membership was
+// not ended can be started again, and is then woken as before.
+//
+// What the home can no longer say (an admission whose answer never came, evidence that is gone with a
+// part of the home) the team's registry does: it has every certificate of the team, the revoked ones
+// too, and this agent is known there by its own key. A registry that gives no answer says nothing, and
+// never that there is no certificate.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runNative } from "./native.mjs";
+import { RETIRED_UNREAD, lastLookOf, refusalOf } from "./owed-answer.mjs";
 import { pairClient } from "./permanent-run.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
 import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat, sleepFor } from "./seat-start.mjs";
@@ -20,6 +24,10 @@ import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSe
 export const LEAVE_WAIT_MS = 20_000;
 export const LEAVE_ASK_AGAIN_MS = 5_000;
 
+/** An end on a condition reads the agent's threads before it and its unread mail after it, each in a time
+ *  of its own: all of that is less than the kernel gives a hook. */
+const CONDITION_TIMEOUT_MS = 110_000;
+
 /** How long after an admission's request was written, or asked again by a retire, somebody may still
  *  answer it. A start asks for HOOK_BUDGET_MS at the most, a key holder's request lives a minute, and a
  *  run of the client on this computer is ended at its limit: twice all of that. */
@@ -27,7 +35,7 @@ export const ASK_ENDS_MS = 10 * 60_000;
 /** The list of a large team is longer than any other answer of the client. */
 const ROSTER_MAX_BYTES = 64 * 1024 * 1024;
 
-const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
+const incomplete = (reason, warning, meta) => ({ meta: { ...meta, retired: false, reason }, warning: `aweb.messaging: ${warning}` });
 const STEP_STATES = new Set(["unstarted", "intended", "done"]);
 const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
 
@@ -157,9 +165,15 @@ function connectedAgain(receipt, home, run) {
   return status === 0 && ours ? { joined: json } : { why: json?.error?.message ?? `aweb team connect exited ${status}, with no answer to its request` };
 }
 
+/** From the installed pair, its own client runs: the one of the start can be gone with its version. */
+export const retiringWith = (env, receipt) => pairClient()?.path ?? retiringClient(env, receipt);
+
 /** `now()` reads a monotonic clock in milliseconds, and `sleep(ms)` waits. `program`: the seat is a program's
- *  (lib/programs.mjs of the framework), which no `aweb retire` names: only the words of an answer differ. */
-export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor, program = false } = {}) {
+ *  (lib/programs.mjs of the framework), which no `aweb retire` names: only the words of an answer differ.
+ *  `onlyIfNothingOwed`: the kinds that the client's read leaves out, for an end on that condition
+ *  (seat-release.mjs): the client reads and ends in one command, and the answer is `{ refused }` when it
+ *  ended nothing. */
+export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor, program = false, onlyIfNothingOwed } = {}) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
   try { receipt = JSON.parse(env.OATS_META || "{}"); } catch { receipt = null; }
@@ -176,23 +190,24 @@ export function retireSeat(env, run = runNative, { now = () => performance.now()
   if (!empty && receipt.binding.seat_home !== seatHome) {
     return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
   }
-  // From the installed pair, its own client runs: the one of the start can be gone with its version.
-  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo({ ...receipt, client: pairClient()?.path ?? retiringClient(env, receipt) }, home, env, run, now, sleep, program);
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) {
+    const acting = { ...receipt, client: retiringWith(env, receipt) };
+    const ended = undo(acting, home, env, run, { now, sleep, program, onlyIfNothingOwed });
+    if (ended.meta?.retired !== true || receipt.steps.wake.state === "unstarted") return ended;
+    const not = failed(run, acting, ["wake", "deregister", "--home", home]);
+    return not ? { ...ended, ...incomplete("seat_wake_registered", `${not.why}; the agent has left its team and is still registered for wakes, and its home is kept`, ended.meta) } : ended;
+  }
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }
   return NOTHING;
 }
 
-function undo(receipt, home, env, run, now, sleep, program) {
+function undo(receipt, home, env, run, { now, sleep, program, onlyIfNothingOwed }) {
   const { steps, binding } = receipt;
   if ((steps.connect.state !== "unstarted" && steps.admit.state !== "done") ||
       (steps.wake.state !== "unstarted" && steps.connect.state !== "done")) {
     return incomplete("seat_receipt_unreadable", "the receipt has a workspace or wake step without confirmed earlier steps; the home is kept");
-  }
-  if (steps.wake.state !== "unstarted") {
-    const not = failed(run, receipt, ["wake", "deregister", "--home", home]);
-    if (not) return incomplete("seat_wake_registered", `${not.why}; the agent is still registered for wakes, and its home is kept`);
   }
   let s;
   try { s = JSON.parse(env.OATS_SETTINGS || "{}"); } catch {}
@@ -341,14 +356,17 @@ function undo(receipt, home, env, run, now, sleep, program) {
     }
     const workspace = joined.workspace_id;
     const answer = run([receipt.client, ...seat, "workspace", "delete", workspace, "--retire-member",
-      "--expect-certificate", certificate, ...controller, "--json"], { timeoutMs: keyHolder ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
+      "--expect-certificate", certificate, ...controller, ...(onlyIfNothingOwed ? ["--only-if-nothing-owed", ...onlyIfNothingOwed.flatMap((kind) => ["--not", kind])] : []), "--json"],
+    { timeoutMs: onlyIfNothingOwed ? CONDITION_TIMEOUT_MS : keyHolder ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
     const release = answer.json?.release;
-    if (answer.status === 0 && answer.json?.identity_deleted === true && answer.json.alias_released === true &&
+    const refusal = onlyIfNothingOwed && release?.outcome === "refused" ? refusalOf(answer, answer.json.owed) : null;
+    if (refusal) return refusal;
+    if ((answer.status === 0 || (onlyIfNothingOwed && answer.status === RETIRED_UNREAD)) && answer.json?.identity_deleted === true && answer.json.alias_released === true &&
         release?.effect === "retire_member" && release.outcome === "confirmed" && release.code === "retired_and_revoked" &&
         release.team_id === team.id && release.subject?.did === member.member_did_key &&
         release.target?.workspace_id === workspace && release.target?.certificate_id === certificate) {
       // The client says when the agent's own key was lost, so that it signed nothing of its end.
-      return { ...RETIRED, ...(answer.json.member_key_gone === true
+      return { ...RETIRED, ...(onlyIfNothingOwed ? { meta: { retired: true, lastLook: lastLookOf(answer.json.last_look) } } : {}), ...(answer.json.member_key_gone === true
         ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) };
     }
     // The key holder acts on what the agent signed, and nothing can sign that now.

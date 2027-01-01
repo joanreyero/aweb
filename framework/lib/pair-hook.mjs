@@ -33,8 +33,9 @@ export function serviceSubject(capabilityMeta) {
  *  that capability there (`prior`), and whether a retire of the home was tried before and did not finish
  *  (`retry`) → `{ file, args }`, or null for every other hook. */
 export function pairHook(event, capability, prior, { retry = false } = {}) {
-  if (event !== "launch" && event !== "retire") return null;
+  const ends = event === "retire" || event === "release";
+  if (event !== "launch" && !ends) return null;
   if (!isFrameworkPair() || capability.id !== MESSAGING) return null;
-  if (prior?.kind !== "permanent-run" && !(event === "retire" && retry)) return null;
+  if (prior?.kind !== "permanent-run" && !(ends && retry)) return null;
   return { file: process.execPath, args: [join(PKG_ROOT, "oats-package/capabilities/aweb-messaging/bin/aweb-messaging.mjs"), event] };
 }

@@ -6,7 +6,11 @@
  * that are its own user's that permission right before it removes them (openFolders), and removes last
  * what a next retire reads (removeHome). When a removal fails all the same, a record beside
  * the home says which retire hooks are done, and the next retire does not run them again
- * (writeRemovalRecord). */
+ * (writeRemovalRecord).
+ *
+ * The same record is the mark of a home whose agent is gone for others already (`released`,
+ * retire-release.mjs): it is written before the release, so that a retire that ends at any moment after it
+ * leaves a home that reads as not finished (releasedHome), and that nothing starts. */
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { instancesRetirementRoot, readJsonOrUndefined } from "./session-receipt.mjs";
@@ -90,13 +94,19 @@ export function removeHome(home) {
 export const removalRecordPath = (home) => join(instancesRetirementRoot(dirname(home)), "removals", `${basename(home)}.json`);
 /** Record that the retire hooks `retireHooks` (`[{ capability, meta? }]`) of the home made at `created`
  *  are done and that its removal begins. The shape is a retire claim's, and it is read by the same
- *  rules (core finishedRetireHooks). */
-export function writeRemovalRecord(home, retireHooks, created) {
+ *  rules (core finishedRetireHooks). `released`: what others reach its agent by has ended, or may have. */
+export function writeRemovalRecord(home, retireHooks, created, { released = false } = {}) {
   const path = removalRecordPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify({ action: "retire", retireHooks, retireHooksFor: created }, null, 2) + "\n", 0o600);
+  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify({ action: "retire", retireHooks, retireHooksFor: created, ...(released ? { released: true } : {}) }, null, 2) + "\n", 0o600);
 }
 export const readRemovalRecord = (home) => readJsonOrUndefined(removalRecordPath(home)) ?? null;
+/** The removal record of `home` when it says that its agent is gone for others, and it is of this home, made
+ *  at one of `created` (a name can be used again); else null. */
+export function releasedHome(home, created) {
+  const record = readRemovalRecord(home);
+  return record?.released === true && typeof record.retireHooksFor === "string" && created.includes(record.retireHooksFor) ? record : null;
+}
 /** The home is gone, or another command than a retire or a stop has taken it: its hooks may have
  *  something to undo again. */
 export const dropRemovalRecord = (home) => rmSync(removalRecordPath(home), { force: true });

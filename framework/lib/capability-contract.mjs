@@ -25,7 +25,7 @@ export const REQUIRABLE_LAYERS = Object.freeze(["knowledge", "messaging", "tasks
  *  lane sets release versions and confirms this one at release. */
 export const REQUIRES_LAYERS_SINCE = "0.71.0";
 
-export const APPROVED_HOOKS = new Set(["soul-scaffold", "spawn", "retire", "launch", "worktree", "upgrade"]);
+export const APPROVED_HOOKS = new Set(["soul-scaffold", "spawn", "release", "retire", "launch", "worktree", "upgrade"]);
 /** The events whose hook may be declared `required: true`: each has a moment
  *  that can fail closed (a spawn's transaction; `oats worktree add`, which
  *  removes the tree it made). Upgrade instead enforces its own adoption
