@@ -140,7 +140,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
-import { conditionRefusal, lastLookIn, noRelease, releaseAnswer, releaseEnv, releasesOf } from "./retire-release.mjs";
+import { conditionFlags, conditionRefusal, lastLookIn, noRelease, releaseAnswer, releaseEnv, releasesOf } from "./retire-release.mjs";
 import { dropRemovalRecord, foldersThatStay, openFolders, readRemovalRecord, removeHome, writeRefused, writeRemovalRecord } from "./retire-removal.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
@@ -12352,7 +12352,7 @@ function retireSteps(root, name, o, found, at) {
   // What a refusal before the hooks tells the operator about the retire so far.
   const soFar = (kept) => `${name} is not retired and ${kept}; ${sessionSaid()}`;
   // Once the agent is gone for others, nothing but a next retire goes on from here, and no start does.
-  const goneSaid = () => gone ? `Its address has ended, or may have, so it cannot be started: retire it again to finish (\`${clientCommand()} retire ${name}\`). ` : "";
+  const goneSaid = () => gone ? `Its address has ended, or may have, so it cannot be started: retire it again to finish (\`${clientCommand()} retire ${name}${conditionFlags(condition)}\`). ` : "";
   const beforeHooks = () => `${gone ? `${goneSaid()}Nothing` : "No retire hook has run and nothing"} was deleted: ${soFar("its home and work are kept")}`;
   // What a refusal after the hooks tells the operator about the retire so far.
   const hooksSaid = () => at.hooksStarted ? "The retire hooks have run" : "No retire hook was run";
@@ -12477,7 +12477,7 @@ function retireSteps(root, name, o, found, at) {
   // nobody runs. Its mark is written first, so that a retire that is cut short in it is found again.
   let released = null;
   if (releases.length) {
-    const mark = () => { if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: true }); } catch { /* as a claim's: the hook is run again */ } };
+    const mark = () => { if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: true, stopped: condition?.stopped?.() }); } catch { /* as a claim's: the hook is run again */ } };
     const before = ended.length;
     at.phase = "after-hooks";
     at.hooksStarted = gone = true;

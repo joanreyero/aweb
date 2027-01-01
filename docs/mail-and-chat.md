@@ -1844,9 +1844,9 @@ and the agent and the others run again, with their conversations.
 |---|---|
 | 0 | retired, and no message came meanwhile |
 | 10 | not retired: something is owed |
-| 11 | not retired: what is owed is not known |
+| 11 | not retired: what is owed is not known, or the address could not be ended now |
 | 12 | retired, and a message came between the second read and the end, or nobody could look for one: the answer names its thread and its ID. Pass it on, as no agent reads it |
-| any other | an error. 1 is also a retire that ended the address and did not finish: `aweb status` shows the agent, and a second `aweb retire` finishes it |
+| any other | an error. 1 is also a retire that ended the address and did not finish: `aweb status` shows the agent, and a second `aweb retire` finishes it. Where the address may have ended, it makes the last look too, also without the flag |
 
 - The second read leaves out the agents, the threads under a thread and the Tasks too: the
   retire has just stopped those agents, and a Task says nothing of a message that came.
@@ -1874,7 +1874,8 @@ message to it, and the sender is told.
 
 The command that does the second read, the end and the last look is the client's own:
 `aweb workspace delete <workspace> --retire-member … --only-if-nothing-owed`, with the exit codes
-of this table (10 and 11 with `release.outcome` `refused`, 12 with `last_look`). An agent's retire runs
+of this table (10 and 11 with `release.outcome` `refused`, 12 with `last_look`). Of another
+failure, `release.nothing_ended` says for certain that nothing was ended. An agent's retire runs
 it; nobody needs it by hand.
 
 ### Threads that close by themselves

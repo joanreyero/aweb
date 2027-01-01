@@ -1319,7 +1319,9 @@ that could not be sent is.
   This second read leaves out `agent`, `thread` and `task` too: the retire itself
   has just stopped the agents that this one started, and a Task says nothing of a
   message that came meanwhile. A hosted team, and a seat that is not connected,
-  are refused in the check.
+  are refused in the check. When the end fails and the client says that nothing
+  was ended (`release.nothing_ended`), the hook refuses it as `not_known`, so the
+  agent runs again. When the delete may have come to the service, it does not.
 - Retire removes the home's wake registration with `aweb wake deregister`, once the
   membership has ended: an agent whose end was refused can start again, and is
   then woken as before.

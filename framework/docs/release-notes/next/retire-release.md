@@ -20,7 +20,9 @@
   order that it had.
 - A retire that did not finish after that leaves a home that reads
   `rollbackIncomplete`, with `released: true`. No start takes it, and the next
-  retire finishes it without ending again what has ended.
+  retire finishes it without ending again what has ended. An earlier OATS does not
+  know this mark: its `start` takes such a home, and starts an agent that nobody
+  can write to. Finish the retire before you go back to an earlier version.
 - `aweb.messaging` removes an agent's wake registration after its membership
   ended, and no longer before.
 - The second inspection of a retire and the copy of the work come after the release,

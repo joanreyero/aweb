@@ -165,6 +165,37 @@ test("something came while the agent stopped: nothing is ended, and the agent an
   assert.deepEqual([row("seat").rollbackIncomplete, existsSync(removalRecordPath(seat.home))], [undefined, false]);
 });
 
+test("an end that nobody confirmed stops the retire there, and when nothing ended, the next one starts again what the first one stopped", async (t) => {
+  const { agent, ran, row, run, says, words } = deployment(t), seat = await agent("seat"), child = await agent("child", "--parent", "seat");
+  const again = ["retire", "seat", "--only-if-nothing-owed", "--not", "task"];
+  says("release-end", { meta: { retired: false, reason: "asked to" }, warning: "the service gave no \u001b[2Janswer" });
+  const open = run(again);
+  assert.deepEqual([open.exit, open.error.code, open.error.details.reached.home], [1, "E_LIFECYCLE_FAILED", "kept"], JSON.stringify(open));
+  assert.match(open.error.message, /whether its address ended is not known \(the service gave no .*answer\)\. Its address has ended, or may have, .*`oats retire seat --only-if-nothing-owed --not 'task'`/);
+  assert.deepEqual(ran().map((r) => r.hook), ["test.mail release check", "test.mail release end"], "no other hook ran");
+  assert.deepEqual([seat.runs(), child.runs(), row("seat").rollbackIncomplete.released, existsSync(join(seat.home, ".oats-rollback-incomplete.json"))], [false, false, true, false]);
+  assert.equal(run(["start", "seat"]).error.code, "E_INSTANCE_RETIRING");
+  const said = await words(...again);
+  assert.ok(said.exit === 1 && said.said.includes("gave no \\u{1b}[2Janswer") && !said.said.includes("\u001b"), said.said);
+
+  // Now the capability can tell that nothing ended.
+  says("release-end", OWED);
+  const refused = run(again);
+  assert.deepEqual([refused.exit, refused.error.details.stopped, refused.error.details.startedAgain], [10, false, ["seat", "child"]], JSON.stringify(refused));
+  assert.deepEqual([seat.runs(), child.runs(), row("seat").rollbackIncomplete, existsSync(removalRecordPath(seat.home))], [true, true, undefined, false]);
+  for (const a of [seat, child]) assert.match(a.starts().at(-1), new RegExp(`--resume ${SID} `));
+});
+
+test("a home that a plain retire left half removed is not said to start, and a title cannot write to the terminal", async (t) => {
+  const { agent, run, says, words } = deployment(t), seat = await agent("seat");
+  says("release-end", { meta: { retired: false, reason: "asked to" } });
+  assert.equal(run(["retire", "seat"]).exit, 1);
+  says("release-end", { refused: { ...OWED.refused, message: "\"a \u001b[2J\u0007title\" (c-1): a message of the person waits" } });
+  const refused = await words("retire", "seat", "--only-if-nothing-owed");
+  assert.deepEqual([refused.exit, seat.runs()], [10, false], refused.said);
+  assert.match(refused.said, /"a \\u\{1b\}\[2J\\u\{7\}title" .*seat did not run before this command, and was not started\. It cannot start: an earlier retire of it did not finish, and `oats retire seat` finishes that\.\n$/);
+});
+
 test("what cannot be started again is named, with the command that starts it", async (t) => {
   const { agent, dies, run, says, words } = deployment(t), seat = await agent("seat"), child = await agent("child", "--parent", "seat");
   says("release-end", { refused: { ...OWED.refused, kind: "not_known" } });
@@ -177,13 +208,13 @@ test("what cannot be started again is named, with the command that starts it", a
   rmSync(dies);
   const again = await words("retire", "seat", "--only-if-nothing-owed");
   assert.deepEqual([again.exit, seat.runs()], [11, false], again.said);
-  assert.match(again.said, /seat did not run before this command, and was not started\.\n$/);
+  assert.match(again.said, /seat did not run before this command, and was not started: `oats start seat` starts it\.\n$/);
   assert.equal(run(["start", "seat", "--continue"]).exit, 0);
 });
 
 test("a last look that found a message, or could not be made, is said, with an exit code of its own", async (t) => {
-  const { agent, run, says, words } = deployment(t), looks = (lastLook) => says("release-end", { meta: { retired: true, lastLook } });
-  const seats = await Promise.all(["nothing", "late", "unknown", "fails"].map((name) => agent(name)));
+  const { agent, at, run, says, words } = deployment(t), looks = (lastLook) => says("release-end", { meta: { retired: true, lastLook } });
+  const seats = await Promise.all(["nothing", "late", "unknown", "fails", "more"].map((name) => agent(name)));
   looks({ made: true, messages: [] });
   assert.deepEqual([run(["retire", "nothing", "--only-if-nothing-owed"]).exit, existsSync(seats[0].home)], [0, false]);
   looks({ made: true, messages: [LATE] });
@@ -198,4 +229,13 @@ test("a last look that found a message, or could not be made, is said, with an e
   says("retire", { meta: { retired: false, reason: "asked to" } });
   const open = run(["retire", "fails", "--only-if-nothing-owed"]);
   assert.deepEqual([open.exit, open.lastLook.messages, existsSync(seats[3].home)], [1, [LATE], true]);
+  rmSync(at("says-retire.json"));
+  const plain = run(["retire", "fails"]);
+  assert.deepEqual([plain.exit, plain.lastLook.messages, existsSync(seats[3].home)], [12, [LATE], false], JSON.stringify(plain));
+  // So does one whose address ended, and whose release had more to do.
+  says("release-end", { meta: { retired: false, reason: "asked to", lastLook: { made: true, messages: [LATE] } } });
+  const more = run(["retire", "more", "--only-if-nothing-owed"]);
+  assert.deepEqual([more.exit, more.lastLook.messages, more.rollbackIncomplete.length > 0], [1, [LATE], true], JSON.stringify(more));
+  looks({ made: true, messages: [LATE] });
+  assert.deepEqual([run(["retire", "more"]).exit, existsSync(seats[4].home)], [12, false]);
 });

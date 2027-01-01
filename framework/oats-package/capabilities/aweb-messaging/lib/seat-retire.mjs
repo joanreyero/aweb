@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runNative } from "./native.mjs";
-import { RETIRED_UNREAD, lastLookOf, refusalOf } from "./owed-answer.mjs";
+import { RETIRED_UNREAD, lastLookOf, refusalOf, refused } from "./owed-answer.mjs";
 import { pairClient } from "./permanent-run.mjs";
 import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
 import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat, sleepFor } from "./seat-start.mjs";
@@ -172,7 +172,7 @@ export const retiringWith = (env, receipt) => pairClient()?.path ?? retiringClie
  *  (lib/programs.mjs of the framework), which no `aweb retire` names: only the words of an answer differ.
  *  `onlyIfNothingOwed`: the kinds that the client's read leaves out, for an end on that condition
  *  (seat-release.mjs): the client reads and ends in one command, and the answer is `{ refused }` when it
- *  ended nothing. */
+ *  ended nothing for certain. A `lastLook` in the answer says that the membership has ended. */
 export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor, program = false, onlyIfNothingOwed } = {}) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
@@ -359,14 +359,16 @@ function undo(receipt, home, env, run, { now, sleep, program, onlyIfNothingOwed 
       "--expect-certificate", certificate, ...controller, ...(onlyIfNothingOwed ? ["--only-if-nothing-owed", ...onlyIfNothingOwed.flatMap((kind) => ["--not", kind])] : []), "--json"],
     { timeoutMs: onlyIfNothingOwed ? CONDITION_TIMEOUT_MS : keyHolder ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
     const release = answer.json?.release;
-    const refusal = onlyIfNothingOwed && release?.outcome === "refused" ? refusalOf(answer, answer.json.owed) : null;
+    const refusal = onlyIfNothingOwed && release?.nothing_ended === true ? refusalOf(answer, answer.json.owed)
+      ?? refused("not_known", `its membership in ${team.id} could not be ended now, and nothing was: ${answer.json.error?.message ?? release.code}`) : null;
     if (refusal) return refusal;
-    if ((answer.status === 0 || (onlyIfNothingOwed && answer.status === RETIRED_UNREAD)) && answer.json?.identity_deleted === true && answer.json.alias_released === true &&
+    if ((answer.status === 0 || answer.status === RETIRED_UNREAD) && answer.json?.identity_deleted === true && answer.json.alias_released === true &&
         release?.effect === "retire_member" && release.outcome === "confirmed" && release.code === "retired_and_revoked" &&
         release.team_id === team.id && release.subject?.did === member.member_did_key &&
         release.target?.workspace_id === workspace && release.target?.certificate_id === certificate) {
       // The client says when the agent's own key was lost, so that it signed nothing of its end.
-      return { ...RETIRED, ...(onlyIfNothingOwed ? { meta: { retired: true, lastLook: lastLookOf(answer.json.last_look) } } : {}), ...(answer.json.member_key_gone === true
+      // It looks for each end that began with the condition, also when this retire has none.
+      return { ...RETIRED, ...(onlyIfNothingOwed || answer.json.last_look ? { meta: { retired: true, lastLook: lastLookOf(answer.json.last_look) } } : {}), ...(answer.json.member_key_gone === true
         ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) };
     }
     // The key holder acts on what the agent signed, and nothing can sign that now.

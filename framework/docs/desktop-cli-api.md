@@ -7656,7 +7656,11 @@ has the kinds).
 3. The capability reads again, and ends the agent's address directly after it. When
    something came since the first read, nothing is ended. The command then starts
    the agent again, with its conversation, and after it each child that it had
-   stopped. An agent that did not run before the command is not started.
+   stopped. An agent that did not run before the command is not started, unless an
+   earlier run of the command stopped it and did not finish.
+   When whether the address ended is not known, the retire stops there with exit 1:
+   no other hook has run. The same command again ends it, or finds that nothing
+   ended and starts it again.
 4. After the end, the capability looks one last time for a message that came
    between the second read and the end: `lastLook` in the answer. The text form
    prints its thread and its ID. Nobody else will read that message, so whoever
@@ -7666,17 +7670,19 @@ has the kinds).
 |---|---|---|
 | 0 | | retired, and the last look found nothing |
 | 10 | `E_RETIRE_OWED` | not retired: something is owed (`details.owed`) |
-| 11 | `E_RETIRE_NOT_KNOWN` | not retired: what is owed could not be read (`details.owed`, when there is an answer) |
+| 11 | `E_RETIRE_NOT_KNOWN` | not retired: what is owed could not be read (`details.owed`, when there is an answer), or the address could not be ended now, and nothing was |
 | 12 | | retired, and the last look found a message, or could not be made (`lastLook.made: false`, `lastLook.why`) |
 | 1 | `E_RETIRE_CONDITION` | not retired, nothing was stopped: it cannot be done for this agent, and the message says why |
 | 1 | every other | an error, as of every retire: `details.reached` says how far it got |
 
 - Exit 1 also stands for a retire that ended the address and did not finish. The
   home then reads `rollbackIncomplete`, and a second retire finishes it, with or
-  without the flag. What the last look of the first one found is in the answer of
-  the second: so a plain retire can exit with 12 too.
+  without the flag. Where the first one may have ended the address, the second one
+  makes the last look, or repeats it, also without the flag: so a plain retire can
+  exit with 12 too. With the flag it also finds out when nothing was ended.
 - `details.stopped` of a 10 or 11 is `false` when every agent that ran before the
-  command runs after it. `startedAgain` has the names of those that the command
+  command, or that an unfinished run of it had stopped, runs after it.
+  `startedAgain` has the names of those that the command
   had to start. `true` says that a start failed: `notStarted` has `{instance, home,
   code, message}` for each, and the message names the command that starts it.
 - The flag is refused before anything is read or stopped (`E_BAD_ARGS`) with

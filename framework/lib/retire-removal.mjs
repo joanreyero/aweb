@@ -94,11 +94,12 @@ export function removeHome(home) {
 export const removalRecordPath = (home) => join(instancesRetirementRoot(dirname(home)), "removals", `${basename(home)}.json`);
 /** Record that the retire hooks `retireHooks` (`[{ capability, meta? }]`) of the home made at `created`
  *  are done and that its removal begins. The shape is a retire claim's, and it is read by the same
- *  rules (core finishedRetireHooks). `released`: what others reach its agent by has ended, or may have. */
-export function writeRemovalRecord(home, retireHooks, created, { released = false } = {}) {
+ *  rules (core finishedRetireHooks). `released`: what others reach its agent by has ended, or may have.
+ *  `stopped`: the homes whose agents a retire on a condition stopped, and starts again when nothing ended. */
+export function writeRemovalRecord(home, retireHooks, created, { released = false, stopped } = {}) {
   const path = removalRecordPath(home);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify({ action: "retire", retireHooks, retireHooksFor: created, ...(released ? { released: true } : {}) }, null, 2) + "\n", 0o600);
+  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify({ action: "retire", retireHooks, retireHooksFor: created, ...(released ? { released: true } : {}), ...(stopped?.length ? { stopped } : {}) }, null, 2) + "\n", 0o600);
 }
 export const readRemovalRecord = (home) => readJsonOrUndefined(removalRecordPath(home)) ?? null;
 /** The removal record of `home` when it says that its agent is gone for others, and it is of this home, made
@@ -106,6 +107,11 @@ export const readRemovalRecord = (home) => readJsonOrUndefined(removalRecordPath
 export function releasedHome(home, created) {
   const record = readRemovalRecord(home);
   return record?.released === true && typeof record.retireHooksFor === "string" && created.includes(record.retireHooksFor) ? record : null;
+}
+/** The homes whose agents a retire of `home` on a condition stopped, and neither ended nor started again. */
+export function stoppedForRetire(home, created) {
+  const stopped = releasedHome(home, [created])?.stopped;
+  return Array.isArray(stopped) ? stopped.filter((path) => typeof path === "string") : [];
 }
 /** The home is gone, or another command than a retire or a stop has taken it: its hooks may have
  *  something to undo again. */

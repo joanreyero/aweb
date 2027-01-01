@@ -1178,10 +1178,19 @@ the capability judges it, in its release hook. It runs twice, with
 It refuses with `{"refused": {"kind": "<kind>", "message": "<why>", "details":
 {…}}}`, and then it must have ended nothing. `kind` is `owed`, `not_known` (it
 could not tell) or `unsupported` (it can never tell, for this agent). `details`
-is in the retire's error. After an `end` it may say in `meta.lastLook` whether
-something came in the meantime: `{"made": true, "messages": [{conversationId,
-title, messageId, createdAt}]}`, or `{"made": false, "why": "<why>", "messages":
-[]}`. What the retire answers for each is in
+is in the retire's error. An `end` that has ended the agent says in
+`meta.lastLook` whether something came in the meantime: `{"made": true,
+"messages": [{conversationId, title, messageId, createdAt}]}`, or `{"made":
+false, "why": "<why>", "messages": []}`.
+
+An `end` that fails, or answers `{"retired": false}` with no `lastLook`, leaves
+open whether the agent has ended. The retire then stops there: no other hook
+runs, and the home keeps its mark. So the capability answers `refused` when it
+can tell for certain that nothing ended, whatever the cause. The next retire on
+the condition runs the `end` again. When that is refused, the agent runs again,
+with the children that the earlier retire stopped.
+
+What the retire answers for each is in
 [Retire only when nothing is owed](desktop-cli-api.md#retire-only-if-nothing-owed).
 Without a condition `OATS_RELEASE_CONDITION` is empty, and the hook runs once, as
 `end`. Both names are reserved, and an inherited value is dropped from every

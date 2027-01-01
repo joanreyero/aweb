@@ -3646,15 +3646,18 @@ function failedSpawnBranchLine(r, items, { local = false, host } = {}) {
 /** Whether this process's retire (retireCmd) has returned from the kernel: set once, read by the dispatch. */
 let retireReturned = false;
 /** What `retire --only-if-nothing-owed` answers for a refusal `e`: what it stopped runs again, or is named
- *  (lib/retire-start-again.mjs). `details.stopped`: whether an agent that ran before this command is left stopped. */
-async function notRetired(name, e, ran) {
+ *  (lib/retire-start-again.mjs). `details.stopped`: whether an agent of `ran` is left stopped. */
+async function notRetired(name, home, e, ran) {
   const { startAgain } = await import("../lib/retire-start-again.mjs");
   const { startedAgain, notStarted } = await startAgain(ran, async (home) => ({ env: process.env, ...(await homeLiveTeams(home)) }));
-  const said = [
+  const startIt = (instance) => `\`${clientCommand()} start ${instance}\` starts it.`;
+  const notRun = () => `${name} did not run before this command, and was not started${readQuarantineMarker(home)
+    ? `. It cannot start: an earlier retire of it did not finish, and \`${clientCommand()} retire ${name}\` finishes that.` : `: ${startIt(name)}`}`;
+  const said = [e.message,
     ...(startedAgain.length ? [`Started again, with ${startedAgain.length === 1 ? "its conversation" : "their conversations"}: ${startedAgain.join(", ")}.`] : []),
-    ...notStarted.map((n) => `${n.instance} is stopped, and could not be started again (${n.message}): \`${clientCommand()} start ${n.instance}\` starts it.`),
-    ...(ran.some((r) => r.instance === name) ? [] : [`${name} did not run before this command, and was not started.`])];
-  return lifecycleFail(Object.assign(new Error([e.message, ...said].join(" "), { cause: e }), { code: e.code }), "E_LIFECYCLE_FAILED", { ...e.details, stopped: notStarted.length > 0, startedAgain, notStarted }, RETIRE_EXITS[e.code]);
+    ...notStarted.map((n) => `${n.instance} is stopped, and could not be started again (${n.message}): ${startIt(n.instance)}`),
+    ...(ran.some((r) => r.instance === name) ? [] : [notRun()])].join(" ");
+  return lifecycleFail(Object.assign(new Error(JSON_MODE ? said : terminalText(said), { cause: e }), { code: e.code }), "E_LIFECYCLE_FAILED", { ...e.details, stopped: notStarted.length > 0, startedAgain, notStarted }, RETIRE_EXITS[e.code]);
 }
 async function retireCmd() {
   // `retire --self`, as a scheduled run's task says it, is the calling instance.
@@ -3733,20 +3736,24 @@ async function retireCmd() {
   }
   // On a condition (lib/retire-release.mjs): which of the agent and its recorded children run is read under
   // the claim too, before the first of them is stopped.
-  const onlyIfNothingOwed = args.includes("--only-if-nothing-owed") ? { not: leftOutOfOwed(args) } : undefined;
-  let ran = [];
+  // `stopped`: what the mark of the home then names, for the next retire of it.
+  let ran = [], itsHome;
+  const onlyIfNothingOwed = args.includes("--only-if-nothing-owed") ? { not: leftOutOfOwed(args), stopped: () => ran.map((r) => r.home) } : undefined;
   if (onlyIfNothingOwed) {
-    const { running } = await import("../lib/retire-start-again.mjs"), confirm = revalidate;
+    const { running } = await import("../lib/retire-start-again.mjs"), { stoppedForRetire } = await import("../lib/retire-removal.mjs"), confirm = revalidate;
     revalidate = () => {
       const confirmed = confirm(), { home } = resolveInstanceForCli(dirFlag(), root, name, { home: homeFlag });
-      ran = running([{ instance: name, home }, ...(confirmed.children ?? []).toReversed()]);
+      itsHome = home;
+      ran = running([{ instance: name, home }, ...(confirmed.children ?? []).toReversed()], stoppedForRetire(home, readHomeRecord(home).meta?.createdAt));
       return confirmed;
     };
   }
   let r;
   try { r = retireInstance(root, name, { home: homeFlag, self: isSelf, discardWorktree: args.includes("--discard-worktree"), keepDir: args.includes("--keep-dir"), force: args.includes("--force"), onlyIfNothingOwed, [RETIRE_UNDER_CLAIM]: revalidate }); }
   catch (e) {
-    if (onlyIfNothingOwed && Object.hasOwn(RETIRE_EXITS, e?.code ?? "")) return notRetired(name, e, ran);
+    if (onlyIfNothingOwed && Object.hasOwn(RETIRE_EXITS, e?.code ?? "")) return notRetired(name, itsHome, e, ran);
+    // (It can hold the words of others: the title of a thread, an answer of the service.)
+    if (onlyIfNothingOwed && !JSON_MODE) e.message = terminalText(e.message);
     // The plan could not be read, or its revision is not the one shown: the answers they always had.
     if (e === planFailure) return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details);
     if (e === stalePlan) return args.includes("--json") ? jsonFail(e.code, e.message, e.details) : die(`the retire plan changed since it was shown; re-run ${clientCommand()} retire ${name} --plan`);

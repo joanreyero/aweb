@@ -11,10 +11,15 @@
  *  and the next retire goes on from there. A release that ended nothing takes that mark away again.
  *
  *  A condition (`onlyIfNothingOwed`) is the capability's to judge. The kernel asks twice: before it stops
- *  anything ("check"), and as the release itself ("end"), since something can come while the agent stops. */
+ *  anything ("check"), and as the release itself ("end"), since something can come while the agent stops. An
+ *  "end" that is neither refused nor confirmed (`lastLook`) stops the retire with the mark alone: no other
+ *  hook runs, so that the next one can still find that nothing ended, and have the agent run again. The mark
+ *  names the homes that the retire stopped (`stopped`) for that. */
 import { oatsError } from "./errors.mjs";
 import { isFrameworkPair } from "./framework-pair.mjs";
+import { hookCleanupComplete } from "./hook-outcome.mjs";
 import { isPlainObject } from "./session-receipt.mjs";
+import { shq } from "./shell-word.mjs";
 
 /** The capabilities of a home whose release this retire runs: each has a retire hook too. */
 export const releasesOf = (capabilities) => (capabilities || []).filter((cap) => cap?.hooks?.release && cap.hooks.retire);
@@ -52,8 +57,14 @@ export function conditionRefusal(name, results, said) {
     if (refused) return Object.assign(oatsError(RETIRE_REFUSALS[refused.kind], `${name} is not retired: ${refused.message}. ${said}`), refused.details ? { details: refused.details } : {});
     if (later) return oatsError("E_RETIRE_CONDITION", `${name} is not retired: ${capability} ends nothing of it on a condition. ${said}`);
   }
+  for (const [capability, meta] of Object.entries(results.meta)) {
+    if (!hookCleanupComplete(meta) && !meta.lastLook) return oatsError("E_LIFECYCLE_FAILED", `${name} is not retired: whether its address ended is not known (${results.warnings.join("; ") || `${capability}: ${meta.reason}`}). ${said}`);
+  }
   return null;
 }
+
+/** The flags of a condition, as a command that goes on with it has them. */
+export const conditionFlags = (condition) => condition ? ["", "--only-if-nothing-owed", ...condition.not.map((kind) => `--not ${shq(kind)}`)].join(" ") : "";
 
 /** The refusal of a condition for a home none of whose capabilities has a release. */
 export const noRelease = (name, said) => oatsError("E_RETIRE_CONDITION",

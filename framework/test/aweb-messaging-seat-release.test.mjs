@@ -75,12 +75,36 @@ test("the end reads and ends in one command, without what the retire itself chan
   assert.deepEqual(end(12, ended({ last_look: made([message]) })).said.meta.lastLook.messages, [{ conversationId: "c-1", title: "An invented thread", messageId: "m-1", createdAt: "2026-01-01T10:00:00.000Z" }]);
   assert.deepEqual(end(12, ended({ last_look: { made: false, why: "the service gave no answer" } })).said.meta, { retired: true, lastLook: { made: false, why: "the service gave no answer", messages: [] } });
   // Refused: nothing ended, so the agent can start again, and is woken as before.
-  const refused = end(10, { owed: OWED, release: { outcome: "refused", code: "something_owed" } });
+  const refused = end(10, { owed: OWED, release: { outcome: "refused", code: "something_owed", nothing_ended: true } });
   assert.deepEqual([refused.said, refused.ran], [{ refused: { kind: "owed", message: WHAT, details: { owed: OWED } } }, [ends(s.home, ...condition)]]);
-  assert.equal(end(11, { owed: { answer: "not_known", threads: [] }, release: { outcome: "refused", code: "owed_not_known" } }).said.refused.kind, "not_known");
-  // A delete whose end nobody confirmed is no refusal: the address may have ended.
+  assert.equal(end(11, { owed: { answer: "not_known", threads: [] }, release: { outcome: "refused", code: "owed_not_known", nothing_ended: true } }).said.refused.kind, "not_known");
+  // So is every other failure of the client where it says for certain that nothing ended.
+  const registry = { error: { message: "the registry gave no answer" }, release: { outcome: "refused", code: "certificate_binding_unavailable" } };
+  assert.deepEqual(end(2, { ...registry, release: { ...registry.release, nothing_ended: true } }).said, { refused: { kind: "not_known", message: `its membership in ${TEAM} could not be ended now, and nothing was: the registry gave no answer` } });
+  // An end that nobody confirmed is no refusal: the address may have ended, also where this run was refused.
+  assert.deepEqual(end(2, registry).said.meta, { retired: false, reason: "seat_workspace_unsettled" });
   assert.deepEqual(end(1, { release: { outcome: "pending", code: "x" } }).said.meta, { retired: false, reason: "seat_workspace_unsettled" });
   assert.deepEqual(end(12, { ...ended(), identity_deleted: false }).said.meta.retired, false);
+});
+
+test("an end that the hook cannot ask for is refused, unless an earlier one may have come to the service", (t) => {
+  const s = seat(t);
+  writeFileSync(artifactRefs(s.home).result("admit"), "{}");
+  const end = () => release(s, "end", []);
+  const first = end();
+  assert.deepEqual([first.ran, first.said.refused?.kind], [[], "not_known"], JSON.stringify(first));
+  assert.match(first.said.refused.message, /^its membership could not be ended now, and nothing was: the admission's result in the home is not the one the receipt pins/);
+  mkdirSync(join(s.home, SEAT_HOME, "retirements"));
+  writeFileSync(join(s.home, SEAT_HOME, "retirements", `${WORKSPACE}.json.lock`), "");
+  assert.equal(end().said.refused?.kind, "not_known", "a lock is no end that began");
+  writeFileSync(join(s.home, SEAT_HOME, "retirements", `${WORKSPACE}.json`), "{}");
+  assert.deepEqual(end().said.meta, { retired: false, reason: "seat_admission_unreadable" });
+});
+
+test("a retire with no condition says what the client's last look found, for an end that began with one", (t) => {
+  const look = { made: true, messages: [{ conversation_id: "c-1", title: "An invented thread", message_id: "m-1", created_at: "2026-01-01T10:00:00.000Z" }] };
+  const { said } = release(seat(t), "end", undefined, () => ({ status: 12, json: ended({ last_look: look }) }));
+  assert.deepEqual([said.meta.retired, said.meta.lastLook.messages.map((m) => m.messageId)], [true, ["m-1"]]);
 });
 
 test("each seat that cannot be read right before its end is refused in the check, with its reason", (t) => {
