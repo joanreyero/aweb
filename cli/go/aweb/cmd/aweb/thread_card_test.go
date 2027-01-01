@@ -28,9 +28,7 @@ func TestCardAgentsIn(t *testing.T) {
 	row := func(name, state, thread string, starting bool) statusRow {
 		r := statusRow{Instance: name, LiveState: state, SpawnInProgress: starting}
 		if thread != "" {
-			r.ForThread = &struct {
-				ConversationID string `json:"conversationId"`
-			}{thread}
+			r.ForThread = &rowTie{ConversationID: thread}
 		}
 		return r
 	}
