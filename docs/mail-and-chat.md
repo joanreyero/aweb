@@ -1795,10 +1795,13 @@ which the person is not is left out.
 With no `--json`, the first line gives the answer and what was not counted, and each thread
 follows.
 
-**Where it says another thing than the card of a thread.** A card leaves a mail that is not
-verified out, and here it is not known. When a thread cannot be read, each card around it says
-that a thread under it may be open; here only that thread is not known, as it is in the answer
-itself.
+**Where it says another thing than the card of a thread:**
+
+- A card leaves out a mail that is not verified. Here it is not known.
+- When a thread cannot be read, or its parent line cannot be checked now, each card around it
+  says that a thread under it may be open. Here that thread is in the answer itself, with what is
+  owed in it or as not known, and the others are not marked for it.
+- A card does not say that an agent which does not run has a thread of its own (next).
 
 **What it cannot see: a thread that another agent has with the person under one of these.** The
 service gives an agent only its own threads. What is known of such a thread is the record of its
