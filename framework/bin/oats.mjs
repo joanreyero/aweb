@@ -186,7 +186,9 @@ const AWEB_USAGE = {
     "      --empty             start with an empty conversation, on the agent's task, instead",
     "      --json              the same as JSON",
   ],
-  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay."],
+  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay.",
+    "  aweb retire <agent> --only-if-nothing-owed [--not <kind>]...", "      The same for an ordinary agent, when nothing is owed in its threads with its person.",
+    "      Exit codes: 0 retired; 10 not retired, something is owed; 11 not retired, that is not known;", "      12 retired, and a message came meanwhile, or nobody could look for one."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
     "      Type the file's text into an agent's session, as one line that it reads as a turn.",
@@ -6261,6 +6263,11 @@ Usage:
                                              <workspace>/.agents/worktrees/<repo>/<branch>)
                                              unless discarded; no retire deletes a branch
                                              (--delete-branch is refused)
+  ${clientCommand()} retire <instance> --only-if-nothing-owed [--not <kind>]… [--json]
+                                             only when nothing is owed in its threads with its
+                                             person: 0 retired; 10 not retired, something is owed;
+                                             11 not retired, that is not known; 12 retired, and a
+                                             message came meanwhile, or nobody could look for one
   oats root                                  print this package's install root
                                             (adapters resolve the kernel from it)
 
