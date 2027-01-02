@@ -1,8 +1,8 @@
 // Internal lifecycle admission shared by Remove plans and retire apply.
 // The record and cleanup readers live here; core re-exports only its existing API.
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { directoryRollbackPath, isCapturedHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { directoryRollbackPath, isCapturedHome, isEmptyHome, readHomeRecord, unreadableRecordSaid } from "./instance-listing.mjs";
 import { isPlainObject } from "./session-inspect.mjs";
 import { recordsSessionProvider } from "./session-providers.mjs";
 import { providerHomeTrust } from "./home-integrity.mjs";
@@ -10,6 +10,10 @@ import { processLiveness } from "./worktree-hooks.mjs";
 import { lifecycleBusy, oatsError } from "./errors.mjs";
 import { WORK_MODES } from "./work-briefing.mjs";
 import { clientCommand } from "./framework-pair.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { findRetirementBaseline } from "./session-receipt.mjs";
+
+const SPAWN_MARKER = ".oats-rollback-incomplete.json";
 
 /** The work modes spawn accepts (lib/work-briefing.mjs) — also the enum a quarantine cleanup descriptor
  * must satisfy, so the retry cannot skip Git cleanup on an unrecognised value. */
@@ -48,6 +52,9 @@ export function identifiedHomeRecord(home, nothing) {
 export function nonEmptyString(v) { return typeof v === "string" && !!v.trim(); }
 export function usableCleanupDescriptor(marker) {
   const c = marker?.cleanup;
+  // A spawn's own marker, from its home's first moment on: nothing is outstanding until the spawn makes
+  // something outside its home, and it names no capability until their hooks run.
+  const spawning = isPlainObject(marker?.inProgress);
   if (!isPlainObject(c)) return false;
   if (c.version !== QUARANTINE_CLEANUP_VERSION) return false;
   if (!nonEmptyString(c.repo)) return false;
@@ -61,7 +68,7 @@ export function usableCleanupDescriptor(marker) {
   // cleared when the directory is no longer there or has its admin entry back.
   const orphanDebt = c.outstanding?.orphanedWork === true && c.work === "worktree";
   if (c.outstanding?.orphanedWork !== undefined && !orphanDebt) return false;
-  if (!Array.isArray(c.capabilityRuntime) || (!c.capabilityRuntime.length && !directoryDebt && !orphanDebt)) return false;
+  if (!Array.isArray(c.capabilityRuntime) || (!c.capabilityRuntime.length && !directoryDebt && !orphanDebt && !spawning)) return false;
   if (!c.capabilityRuntime.every((cap) => isPlainObject(cap) && nonEmptyString(cap.id))) return false;
   if (!isPlainObject(c.outstanding) || !Array.isArray(c.outstanding.hooks) || !Array.isArray(c.outstanding.git)) return false;
   if (!c.outstanding.hooks.every(nonEmptyString)) return false;
@@ -73,7 +80,7 @@ export function usableCleanupDescriptor(marker) {
   // obligation of zero. Directory preservation is also real debt: the retry's
   // independent-authority inspection and verified snapshots must succeed even
   // when no capability has a retire hook. It is never a Git/shared-work escape.
-  if (!c.outstanding.hooks.length && !c.outstanding.git.length && !directoryDebt && !orphanDebt) return false;
+  if (!c.outstanding.hooks.length && !c.outstanding.git.length && !directoryDebt && !orphanDebt && !spawning) return false;
   // The retry must be ABLE to rerun what it must prove: an outstanding hook whose
   // capability is not in the set could never run, so the quarantine would never
   // clear — and the home would be unremovable without --force.
@@ -90,6 +97,50 @@ export function capturedHomeCapabilities(meta) {
   const intents = isPlainObject(meta?.captured?.hookIntents) ? Object.keys(meta.captured.hookIntents) : [];
   const failures = Array.isArray(meta?.captured?.hookFailures) ? meta.captured.hookFailures.map(failure => failure?.capability).filter(nonEmptyString) : [];
   return [...new Set([...order, ...withMeta, ...intents, ...failures])].sort();
+}
+/** Whether `home` is a home that a spawn made and was killed before it wrote its first file: nothing
+ *  is in it, so nothing names its process, and nothing outside it was made. An earlier version's spawn
+ *  leaves one; now a home is made with its first file (core placeNewHome). Only an organisation's own:
+ *  `home` is, by its real path, <root>/<soul>/instances/<name>, `root` the agents folder beside an
+ *  aweb-org.yaml and <soul> a soul that is there. A home that has a receipt was a whole one once, and
+ *  somebody emptied it: what it registered outside may still be there, so it is no such home. */
+export function isEmptyStart(root, home) {
+  try {
+    const instances = dirname(home), soul = dirname(instances);
+    return existsSync(join(dirname(root), ORG_FILE)) && existsSync(join(soul, "soul", "soul.yaml"))
+      && realpathSync(home) === join(realpathSync(root), basename(soul), "instances", basename(home))
+      && isEmptyHome(home) && !existsSync(findRetirementBaseline(home));
+  } catch { return false; }
+}
+/** Whether the receipt that is kept for `home` is an earlier agent's: a spawn takes that one away right after it
+ *  made its home (core removeStaleReceipt), and one that was killed between the two leaves it. Read as this
+ *  home's own, it names a `work/` that was never made, and no retire ends the home. All of these hold:
+ *    - the home holds its first file alone, the marker of a spawn in progress;
+ *    - the marker says that nothing is owed;
+ *    - its spawn is gone (one whose process cannot be told is not);
+ *    - the receipt is older than its spawn: a home's own is written later. This one asks nothing of the volume;
+ *    - the receipt records another folder than the one that is there: the inode, and where a volume gives an
+ *      inode again, the time of birth. Never the path, which both have, and no `dev`, which can change with a
+ *      mount. A receipt that records no folder, or this one, is this home's: it was whole once.
+ *  The folder alone would not do. Some volumes number their inodes anew at each mount, and where the system
+ *  refuses `statx`, Node gives the time of the last change as the time of birth: then a home's own receipt too
+ *  seems to record another folder.
+ *  Only a home whose work is a folder of its own has a receipt that records the folder, and only there an
+ *  earlier receipt stops a retire. */
+export function hasEarlierReceipt(home) {
+  try {
+    if (String(readdirSync(home)) !== SPAWN_MARKER || existsSync(directoryRollbackPath(home))) return false;
+    const { inProgress, cleanup } = JSON.parse(readFileSync(join(home, SPAWN_MARKER), "utf8"));
+    const { hooks, git, ...more } = cleanup.outstanding;
+    if (hooks.length || git.length || Object.keys(more).length || cleanup.capabilityRuntime.length) return false;
+    if (!inProgress.pid || processLiveness(inProgress).state !== "gone") return false;
+    const receipt = findRetirementBaseline(home);
+    if (!(statSync(receipt).mtimeMs < Date.parse(inProgress.startedAt))) return false;
+    const { ino, birthtimeNs: born } = JSON.parse(readFileSync(receipt, "utf8")).directoryRoots.home;
+    const now = lstatSync(home, { bigint: true });
+    if (!Number.isInteger(ino)) return false;
+    return ino !== Number(now.ino) || (nonEmptyString(born) && born !== "0" && now.birthtimeNs !== 0n && born !== String(now.birthtimeNs));
+  } catch { return false; }
 }
 /** Read and admit the recorded cleanup before any lifecycle effect. Shared by
  *  Remove plans and every retire apply, including deferred self retirement.
@@ -161,6 +212,9 @@ export function retireCleanupAdmission(home, name, { force = false } = {}, readW
   // record only wins when it is a complete spawn record (repo + work present).
   const liveIsSpawnRecord = !!liveMeta && nonEmptyString(liveMeta.repo) && WORK_MODES.includes(liveMeta.work);
   const meta = liveIsSpawnRecord || !quarantine ? (liveMeta || quarantine?.cleanup || {}) : { ...liveMeta, ...quarantine.cleanup };
+  // A directory home's receipt is written once its work/ is there: before that the home of a spawn that
+  // was killed is read as what it is, a home with perhaps a folder in it, which is copied like any other.
+  if (quarantine?.inProgress && !liveIsSpawnRecord && meta.work === "directory" && !existsSync(findRetirementBaseline(home))) delete meta.work;
   // Compensation metadata is the SPAWN's, from whichever record survived — never
   // a failed retry's report, which says nothing about what still needs undoing.
   if (!liveMeta?.capabilityMeta && quarantine?.cleanup?.capabilityMeta) meta.capabilityMeta = quarantine.cleanup.capabilityMeta;

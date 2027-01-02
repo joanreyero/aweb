@@ -96,6 +96,10 @@ func openMessageFile(path string) (*os.File, error) {
 	outside := refuse("file_outside_agent", "Nothing was sent. The message file '%s' is outside this agent's folders. If you meant to share it, copy it into the agent's home folder and try again with that copy.", filepath.Base(path))
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
+		// A pipe or a socket, as /dev/stdin can be, is there and has no path.
+		if _, there := os.Stat(path); there == nil {
+			return nil, outside
+		}
 		return nil, err
 	}
 	if real, err = filepath.Abs(real); err != nil {

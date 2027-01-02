@@ -289,12 +289,8 @@ func TestSelfPerson(t *testing.T) {
 // The agents that work for a thread now: tied to it, working or idle, and
 // not the one that resolves.
 func TestTiedAgentsIn(t *testing.T) {
-	tie := func(id string) *struct {
-		ConversationID string `json:"conversationId"`
-	} {
-		return &struct {
-			ConversationID string `json:"conversationId"`
-		}{id}
+	tie := func(id string) *rowTie {
+		return &rowTie{ConversationID: id}
 	}
 	rows := []statusRow{
 		{Instance: "weasley-fix", LiveState: "working", ForThread: tie(testParentUUID1)},
@@ -333,9 +329,7 @@ func TestTiedAgentsOf(t *testing.T) {
 	if got, err := tiedAgentsOf(context.Background(), agentSeat(t, noFolder), testParentUUID1); err != nil || got != nil || len(read) != 0 {
 		t.Fatalf("no organisation folder: %+v, %v, read %v; want nothing read", got, err, read)
 	}
-	rows = []statusRow{{Instance: "writer-fix", LiveState: "idle", ForThread: &struct {
-		ConversationID string `json:"conversationId"`
-	}{testParentUUID1}}}
+	rows = []statusRow{{Instance: "writer-fix", LiveState: "idle", ForThread: &rowTie{ConversationID: testParentUUID1}}}
 	got, err := tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
 	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"writer-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
 		t.Fatalf("a lead's thread: %+v, %v, read %v", got, err, read)

@@ -1331,6 +1331,7 @@ and names the right way. They work with and without "Threads that close by thems
 | `aweb thread plan --conversation-id <id> --body-file <file>` | a plan, with "Feedback?" under it: "Looks right" and "I have changes". With `--sign-off`: "Do you sign off this plan?", "Sign off" and "Change it" |
 | `aweb thread title --conversation-id <id> --title "<title>"` | the `title: ` line |
 | `aweb thread card --conversation-id <id>` | reads what is owed ("A thread's card") |
+| `aweb thread owed` | reads what is owed in all threads of the agent, in one answer ("What is owed in all threads of an agent") |
 
 `--json` answers as `mail ask` does: `message_id`, `conversation_id`, the `thread`'s state after
 it, and `lines_sent`. Each verb that sends takes `--message-id`, so that a `thread open` whose
@@ -1674,7 +1675,8 @@ a card reads them there. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
   with `-local`), private to the user. Only an agent with a record (`instance.json` beside its
   seat) keeps counts.
 - **What:** for each thread, its row's times, its first message ID and its parties, when it
-  was read, and what a thread above it counts: its parent, when it began, whether it is
+  was read, the time of its newest message that is no line (for `aweb thread owed`), and what a
+  thread above it counts: its parent, when it began, whether it is
   resolved or archived, the ID of its open question, the name that its `task: ` line gives, how
   many of its points are open, and the thread that it moved to. It holds no text of a mail, no
   key and no secret. The thread that a card is of is read whole each time.
@@ -1704,6 +1706,177 @@ a card reads them there. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
 So the first card of an agent reads whole each thread with activity since the card's thread
 began. A later one reads whole its own thread, each thread that changed, and each that is not
 kept, as above. A thread that is kept and does not change is read again after a day.
+
+### What is owed in all threads of an agent
+
+`aweb thread owed` gives one answer for all threads that an agent has with its person. It is
+for a script that ends a quiet agent: an end is for good, so the script may do it only when
+nothing is owed in any of them. The script runs it from outside the agent's home, with the
+agent's seat:
+
+```bash
+aweb --identity-home <the agent's seat> thread owed --json --not task
+```
+
+It counts by the rule of the card, with the same code (`threadTree.debts`,
+`cli/go/aweb/cmd/aweb/threads_owed.go`), and has no rule of its own. It only reads: it sends
+nothing and marks no mail read.
+
+**The threads** are all that the agent has with the person, whoever started them, also those
+in which nothing is owed. A thread that the person archived is not in the answer. A thread in
+which the person is not is left out.
+
+| Exit | `answer` | Meaning |
+|---|---|---|
+| 0 | `nothing_owed` | nothing is owed in any thread |
+| 10 | `owed` | something is owed, also when something else is not known |
+| 11 | `not_known` | nothing that was read is owed, and something could not be read |
+| any other | | an error, as for every command (1, 2, 75): it says nothing of what is owed |
+
+**What could not be read is never "nothing owed".** The answer is `not_known` when
+
+- the list of the threads could not be read, or not to its end (at most 20 pages of 100);
+- a thread could not be read;
+- a thread has a mail that is not verified, or not decrypted. The count leaves such a mail out
+  or takes it as it is, and either can be wrong. Of a thread that the person archived, only
+  such a mail after their resolve counts here, and then the thread is in the answer;
+- a mail from before threads is in the list, in no thread: one that may be the person's, as no
+  thread can be read for it. The service makes no such mail any more;
+- a Task, or the agents of this machine, could not be read;
+- the time was over (`--within`, 30 seconds with no flag);
+- the agent has no person, or they could not be read.
+
+**`--not <kind>`**, several times, leaves a kind out of the answer and of the exit code:
+`question`, `message`, `task`, `point`, `agent` or `thread`.
+
+- The answer names what was left out: `not_counted` has the kinds, and in each thread what is
+  there of them. So 0 with `--not` is not the whole truth.
+- A thread under another one that only such a kind holds open does not make the one above it
+  owed.
+- What is not read for `--not` cannot be not known either: with `--not task` that is a Task, and
+  with both `--not agent` and `--not thread` the agents. A Task or an agent that cannot be
+  read is then no reason for 11. All else that cannot be told stays not known, whatever is left
+  out.
+- **`--not task` leaves out the Task's own state, and not the points of a thread.** A Task is not
+  read then, and a thread that owes one by its `task: ` line lists it, with no `name`. The
+  points of a thread with no Task count, as on its card. A thread that names a Task and has open
+  points of its own is the one case in which the Task is read all the same: when the Task system
+  has no such item, its points count.
+- The agents are not read only with both `--not agent` and `--not thread`, as they say something
+  of both (below). So the answer does not name a stopped agent with a thread of its own then.
+
+`--json` gives one object:
+
+```json
+{
+  "answer": "not_known",
+  "not_counted": ["task"],
+  "not_known": [{"kind": "list", "why": "the list of the threads could not be read whole: ..."}],
+  "threads": [
+    {
+      "conversation_id": "<a thread>",
+      "title": "Fix the count",
+      "last_message_at": "2026-12-19T10:00:00Z",
+      "answer": "nothing_owed",
+      "owed": [],
+      "not_counted": [{"kind": "task", "id": "acme-12"}],
+      "not_known": []
+    }
+  ]
+}
+```
+
+- **`answer`** of a thread is for that thread alone. In the whole, `owed` wins over `not_known`.
+- **`owed`** and **`not_counted`** have the things of the card's `owed`, in its order. An open
+  point has only its `kind`, one entry for each: a kept count has no name of a point.
+- **`not_known`** of the whole has what belongs to no single thread. Its kinds are `list`, `time`,
+  `person`, and `message` for a mail that is in no thread, named in `why`. That of a thread has
+  the card's kinds: `thread` for a thread that could not be read, and `message` for a mail that
+  is not verified.
+- **`title`** is the one that `mail threads` gives.
+- **`last_message_at`** is the time of the newest message, of the person or of the agent. No line
+  of a thread moves it ("Thread lines"): no title, no state, no list of points and no receipt. Of
+  a thread that could not be read, or that has lines only, it is the time in the service's list.
+
+With no `--json`, the first line gives the answer and what was not counted, and each thread
+follows.
+
+**Where it says another thing than the card of a thread:**
+
+- A card leaves out a mail that is not verified. Here it is not known.
+- When a thread cannot be read, or its parent line cannot be checked now, each card around it
+  says that a thread under it may be open. Here that thread is in the answer itself, with what is
+  owed in it or as not known, and the others are not marked for it.
+- A card does not say that an agent which does not run has a thread of its own (next).
+
+**What it cannot see: a thread that another agent has with the person under one of these.** The
+service gives an agent only its own threads. What is known of such a thread is the record of its
+agent on this machine ("An agent tied to a thread"):
+
+- An agent that was started for the thread to open one of its own (`--thread-title`, recorded as
+  `opensThread`), and that runs, is owed itself.
+- When it does not run, and is not retired, the thread above is `not_known`, with the agent's
+  name in `why`. `--not agent` does not change that; it makes it so for one that runs too. So a
+  script ends such an agent first: this command, with that agent's seat, says whether it may.
+- When it is retired, or on another machine, nothing on this machine says so. The same holds for
+  an agent that was started for the thread with `--doing`, or for no thread, and put a thread of
+  its own there with `--parent`: the one with `--doing` is owed itself only while it runs. **The
+  answer does not say such a thread either.** Only the person sees all threads.
+
+**The kept counts serve it too** ("What a card keeps"): an answer reads each thread whole one
+time, and then only those that changed and those that are not kept. They are of one build of the
+client, so run it with the agent's own: another build reads each thread again, and so does the
+agent after it. The answer is of the time of the read: a message that comes after it is not in
+it. To end the agent on this answer, use the next command, which reads again as it ends it.
+
+### Retire an agent only when nothing is owed
+
+```bash
+aweb retire <agent> --only-if-nothing-owed --not task
+```
+
+It reads what `thread owed` reads, with the same `--not`. When nothing is owed, it stops the
+agent and the agents that it started, reads once more, and ends the agent's address directly
+after that. So a message that comes while the agent stops is not lost: nothing is ended then,
+and the agent and the others run again, with their conversations.
+
+| Exit | Meaning |
+|---|---|
+| 0 | retired, and no message came meanwhile |
+| 10 | not retired: something is owed |
+| 11 | not retired: what is owed is not known, or the address could not be ended now |
+| 12 | retired, and a message came between the second read and the end, or nobody could look for one: the answer names its thread and its ID. Pass it on, as no agent reads it |
+| any other | an error. 1 is also a retire that ended the address and did not finish: `aweb status` shows the agent, and a second `aweb retire` finishes it. Where the address may have ended, it makes the last look too, also without the flag |
+
+- The second read leaves out the agents, the threads under a thread and the Tasks too: the
+  retire has just stopped those agents, and a Task says nothing of a message that came.
+- `--not question` is refused: an agent with an open question to its person is never ended so.
+- The agent that the answer leaves stopped, because its start failed, is named
+  (`details.stopped`, `details.notStarted` with `--json`), with the `aweb start` that is left.
+- It is refused, and nothing is stopped, for a permanent agent, for an agent that retires itself
+  (`--self`), for one in a team that aweb hosts, and for one that an earlier version made.
+
+**Every retire ends the address right after the stop,** also one without the flag: until then a
+person could send to an agent that nobody ran any more. From then on the service refuses a
+message to it, and the sender is told.
+
+**What stays open:**
+
+- Between the second read and the end there are two requests to the service. A message in that
+  time is taken and no agent reads it: that is what the last look is for, with the key of the
+  agent, which can still read its own mail then.
+- A message that the service takes in the same moment as it ends the address may be stored after
+  the last look. Nothing sees it then.
+- A plain `aweb retire` reads nothing, so a message that came while the agent stopped is lost
+  for it, as before; the time for that is now only the stop itself.
+- In a team that aweb hosts, the end is asked for and comes later. What the service does with
+  mail in that time is not known here, so the flag is refused.
+
+The command that does the second read, the end and the last look is the client's own:
+`aweb workspace delete <workspace> --retire-member … --only-if-nothing-owed`, with the exit codes
+of this table (10 and 11 with `release.outcome` `refused`, 12 with `last_look`). Of another
+failure, `release.nothing_ended` says for certain that nothing was ended. An agent's retire runs
+it; nobody needs it by hand.
 
 ### Threads that close by themselves
 

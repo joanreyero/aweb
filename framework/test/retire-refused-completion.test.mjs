@@ -377,7 +377,7 @@ test("a completion whose cleanup is incomplete: code null, homeChanged true, a s
   const intent = f.intent(i);
   writeFileSync(i.marker, JSON.stringify(intent, null, 2) + "\n");
   // Held once its outcome is written: the retire has run, and the event is not written yet.
-  const run = f.completeGated(intent, [{ name: "outcome", fn: "writeFileSync", path: i.result, when: "after", waitMs: COMPLETION_MS }]);
+  const run = f.completeGated(intent, [{ name: "outcome", fn: "renameSync", arg: 1, path: i.result, when: "after", waitMs: COMPLETION_MS }]);
   try {
     await run.waitGate("outcome", COMPLETION_MS);
     const outcome = readJson(i.result);

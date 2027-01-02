@@ -357,7 +357,8 @@ func serviceRefusal(err error) error {
 }
 
 // keyHolderLines is what the running service's key holder reports, for a
-// person: the teams it holds and where, or why none, and its last error.
+// person: the teams it holds and where, or why none, and its last error while
+// that is not over.
 func keyHolderLines(holder *wake.KeyHolderStatus) string {
 	if holder == nil {
 		return "Its key holder has reported nothing: this broker predates the report, or the holder has not started.\n"
@@ -370,7 +371,7 @@ func keyHolderLines(holder *wake.KeyHolderStatus) string {
 		fmt.Fprintf(&lines, "Its key holder holds %s, read at %s.\n", team.TeamID, team.Registry)
 	}
 	if holder.LastError != "" {
-		fmt.Fprintf(&lines, "Its key holder's last error, at %s: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
+		fmt.Fprintf(&lines, "Its key holder's last error, at %s and not over: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
 	}
 	return lines.String()
 }

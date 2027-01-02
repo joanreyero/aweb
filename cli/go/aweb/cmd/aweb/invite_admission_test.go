@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,13 +25,29 @@ func (w *issuanceWorld) inviteToTeam(t *testing.T, ctx context.Context, name, te
 }
 
 // round is one round of the wake service's key holder on Alice's computer,
-// one that has read no invitation before.
-func (w *issuanceWorld) round(t *testing.T, ctx context.Context) {
+// one that has read no invitation before. It returns what the holder logged,
+// which names no invitation by its ID.
+func (w *issuanceWorld) round(t *testing.T, ctx context.Context) (logged []string) {
 	t.Helper()
 	w.at(t, w.AliceHome)
-	if err := newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf).carryOutInvitations(ctx, w.Founding.Created.KeysDirectory); err != nil {
+	home := w.Founding.Created.KeysDirectory
+	holder := newTeamKeyHolder(w.Stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	if err := holder.carryOutInvitations(ctx, home); err != nil {
 		t.Fatalf("Alice's computer: %v", err)
 	}
+	kept, err := os.ReadDir(filepath.Join(home, inviteAdmissionsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range logged {
+		t.Log(line)
+		for _, file := range kept {
+			if strings.Contains(line, strings.TrimSuffix(file.Name(), ".json")) {
+				t.Errorf("the holder's log names an invitation: %s", line)
+			}
+		}
+	}
+	return logged
 }
 
 // admission is what Alice's computer kept of an invitation.
@@ -151,7 +168,9 @@ func TestAnInvitationAdmitsItsPersonToATeam(t *testing.T) {
 	if err := unkept.keep(w.Founding.Created.KeysDirectory); err != nil {
 		t.Fatal(err)
 	}
-	w.round(t, ctx)
+	if said, want := w.round(t, ctx), "key holder: admitted "+w.Domain+"/robert to "+main+" on the invitation made for bob"; len(said) != 1 || said[0] != want {
+		t.Fatalf("the holder logged %q, not %q", said, want)
+	}
 	if again := w.admission(t, invited.InvitationID); again.State != inviteAdmissionAdmitted || again.CertificateID != membership.cert.CertificateID {
 		t.Fatalf("after a round whose answer was lost: %+v", again)
 	}
@@ -340,6 +359,10 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	holder := newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
 	if err := holder.carryOutInvitations(ctx, home); err == nil || !holder.invited[invited.InvitationID].until.After(time.Now()) {
 		t.Fatalf("a round that could not keep its result: %v, and the pause %+v", err, holder.invited)
+	} else if again := holder.carryOutInvitations(ctx, home); again == nil || again.Error() != err.Error() {
+		t.Fatalf("while it waits for the next round it says %v, not %v", again, err)
+	} else if strings.Contains(err.Error(), invited.InvitationID) {
+		t.Fatalf("the round's error names the invitation: %v", err)
 	}
 	if err := os.Chmod(kept, 0o700); err != nil {
 		t.Fatal(err)
@@ -374,10 +397,13 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	}
 
 	// The issuer stops answering, with three invitations open.
+	var open []string
 	for _, name := range []string{"carol", "dave", "erin"} {
-		if _, err := w.inviteToTeam(t, ctx, name, "main"); err != nil {
+		invited, err := w.inviteToTeam(t, ctx, name, "main")
+		if err != nil {
 			t.Fatal(err)
 		}
+		open = append(open, invited.InvitationID)
 	}
 	w.Holder.stop(t)
 	listener, err := net.Listen("tcp", strings.TrimPrefix(w.Holder.Origin, "http://"))
@@ -398,9 +424,21 @@ func TestAnInvitationsAdmissionIsFinishedOnce(t *testing.T) {
 	}()
 	w.at(t, w.AliceHome)
 	holder = newTeamKeyHolder(w.Stack.TXTResolver(), t.Logf)
+	var said []string
 	for range 2 {
-		if err := holder.carryOutInvitations(ctx, home); asked.Load() != 1 {
+		err := holder.carryOutInvitations(ctx, home)
+		if asked.Load() != 1 || err == nil {
 			t.Fatalf("an issuer that does not answer was asked %d times: %v", asked.Load(), err)
+		}
+		said = append(said, err.Error())
+	}
+	// It lasts while the holder leaves the issuer alone, and is one error.
+	if said[0] != said[1] || strings.Count(said[1], "\n") != 0 {
+		t.Fatalf("the rounds said %q", said)
+	}
+	for _, id := range open {
+		if strings.Contains(said[0], id) || !strings.Contains(said[0], w.Holder.Origin) {
+			t.Fatalf("the round's error names an invitation, or not its issuer: %q", said[0])
 		}
 	}
 }

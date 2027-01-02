@@ -1,0 +1,1 @@
+- An agent that pipes its text into `--body-file /dev/stdin` is told that a message file must lie in its own folders (`file_outside_agent`). It got the system's error, `no such file or directory`. As before, nothing is sent.

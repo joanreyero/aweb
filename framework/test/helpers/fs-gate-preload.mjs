@@ -32,7 +32,10 @@
 //      prefix    or when it starts with this one. A path may reach the call as text or as bytes
 //                (the kernel's walk reads names as bytes: `lstatSync(Buffer)`): both match.
 //      when      "before" (default): hold the call before it is made; "after": once it has
-//                returned or thrown
+//                returned or thrown; "midway" (`writeFileSync` of a path, with no flag, only):
+//                hold it where the system has made its file, empty, and no byte is written yet.
+//                Node opens and writes in one call, so the gate makes the file empty itself, and
+//                the call that then goes on opens it again
 //      nth       the gate fires on the Nth matching call (default 1), once. A retire inspects
 //                the home three times: `nth` picks which inspection is held.
 //      contains  the call matches only when its second argument (the bytes a write is given)
@@ -95,7 +98,7 @@ const RELEASE_WAIT_MS = 30000;
 // ---- 1. the preload ---------------------------------------------------------------------------
 
 // The pause's own reads and writes, taken before any gate is installed: they never meet a gate.
-const exists = fs.existsSync.bind(fs), write = fs.writeFileSync.bind(fs);
+const exists = fs.existsSync.bind(fs), write = fs.writeFileSync.bind(fs), open = fs.openSync.bind(fs), close = fs.closeSync.bind(fs);
 
 function validGate(g) {
   const bad = (why) => new Error(`${GATES}: a gate ${why}: ${JSON.stringify(g)}`);
@@ -103,7 +106,8 @@ function validGate(g) {
   if (typeof g.name !== "string" || !/^[A-Za-z0-9_-]+$/.test(g.name)) throw bad("needs a name of letters, digits, - and _");
   if (typeof g.fn !== "string" || !(Object.hasOwn(SEAMS, g.fn) || (g.fn.endsWith("Sync") && typeof fs[g.fn] === "function"))) throw bad("needs fn, a node:fs sync function or a kernel seam");
   if ((typeof g.path === "string") === (typeof g.prefix === "string")) throw bad("needs either path or prefix");
-  if (g.when !== undefined && g.when !== "before" && g.when !== "after") throw bad('has a when that is neither "before" nor "after"');
+  if (g.when !== undefined && !["before", "after", "midway"].includes(g.when)) throw bad('has a when that is not "before", "after" or "midway"');
+  if (g.when === "midway" && (g.fn !== "writeFileSync" || g.throws !== undefined)) throw bad("has a midway that does not hold a writeFileSync");
   if (g.nth !== undefined && !(Number.isInteger(g.nth) && g.nth >= 1)) throw bad("has an nth that is not a positive integer");
   if (g.throws !== undefined && !(typeof g.throws === "string" && Number.isInteger(constants.errno[g.throws]))) throw bad("has a throws that is not a code of the system's");
   if (g.every !== undefined && !(g.every === true && g.throws !== undefined)) throw bad("has an every that is not true, or has it without throws");
@@ -157,6 +161,11 @@ async function installGates(specs, dir) {
       if (!hit.length) return original.apply(this, args);
       const failing = hit.find((g) => g.throws !== undefined);
       for (const g of hit) if (g.when === "before") { if (g.throws === undefined) pause(g); else met(g); }
+      for (const g of hit) if (g.when === "midway") {
+        if (typeof args[0] === "number" || args[2]?.flag) throw new Error(`the gate ${g.name} holds midway only a write to a path, with no flag`);
+        close(open(args[0], "w", args[2]?.mode));
+        pause(g);
+      }
       if (failing?.when === "before") throw fault(failing, args);
       let result;
       try { result = original.apply(this, args); } finally { for (const g of hit) if (g.when === "after") { if (g.throws === undefined) pause(g); else met(g); } }

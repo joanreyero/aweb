@@ -53,6 +53,38 @@ not replace the full run.
   0 green, 1 red, 2 no merge base, 5 not started for the load, 6 green but the
   change needs the full gate. `make` gives 2 for each of them but 0.
 
+## A test that starts agents
+
+A test or a proof script that starts an agent (`spawn`, `start`,
+`coordinators warm --ensure`, `take`) uses a stand-in for the harness program. It
+must never start the real harness program: that one runs with a real account,
+and nobody sees it.
+
+The trap: a command counts as an agent when `OATS_INSTANCE_HOME` names that
+agent's home, or when its working folder is inside that home (its `work` tree
+too): `callerInstance` in `framework/lib/caller-instance.mjs`. With a test `HOME`,
+the login environment is not read, and the new tmux server then gets a copy of
+the environment of that agent's own tmux server: its real `HOME` and `PATH`. And
+without a `TMUX_TMPDIR` of its own, the test starts no new server at all: its
+window opens in the server of the machine's real agents.
+
+So such a test keeps four rules:
+
+1. **It runs its starts from a folder outside every agent's home, with a clean
+   environment** (`env -i` and the names that it sets itself), **and with its own
+   `HOME` and `TMUX_TMPDIR`,** each a folder that `mktemp -d` made. All of them
+   are needed: `OATS_INSTANCE_HOME` alone makes it that agent in any folder, and
+   the working folder alone does so in a clean environment.
+2. **It names the stand-in by its full path,** in a launch configuration of the
+   test. The harness's own settings folder (`CLAUDE_CONFIG_DIR` for Claude Code)
+   is a folder of the test, set in the `env:` of that same configuration.
+3. **After its first start it reads `launch.executable` in the new agent's
+   `instance.json`,** and stops when that is not the stand-in.
+4. **It never filters out the warning `could not read your login environment`,**
+   and it stops when the warning names "a copy of the environment of the tmux
+   server this instance's home records": that is the trap. A right test shows
+   the warning with "this process's own environment".
+
 ## The daily merge of upstream
 
 `scripts/fork-daily-merge`, made for a timer at night, starts one lead when

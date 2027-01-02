@@ -19,7 +19,8 @@ function kill(pid, group = false) {
 function running(pid) {
   try { process.kill(pid, 0); } catch (e) { if (e.code === "ESRCH") return false; throw e; }
   // An orphan can await reaping in a container; zombies cannot execute work.
-  try { return !/^Z/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); }
+  // One that is being reaped at this moment is an X.
+  try { return !/^[ZX]/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); }
   catch { return false; }
 }
 function recordedPid(dir, name) {

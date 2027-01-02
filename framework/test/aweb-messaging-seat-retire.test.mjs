@@ -97,7 +97,7 @@ const exactRetire = (h, ...controller) => ["/pair/aweb", "--identity-home", join
 test("a connected agent's exact workspace is retired with its own credential and the founder selector", (t) => {
   const h = home(t);
   const r = retire(h, startedSeat(h, "wake"));
-  assert.deepEqual(r.ran, [deregister(h), exactRetire(h, "--founder-home", "/founder")]);
+  assert.deepEqual(r.ran, [exactRetire(h, "--founder-home", "/founder"), deregister(h)]);
   assert.deepEqual(r.meta, { retired: true });
 });
 
@@ -108,11 +108,11 @@ test("after a move of its client, a retire runs the client the settings pin; els
   const pinned = (sha256) => JSON.stringify({ team_founder_home: "/founder", client_path: moved, client_sha256: sha256 });
   const r = retire(h, startedSeat(h, "wake"), { env: { OATS_SETTINGS: pinned(createHash("sha256").update("new client bytes\n").digest("hex")) } });
   const onMoved = (argv) => [moved, ...argv.slice(1)];
-  assert.deepEqual(r.ran, [onMoved(deregister(h)), onMoved(exactRetire(h, "--founder-home", "/founder"))]);
+  assert.deepEqual(r.ran, [onMoved(exactRetire(h, "--founder-home", "/founder")), onMoved(deregister(h))]);
   assert.deepEqual(r.meta, { retired: true });
   // Bytes that are not the digest the settings pin are never run: the binding's client is, as before.
   const other = retire(h, startedSeat(h, "wake"), { env: { OATS_SETTINGS: pinned("0".repeat(64)) } });
-  assert.deepEqual(other.ran, [deregister(h), exactRetire(h, "--founder-home", "/founder")]);
+  assert.deepEqual(other.ran, [exactRetire(h, "--founder-home", "/founder"), deregister(h)]);
 });
 
 test("an admitted seat whose connect never started only releases its exact certificate", (t) => {
@@ -198,7 +198,7 @@ test("a workspace release must confirm the exact workspace, certificate and memb
 test("an agent of a hosted team leaves it with its own key, through the team's service", (t) => {
   const h = home(t), hosted = { admission: "hosted", api_base: "https://app.example/api" };
   const r = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" } });
-  assert.deepEqual(r.ran, [deregister(h), ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://app.example/api", "--json"]]);
+  assert.deepEqual(r.ran, [["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://app.example/api", "--json"], deregister(h)]);
   assert.deepEqual(r.meta, { retired: true });
   const refused = retire(h, startedSeat(h, "wake", hosted), { env: { OATS_SETTINGS: "{}" }, answer: (argv) => argv.includes("leave") ? { status: 2, json: { error: { code: "roster_reduction_unavailable", message: "no" } } } : { status: 0, json: {} } });
   assert.equal(refused.meta.reason, "seat_member");
@@ -273,9 +273,11 @@ test("a step that fails keeps the home, saying why", (t) => {
   const failing = (verb) => ({ answer: (argv) => argv.includes(verb) ? { status: 1, json: { error: { code: "x", message: "rate limit exceeded" } } } : nativeSuccess(argv) });
   const wake = retire(h, startedSeat(h, "wake"), failing("deregister"));
   assert.equal(wake.meta.reason, "seat_wake_registered");
-  assert.deepEqual(wake.ran, [deregister(h)], "the membership is left for the next retire");
+  assert.deepEqual(wake.ran, [exactRetire(h, "--founder-home", "/founder"), deregister(h)]);
+  assert.match(wake.warning, /rate limit exceeded; the agent has left its team and is still registered for wakes/);
   const member = retire(h, startedSeat(h, "wake"), failing("delete"));
   assert.equal(member.meta.reason, "seat_workspace_unsettled");
+  assert.deepEqual(member.ran, [exactRetire(h, "--founder-home", "/founder")], "an agent that did not leave can be started again, and is then woken as before");
   assert.match(member.warning, /rate limit exceeded/);
 });
 
@@ -314,7 +316,7 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   assert.equal(unknown.meta.reason, "seat_admission_unsettled");
   assert.match(unknown.warning, /waiting for Ada/);
   const started = retire(h, startedSeat(h, "wake", team), { env });
-  assert.deepEqual([started.ran, started.meta], [[deregister(h), exactRetire(h, "--key-holder")], { retired: true }]);
+  assert.deepEqual([started.ran, started.meta], [[exactRetire(h, "--key-holder"), deregister(h)], { retired: true }]);
   const off = retire(h, startedSeat(h, "wake", team), { env, answer: (argv) => argv.includes("delete")
     ? { status: 1, json: { release: { outcome: "pending", next_step: "Waiting for Ada's computer" } } } : nativeSuccess(argv) });
   assert.equal(off.meta.reason, "seat_workspace_unsettled");
@@ -715,7 +717,7 @@ test("an agent that a founder's home let in leaves through the team's key holder
   for (const state of ["moved", "no folder at all"]) {
     const h = home(t), env = letInBy(founderHome(h, state));
     const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: ofMain });
-    assert.deepEqual([connected.ran, connected.meta], [[deregister(h), exactRetire(h, "--key-holder")], { retired: true }], state);
+    assert.deepEqual([connected.ran, connected.meta], [[exactRetire(h, "--key-holder"), deregister(h)], { retired: true }], state);
     const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: ofMain });
     assert.deepEqual([admitted.ran, admitted.meta], [[mainLeaves(h)], { retired: true }], state);
   }
@@ -723,7 +725,7 @@ test("an agent that a founder's home let in leaves through the team's key holder
   for (const state of ["held", "a link that leads nowhere", "not confirmed yet", "a file in the place of its folder"]) {
     const h = home(t), founder = founderHome(h, state), env = letInBy(founder);
     const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: ofMain });
-    assert.deepEqual([connected.ran, connected.meta], [[deregister(h), exactRetire(h, "--founder-home", founder)], { retired: true }], state);
+    assert.deepEqual([connected.ran, connected.meta], [[exactRetire(h, "--founder-home", founder), deregister(h)], { retired: true }], state);
     const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: ofMain });
     assert.deepEqual([admitted.ran, admitted.meta], [[mainRemoves(founder)], { retired: true }], state);
     const refused = retire(h, startedSeat(h, "admit", MAIN), { env, answer: () => ({ status: 2, json: { error: { message: "the key cannot be used" } } }) });
@@ -731,13 +733,13 @@ test("an agent that a founder's home let in leaves through the team's key holder
   }
   // The founding itself keeps the admin team's key, in another file, and no key holder answers for that team.
   const h = home(t), founder = founderHome(h, "moved");
-  assert.deepEqual(retire(h, startedSeat(h, "wake"), { env: letInBy(founder) }).ran, [deregister(h), exactRetire(h, "--founder-home", founder)]);
+  assert.deepEqual(retire(h, startedSeat(h, "wake"), { env: letInBy(founder) }).ran, [exactRetire(h, "--founder-home", founder), deregister(h)]);
 });
 
 test("the key holder does not answer, or refuses: the home of an agent whose team's key moved is kept, with what it said", (t) => {
   const h = home(t), env = letInBy(founderHome(h, "moved")), waiting = "Waiting for Ada's computer to take this agent off main. Retire the agent again when it is on.";
   const connected = retire(h, startedSeat(h, "wake", MAIN), { env, answer: (argv) => argv.includes("delete") ? { status: 1, json: { release: { outcome: "pending", code: "retired_key_holder_required", next_step: waiting } } } : ofMain(argv) });
-  assert.deepEqual([connected.ran.length, connected.meta], [2, { retired: false, reason: "seat_workspace_unsettled" }]);
+  assert.deepEqual([connected.ran.length, connected.meta], [1, { retired: false, reason: "seat_workspace_unsettled" }]);
   assert.match(connected.warning, /Waiting for Ada's computer.*the home and its retirement evidence are kept/);
   writeFileSync(join(h, SEAT_HOME, "signing.key"), "invented");
   const admitted = retire(h, startedSeat(h, "admit", MAIN), { env, answer: inMain([member()], () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: waiting } } })) });
@@ -901,5 +903,5 @@ console.log(${JSON.stringify(JSON.stringify(ofMain(["delete"]).json))});
 
   const second = retireAsInstalled(f, name);
   assert.deepEqual([second.status, existsSync(h)], [0, false], `${second.stdout}${second.stderr}`);
-  assert.deepEqual(asked().slice(1), [deregister(h), exactRetire(h, "--key-holder")].map((argv) => argv.slice(1)));
+  assert.deepEqual(asked().slice(1), [exactRetire(h, "--key-holder"), deregister(h)].map((argv) => argv.slice(1)));
 });

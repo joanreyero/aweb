@@ -656,20 +656,23 @@ says what a clone carries and what it does not.
 
 ### Retire
 
-Retirement runs active capability retire hooks in reverse spawn order before the home disappears. The aweb
-integration deletes the instance identity here. `oats.okf` captures nothing
+Retirement stops the agent's session, and then ends what others reach the agent by: the aweb
+integration ends the instance's identity right after the stop, so a retire takes no new mail while
+it cleans up ([The release hook](capabilities.md#the-release-hook)). It then copies the work, and runs the
+retire hooks of the other capabilities in reverse spawn order, before the home disappears. `oats.okf` captures nothing
 at retirement: an instance proposes before it finishes, and for one that
 retired without proposing, the operator proposes from its retirement recovery
 copy ([the flow](knowledge.md#the-flow)). Retirement never waits for a model
 or GitHub.
 
-A spawn that is killed after its spawn hooks started and before it wrote the
-home's record (SIGKILL, a container stop, a dropped connection) leaves a home
-`oats retire` still cleans up: the spawn records, before its first spawn hook,
-which retire hooks a retire must run, and the retire runs them before it
-removes the home. A home whose record does not say which retire hooks to run,
-and that has no such marker, is refused with `E_UNIDENTIFIED_INSTANCE_HOME`
-and kept; `--force` removes it without running a hook, once what its
+A spawn that is killed before it wrote the home's record (SIGKILL, a container
+stop, a dropped connection) leaves a home that `oats status` calls `FAILED` and
+`oats retire` still cleans up: from the home's first file on, the spawn records
+what a retire must undo, which is the work tree and its branch, and the retire
+hooks once a spawn hook runs. In an organisation's directory that holds for a
+home that is still [empty](capabilities.md#empty-home) too. A home whose record
+does not say which retire hooks to run, and that has no such marker, is refused
+with `E_UNIDENTIFIED_INSTANCE_HOME` and kept; `--force` removes it without running a hook, once what its
 capabilities registered is cleaned up by hand
 ([A spawn in progress](capabilities.md#manifest)).
 
@@ -680,7 +683,9 @@ retire's `warnings` and stays readable after the home is gone: each one is a
 
 `oats retire <instance>` reads these flags: `--plan`, `--plan-revision <rev>`
 with `--idempotency-key <key>`, `--home <path>`, `--dir <d>`, `--server <id>`,
-`--self`, `--discard-worktree`, `--keep-dir`, `--force` and `--json`. Any
+`--self`, `--discard-worktree`, `--keep-dir`, `--force`,
+`--only-if-nothing-owed` with `--not <kind>`
+([Retire only when nothing is owed](desktop-cli-api.md#retire-only-if-nothing-owed)) and `--json`. Any
 other flag, and any argument after the instance, is refused with `E_BAD_ARGS`
 before anything happens: before a plan is read, a child is stopped, a hook
 runs, or a routed retire is sent to its server. The refusal names the flag
@@ -742,7 +747,7 @@ as anyone's child, by a retire or by `oats instance stop`. Its session may go
 on running after its parent is retired, and the retire's answer does not name
 it; `oats status` is where it shows.
 
-Before any retire hook runs, retire preserves the instance's uncommitted and
+Before any retire hook but the [release](capabilities.md#the-release-hook) runs, retire preserves the instance's uncommitted and
 unmerged work: a verified recovery under `.oats-retirement/recovery/`, named in
 the summary. One retire writes at most one recovery directory. A worktree
 recovery is a standalone clone that carries the
@@ -931,7 +936,9 @@ read, refuses with `E_WORK_INSPECTION_FAILED`, naming both paths. The first
 inspection runs before the session is stopped and before any retire hook:
 nothing was stopped, run or removed. At the inspection before the hooks the
 refusal says that no retire hook has run and nothing was deleted, and
-whether the session has been stopped. After the hooks it says that they
+whether the session has been stopped. Where the agent's address has ended by
+then, every refusal says so, and that a second retire finishes it: no start
+takes the home any more. After the hooks it says that they
 have run, that the home, its work and the pre-hook recovery (if any) are
 kept, and whether the session has been stopped.
 
@@ -1442,7 +1449,11 @@ leaves what happened on disk (OATS 0.53.0):
 
 - **Its outcome, always.** `.oats-retired-<instance>.json` beside the home
   holds `ok: false`, the code and the sentence the retire answered, and
-  `retry`, the command that retries it. Its log is
+  `retry`, the command that retries it. The file is there whole or not at
+  all: it is written beside its place (`<file>.tmp-<pid>`) and renamed. Until
+  it is there, the completion is still at work, and `oats status` says
+  `running`; when it could not be written, for example on a full disk, the
+  log says so. Its log is
   `.oats-retired-<instance>.log`. `oats status` and the Desktop show the
   outcome as a failed deferred retirement until a retire of the instance
   completes. No other command clears it: to drop it without retiring the

@@ -20,8 +20,10 @@ func newThreadCommand() *cobra.Command {
 			"  aweb thread title --conversation-id <id> --title \"<title>\"\n" +
 			"      another title\n" +
 			"  aweb thread card --conversation-id <id>\n" +
-			"      what a thread is about, and what is owed in it now",
+			"      what a thread is about, and what is owed in it now\n" +
+			"  aweb thread owed\n" +
+			"      what is owed in all of them, in one answer",
 	}
-	command.AddCommand(newThreadOpenCommand(), newThreadAskCommand(), newThreadUpdateCommand(), newThreadPlanCommand(), newThreadTitleCommand(), newThreadCardCommand())
+	command.AddCommand(newThreadOpenCommand(), newThreadAskCommand(), newThreadUpdateCommand(), newThreadPlanCommand(), newThreadTitleCommand(), newThreadCardCommand(), newThreadOwedCommand())
 	return command
 }

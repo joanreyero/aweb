@@ -1234,6 +1234,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
 | `oats restart <instance> [--now] [--empty]` | Starts one agent's program again with its conversation, at the end of its turn, or stops nothing; `--empty` begins an empty conversation instead ([Restart with the conversation](#restart-with-the-conversation)). |
+| `oats model list [<instance>]`, `oats model set <instance> (<setting> \| --soul) [--now] [--empty]` | The models of Claude that an agent can run on here, and its program started again on another one with its conversation, or the agent as it was ([Change the model](#change-the-model)). |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
 | `oats retire <instance>` | Ends the session and retires the instance ([souls-and-instances.md](souls-and-instances.md#retire)). |
 
@@ -1616,13 +1617,15 @@ now the last one, so a later restart goes on with that.
   every check of the start passes before the stop. So no other command works on
   the agent between the two, and no other restart begins before this one has its
   answer. **A permanent agent** is stopped after those checks too, but before its
-  launch hook, which ends the grant that its session speaks by. When the hook
-  then fails, the agent is down, and `error.details.running` is `false`.
+  launch hook, which ends the grant that its session speaks by. The last look at
+  Claude's sign-in comes after that hook. When the hook or that look then fails,
+  the agent is down, and `error.details.running` is `false`.
 - **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
   it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
   the agent again. It does the same when the program ends by itself in the wait.
 - **The launch is the recorded one,** as for `--continue`: the restart takes no
-  model, harness or launch configuration.
+  model, harness or launch configuration. [`aweb model set`](#change-the-model)
+  is a restart on another model.
 - **What a restart ends:** the agent's background commands, monitors and
   wake-up. Its timers of `CronCreate` come back with the conversation. The agent
   is told so, and which ones where that is known, when its conversation goes on
@@ -1663,7 +1666,7 @@ meet; each other refusal of `session start` can come too, with the same field.
 | Code | When | Was it stopped? |
 |---|---|---|
 | `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Antigravity) or `provider-unsupported` | no |
-| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
+| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. That is always so for an agent that runs Codex or Antigravity directly in tmux. `--now` restarts it | no |
 | `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
 | `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |
 | `E_INSTANCE_RETIRING` | A retire of the agent is at work, or is owed | no |
@@ -1682,6 +1685,102 @@ one case before the framework: an agent of a machine that was removed
 
 `scripts/test-agent-restart.mjs` in aweb's repository shows it with a built
 release.
+
+<a id="change-the-model"></a>
+#### Change the model (`aweb model`)
+
+`aweb model list` and `aweb model set` (feature `agent-model`; `oats model` is the
+same) show the models that an agent can run on here, and start it again on another
+one with its conversation. **The agent runs on the new model, or it is as it was.**
+They work on the agents of this machine, and on Claude alone.
+
+**A choice is a launch setting that names a model of Claude:** one of this
+machine's file (`~/.oats/config/launch-configs.yaml`) or of the deployment
+([Launch configurations](configuration.md#launch-configurations)).
+There is no list of models in the framework, so a new model is a new setting. The
+other choice is `--soul`: what the agent's soul names now, as
+`--reselect-launch` reads it.
+
+`aweb model list [<agent>] [--json]` answers:
+
+| Field | What it says |
+|---|---|
+| `agent`, `harness` | the agent (`null` without one) and what runs it |
+| `now` | `model` and `launchConfig` that its home records, each `null` when it names none. `null` without an agent |
+| `choices` | `launchConfig`, `harness` and `model` of each setting. Never its environment, its arguments or its paths |
+| `soul` | `model` and `launchConfig` that `--soul` gives. `null` when that is no model of Claude, or cannot be told (`warnings` says why) |
+
+`aweb model set <agent> (<setting> | --soul) [--now] [--empty] [--json]` does this,
+in this order:
+
+1. **It plans the start** as `--launch-config` does, with each check that a start
+   makes. When the agent has that launch already, it ends here: `changed: false`,
+   and nothing was stopped.
+2. **It looks the conversation up,** as [a restart](#restart-with-the-conversation)
+   does. `--empty` is the choice of an empty one.
+3. **It asks Claude for one word on the new model.** The request has the program,
+   the arguments and the environment of the new start, so it is on the agent's own
+   account. It has no tool, no hook, no MCP server and no transcript, and it does
+   not run in the agent's home. The hooks and the servers that the setting's own
+   arguments name (`--settings`, `--mcp-config`) stay off too, by Claude's safe
+   mode: a Claude before 2.1.169 does not have it, and the answer is
+   `E_MODEL_UNCHECKED`. The rest of the setting's `--settings` counts, as the
+   account and the service can be named there. A path in a setting's arguments has
+   to be absolute: the request runs in an empty folder of its own, and does not
+   find another one (`E_MODEL_UNCHECKED`). A good model and a wrong one both
+   answer in about two seconds. A stop wins here too: an agent that is stopped
+   while Claude is asked is not started again (`E_SESSION_NOT_RUNNING`), and one
+   that somebody starts meanwhile runs on as it is (`E_SESSION_RUNNING`).
+   Without this, a wrong model shows only in the agent's next turn, while its
+   program looks alive. Nothing of the environment, and nothing that Claude
+   writes, goes into an answer or a log: only the kind of an error, such as
+   `rate_limit`.
+4. **It waits for the end of the turn,** two minutes at most, as a restart does.
+   `--now` cuts the turn.
+5. **It stops the agent and starts it on the new model,** under one lock, and
+   watches the new program for five seconds.
+6. **It records the new launch,** after those five seconds and not before.
+
+**When the new program does not start, or ends in those five seconds,** the agent
+comes back on the model that it had, with the conversation that it had, under the
+same lock (`E_MODEL_START_FAILED`). It gets an empty conversation only when the
+caller chose `--empty` and there is none to go back to. An agent that did not run
+is started on the new model, and stays stopped when that fails.
+
+**When the command is killed** before the new launch is recorded, the home still
+names the old model, and the next start uses that. The new program can run
+meanwhile, so `aweb model set` to either model is a change then. For two minutes
+at most it is refused `E_LIFECYCLE_BUSY`.
+
+**A conversation that is larger than the new model's context** goes on, and the
+start does not fail: Claude makes a summary of it by itself, in the next turn, and
+goes on from the summary (measured with Claude Code 2.1.355). **The summary
+stays,** also when the agent goes back to the larger model. So the command says it
+before it stops anything (to stderr), and in `warnings`, when the last answer in
+the conversation counted more tokens than the new model takes. It does not refuse
+for it.
+
+**The answer** (exit code 0) is that of a restart, with `changed: true`, `before`
+(`model` and `launchConfig`) and the new `model` and `launchConfig`. With
+`changed: false` it has `instance`, `home`, `model`, `launchConfig`, `running` and
+`warnings`.
+
+**A refusal** has exit code 1 and, from the moment that the agent was found,
+`error.details.running`, as a restart has, and `error.details.model` and
+`error.details.launchConfig`: what the home records after it, which is always what it
+recorded before. These codes come beside those of a restart:
+
+| Code | When | Was it stopped? |
+|---|---|---|
+| `E_LAUNCH_CONFIG_UNKNOWN` | There is no such setting here, or it names no model | no |
+| `E_LAUNCH_CONFIG_MISMATCH` | The setting, or what the soul names, is for another harness | no |
+| `E_MODEL_UNKNOWN` | Claude does not know the model, or the account may not use it; or the soul names none | no |
+| `E_MODEL_UNCHECKED` | The model could not be checked. `details.reason`: `no-answer` (none in 30 seconds), `not-started`, `error` or the kind of error that Claude named, `environment` (what the launch would sign in with cannot be read), `harness` (the agent does not run Claude, or runs on a session provider), or `setting-changed` (the setting was changed during the wait) | no |
+| `E_LAUNCH_EXECUTABLE`, `E_LAUNCH_ENV_CHANGED`, `E_LAUNCH_ENV_MISSING` | The new launch cannot start, or the one that runs could not be started again: there would be no way back | no |
+| `E_MODEL_START_FAILED` | The new program did not start. The agent is as it was: it runs again on the old model, or is still stopped. `details.failed`: the `model` and `launchConfig` that were tried, and the `code` | yes, and it was started again |
+| `E_SESSION_START_FAILED` | Neither the new program nor the old one started. The home records the old model, and the conversation is kept: `aweb restart` tries again | yes |
+
+`scripts/test-agent-model.mjs` in aweb's repository shows it with a built release.
 
 #### The launch environment a resume runs under
 

@@ -149,6 +149,7 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 	for _, args := range [][]string{
 		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"restart", "helper-1", "--now"}, {"retire", "helper-1"},
+		{"model", "list"}, {"model", "set", "helper-1", "claude-opus", "--now"},
 		{"session", "input", "--home", "/agents/helper/instances/helper-1", "--text-file", "/tmp/line"},
 		{"session", "inspect", "--home", "/agents/helper/instances/helper-1", "--json"},
 		{"schedule", "list"}, {"schedule", "show", "product/nightly"}, {"schedule", "test", "product/nightly"},
@@ -210,6 +211,8 @@ func TestAutomationsHandOverOnlyTheReads(t *testing.T) {
 		says string
 	}{
 		{[]string{"schedule"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"model"}, "aweb model takes list [AGENT] or set AGENT"},
+		{[]string{"model", "helper-1", "claude-opus"}, "aweb model takes list [AGENT] or set AGENT"},
 		{[]string{"schedule", "add", "nightly", "--file", "spec.json"}, "aweb schedule takes list, show ID or test ID"},
 		{[]string{"schedule", "run", "product/nightly"}, "aweb schedule takes list, show ID or test ID"},
 		{[]string{"schedule", "host", "install"}, "aweb schedule takes list, show ID or test ID"},

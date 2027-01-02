@@ -29,7 +29,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { hookCleanupComplete } from "./hook-outcome.mjs";
-import { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord, nonEmptyString, retireCleanupAdmission } from "./retire-admission.mjs";
+import { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, hasEarlierReceipt, identifiedHomeRecord, isEmptyStart, nonEmptyString, retireCleanupAdmission } from "./retire-admission.mjs";
 export { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord } from "./retire-admission.mjs";
 import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
@@ -140,6 +140,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
+import { conditionFlags, conditionRefusal, lastLookIn, noRelease, releaseAnswer, releaseEnv, releasesOf } from "./retire-release.mjs";
 import { dropRemovalRecord, foldersThatStay, openFolders, readRemovalRecord, removeHome, writeRefused, writeRemovalRecord } from "./retire-removal.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
@@ -176,7 +177,7 @@ import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
-import { CLAIM_VERBS, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
+import { CLAIM_VERBS, RELEASED_SAID, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, releasedMarker, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
@@ -1595,7 +1596,7 @@ export function runLifecycleHooks(event, o) {
   if (!step.done) throw new Error(`runLifecycleHooks: a ${event} hook here runs only in an async spawn`);
   return step.value;
 }
-/** The hooks of `event` in capability order (reversed for retire), each answer taken by
+/** The hooks of `event` in capability order (reversed for release and retire), each answer taken by
  *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, except the spawn hook
  *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
  *  `receipts` (the spawn's): `{ commit(meta), onStart(group), survived() }`, the marker's writer for
@@ -1603,7 +1604,7 @@ export function runLifecycleHooks(event, o) {
  *  what is told when that group survived its ending. `retry`: a retire of a home whose cleanup did
  *  not finish before (pairHook). */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts, retry = false }) {
-  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
+  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {}, releases: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
   if (!soulDir && home) soulDir = instanceSoulDir(home);
@@ -1617,14 +1618,15 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
   const trusted = (resolved.capabilities || []).map((cap) => trustedCapability(home, cap, trust));
   const envDeclarations = new Map(trusted.map(({ cap }) => [cap.id, { names: new Set(cap.environment || []), namespaces: [...(cap.environmentNamespaces || [])] }]));
   const caps = [...trusted];
-  if (event === "retire") caps.reverse();
+  if (event === "retire" || event === "release") caps.reverse();
   for (const { cap, problem } of caps) {
-    for (const miss of cap.missingRequires || []) {
+    // (A release is one part of a retire, whose own hooks say these.)
+    if (event !== "release") for (const miss of cap.missingRequires || []) {
       results.warnings.push(`${cap.id}${cap.layer ? ` (${cap.layer})` : ""}: required command "${miss.command}" not on PATH — ${miss.why || "needed by this capability"}${miss.install ? ` (install: ${miss.install})` : ""}`);
     }
-    if (cap.executable && !cap.trust?.trusted) results.warnings.push(`${cap.id}: executable surface disabled — ${cap.trust?.reason || "not trusted"}`);
+    if (event !== "release" && cap.executable && !cap.trust?.trusted) results.warnings.push(`${cap.id}: executable surface disabled — ${cap.trust?.reason || "not trusted"}`);
     const cmd = cap.hooks?.[event];
-    if (!cmd) continue;
+    if (!cmd || (event === "release" && !cap.hooks.retire)) continue;
     // A hook that has ended already (`finished`: capability → the meta it answered, or undefined)
     // is not run: it is in the order, with that meta, as if this call had run it.
     if (finished?.has(cap.id)) {
@@ -1693,7 +1695,15 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
     // What whoever retires is told, when its unfinished cleanup is all that is left: in its own words.
-    if (event === "retire" && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
+    if ((event === "retire" || event === "release") && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
+    if (event === "release") {
+      results.releases[cap.id] = releaseAnswer(cap.id, o);
+      // It ended nothing, so nothing of it is done.
+      if (Object.keys(results.releases[cap.id]).length) {
+        if (o.warning) results.warnings.push(o.warning);
+        return undefined;
+      }
+    }
     if (o.brief) results.briefs.push(`- ${o.brief}`);
     if (o.warning) results.warnings.push(o.warning);
     if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
@@ -3635,6 +3645,20 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   const planWarnings = [...(hooks.warnings || []), ...previewNotices, ...providerWarnings];
   return { recipe, command, trustHome, declaredEnv, removedEnv, harness, model: model || undefined, modelSource, yolo, config, executable, executablePaneSide, preflight: problems, ok: problems.every((c) => c.ok), selectionSource, frozen, launchChoice, warnings: [...planWarnings, ...relayedCheckWarnings(checkWarned, planWarnings.length)], previewedHooks: hooks.previewed || [], volatileEnv: hooks.volatileEnv || [], ...(hooks.meta ? { hookMeta: hooks.meta } : {}), ...(hooks.dialogClaims ? { hookDialogClaims: hooks.dialogClaims } : {}) };
 }
+/** What a start of `home` under `selection` (or `reselect`: homeLaunchLayers) would run, planned as a preview
+ *  that runs no launch hook → `{ recipe, model, of, env }`, or the first refusal that the start would answer.
+ *  `of(name)`: launchEnvironment's one answer for a name of its environment. `env()`: launchEffectiveEnv. */
+export function plannedLaunchOf(home, meta, { selection = {}, reselect = null, teams, defaultTeam, teamsSource, env = process.env, io } = {}) {
+  const contextDir = meta.repo && existsSync(meta.repo) ? resolve(meta.repo) : dirname(dirname(dirname(dirname(home))));
+  let agent; try { agent = findAgent(dirname(dirname(dirname(home))), meta.agent); } catch { agent = undefined; }
+  let read; const pane = () => (read ??= previewPaneEnvironment({ home, meta, io }));
+  const plan = planLaunch({ home, instance: meta.instance, meta, contextDir, agentLike: agent || { harness: meta.harness, model: meta.model, yolo: meta.yolo }, selection, reselect, resolvedCfg: resolvedFromHome(home, meta, { teams, defaultTeam, teamsSource }), env, preview: true, noHooks: true, pane });
+  const failed = plan.preflight.find((check) => !check.ok);
+  if (failed) throw oatsError(failed.code, failed.detail);
+  const { recipe, harness } = plan, configEnv = recipe.env, hooksEnv = recipe.hooks?.env || {};
+  const launch = launchEnvironment({ configEnv, configName: recipe.launchConfig, capabilities: { env: hooksEnv }, removed: plan.removedEnv, env, pane, cwd: home });
+  return { recipe, model: recipe.model, of: launch.of, env: () => launchEffectiveEnv({ base: env, hooksEnv, configEnv, launch, harness }) };
+}
 /** The names a package probe of `harness` depends on: where its program is found and runs, the
  *  home directory, and that harness's own selector. */
 const probeNames = (harness) => ["PATH", "HOME", ...(HARNESS_FOLDER_VAR[harness] ? [HARNESS_FOLDER_VAR[harness]] : [])];
@@ -4892,8 +4916,62 @@ function* spawnBody(root, agent, o = {}) {
   // an absent tmux binary must fail with nothing created, never after a
   // populated home exists.
   if (launch && !provider && !which(backend)) throw new Error(`${backend} not installed (brew install tmux); nothing was created`);
+  let branch;
+  let hookRes = null;
+  // Body: instructions are a generated instance-local view; the home carries no soul
+  // link (the composed AGENTS.md already holds the soul's instructions). The soul
+  // directory this instance incarnates is RECORDED (instance.json `soulDir`) and handed
+  // to every classic lifecycle hook and dispatched command as OATS_SOUL. A workspace soul (o.prepared)
+  // lives in the per-commit cache agents/<name>/souls/<commit12>/ and agents/<name>/soul
+  // is only the kernel-owned "current" POINTER (swapped by every ensureWorkspaceSoul,
+  // including a preview's). The record names ITS commit's directory by realpath — never
+  // the pointer — so a later fetch can move "current" without changing what a running
+  // instance's hooks see (decision 7); the OKF hook's owner pin stays valid.
+  const homeSoulTarget = homeSoulTargetOf(agent, o.prepared, soulDir);
+  const preparedSoulId = o.prepared ? preparedSoulIdOf(o.prepared.soulEntry) : undefined;
+  // What the record says of the workspace and the teams, for the final record and, before it, for
+  // the marker written ahead of the spawn hooks: a retire's hooks read both from the record.
+  // M5/3a: the workspace's name and the deployment directory are recorded, so a home
+  // answers them (inspect/operation run --home, OATS_WORKSPACE_NAME) without discovery.
+  // Team model v2: the teams at spawn, exactly as the providers received them (OATS_TEAMS: mapped
+  // rows only) and the default, recorded as EVIDENCE beside `providers` (never inside that
+  // capability-keyed map). A home's hooks and operations get the LIVE set (liveTeams); this is
+  // what they fall back to when the workspace cannot answer.
+  const workspaceRecord = workspaceRecordOf(o.prepared);
+  // #796: the in-progress marker, which covers a parent killed at any moment before its record is
+  // written. The home is made with it (placeNewHome), so a home that a start left half-made says so.
+  let inProgressMarker = false;
+  const inProgressStartedAt = new Date().toISOString();
+  /** `step`: what the spawn does next when it writes the marker. "home": it fills the home, and has
+   *  made nothing outside it, so nothing is owed. "tree": Git makes the work tree and its branch, and
+   *  both are owed. "spawn", "worktree": those hooks run. Until the spawn hooks have answered, each
+   *  capability with a spawn hook may have started: the retire hook of every one of them is owed, and
+   *  there is no receipt of theirs yet, but the one a hook has published (`meta`, the hooks' meta with
+   *  it: runReceiptHook). Its writer makes it durable for a home that bears a spawn receipt.
+   *  Before the hooks the marker names no capability: none has run, so a retire runs no hook. */
+  const spawnInProgressMarker = (step, hook, { meta } = {}) => {
+    const beforeHooks = step === "home" || step === "tree", event = beforeHooks ? "spawn" : step;
+    const treeBranch = work === "worktree" ? plannedBranch : branch;
+    const attempted = beforeHooks ? [] : hookRes ? hookRes.order || [] : resolvedCfg.capabilities.filter((c) => c.hooks?.spawn).map((c) => c.id);
+    const retireOwed = new Set(attempted.filter((id) => resolvedCfg.capabilities.find((c) => c.id === id)?.hooks?.retire));
+    return { ...buildQuarantineMarker({
+      instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId,
+      incomplete: [event === "worktree" ? "the spawn is running its worktree hooks; until its process is gone this home is a spawn in progress" : "the spawn has not written its record; until its process is gone this home is a spawn in progress"],
+      failed: [{ capability: "oats.kernel", event }],
+      outstandingHooks: retireOwed, outstandingGit: new Set(work !== "worktree" || step === "home" ? [] : treeBranch ? ["worktree", "branch"] : ["worktree"]),
+      repoAbs, work, branch: treeBranch, resolvedCfg: beforeHooks ? { capabilities: [] } : resolvedCfg, hookMeta: meta ?? hookRes?.meta ?? {}, launched: false, tmux: { session, window: instance },
+      reason: event === "worktree" ? "spawn interrupted while its worktree hooks ran" : "spawn interrupted before its record was written",
+      workspaceRecord,
+    }), inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch: treeBranch, baseOid: plannedBase?.oid, ...hook } };
+  };
+  const writeSpawnInProgressMarker = (step, hook, more) => {
+    // Never through a home a hook put in its place.
+    if (work === "directory") assertDirectoryHome(home, homeReal);
+    writeQuarantineMarker(home, spawnInProgressMarker(step, hook, more), {}, work === "directory" ? 0o600 : undefined);
+    inProgressMarker = true;
+  };
   // Exclusive placement reservation: the parent may be created, the home
-  // itself never with `recursive` — EEXIST means another spawn (a concurrent
+  // itself never over another — E_PLACEMENT_TAKEN means another spawn (a concurrent
   // apply of the same decision, or anything else) got here first, and this one
   // has touched nothing.
   assertHostRunAdmission();
@@ -4904,12 +4982,8 @@ function* spawnBody(root, agent, o = {}) {
     homeDirsMade.push(dir);
     if (!firstMade || dir === dirname(firstMade) || dir === dirname(dir)) break;
   }
-  // 0700: the home holds the instance's identity keys, TASK.md and transcripts.
-  try { mkdirSync(home, { mode: 0o700 }); }
-  catch (e) {
-    if (e?.code === "EEXIST") throw Object.assign(oatsError("E_PLACEMENT_TAKEN", `${instance} already exists at ${home} (a concurrent spawn won the placement); nothing was created by this call`), { instance, home });
-    throw e;
-  }
+  placeNewHome(home, spawnInProgressMarker("home", {}));
+  inProgressMarker = true;
   removeStaleReceipt(home);
   const createdHomeIdentity = directoryIdentity(home);
   // Names are deployment-wide, but the reservation above is per soul: a concurrent
@@ -4919,7 +4993,7 @@ function* spawnBody(root, agent, o = {}) {
   if (o.instance === undefined) {
     const holders = deploymentInstanceHomes(root).get(instance) ?? [];
     if (holders.length > 1) {
-      try { rmdirSync(home); } catch { /* empty by construction; leave it rather than recurse */ }
+      takeBackNewHome(home);
       const other = holders.find((h) => resolve(h) !== resolve(home)) ?? null;
       // A suggested name is refused as the same name given with --name would be.
       if (o.name !== undefined || suggested) throw Object.assign(oatsError("E_INSTANCE_NAME_TAKEN", `instance name "${instance}" was taken by a concurrent spawn in this deployment (${other}); nothing was created by this call — ${suggested ? "spawn again to have another name suggested" : "pick another --name"}`), { instance, home: other });
@@ -4930,26 +5004,28 @@ function* spawnBody(root, agent, o = {}) {
   // package preflight, both of which shell out — a window in which anything able
   // to write in the agent directory can swap `instances/` for a link elsewhere,
   // and mkdirSync follows it (reviewer-a6aa1c5). Re-assert on the directory that
-  // now exists, before a single file is written into it (materialize included)
-  // or any hook runs.
+  // now exists, before a single file but its marker is written into it
+  // (materialize included) or any hook runs.
   // This narrows the window to the mkdir itself rather than closing it outright:
   // Node has no openat/O_NOFOLLOW-relative API, so a truly hostile filesystem
   // needs OS-level protection on the deployment, not a pathname check.
   const createdReal = realpathSync(home);
   if (resolve(createdReal) !== resolve(expectedHome)) {
-    // Remove only what we just made, only if it is still empty, and never
+    // Remove only what we just made, only if nothing else is in it, and never
     // recursively — whatever lives at an unexpected destination is not ours.
-    try { rmdirSync(createdReal); } catch { /* not empty or not removable: leave it and say so */ }
-    throw oatsError("E_NO_CANONICAL_ROOT", `instance home ${home} was created at ${createdReal}, not at ${expectedHome} — the path changed after it was validated (a swapped instances/ link), so nothing has been written into it and the spawn is aborted`);
+    takeBackNewHome(createdReal);
+    throw oatsError("E_NO_CANONICAL_ROOT", `instance home ${home} was created at ${createdReal}, not at ${expectedHome} — the path changed after it was validated (a swapped instances/ link), so nothing was left in it and the spawn is aborted`);
   }
   // One rollback from here to the first lifecycle hook: the home is ours
   // (placement won) and nothing outside it exists yet, so removing the home
-  // WHOLE is the entire compensation. `rmSync` recursive: a prepared home is
+  // WHOLE is the entire compensation. Recursive: a prepared home is
   // populated by materialize (modules, skills, AGENTS.md, instance.json) — a
   // non-recursive rmdir would leave it behind and the retry would find its
   // name taken (M1). Nothing of a classic home exists at this point either.
+  // Its marker goes last (removeHome), so a spawn that is killed here leaves a
+  // home that a retire still knows.
   const rollbackEmptyOrPreparedHome = (e) => {
-    try { rmSync(home, { recursive: true, force: true }); }
+    try { removeHome(home); }
     catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
     return e;
   };
@@ -5034,16 +5110,6 @@ function* spawnBody(root, agent, o = {}) {
   }
   initializeNativeHistory(home);
 
-  // Body: instructions are a generated instance-local view; the home carries no soul
-  // link (the composed AGENTS.md already holds the soul's instructions). The soul
-  // directory this instance incarnates is RECORDED (instance.json `soulDir`) and handed
-  // to every classic lifecycle hook and dispatched command as OATS_SOUL. A workspace soul (o.prepared)
-  // lives in the per-commit cache agents/<name>/souls/<commit12>/ and agents/<name>/soul
-  // is only the kernel-owned "current" POINTER (swapped by every ensureWorkspaceSoul,
-  // including a preview's). The record names ITS commit's directory by realpath — never
-  // the pointer — so a later fetch can move "current" without changing what a running
-  // instance's hooks see (decision 7); the OKF hook's owner pin stays valid.
-  const homeSoulTarget = homeSoulTargetOf(agent, o.prepared, soulDir);
   if (!existsSync(join(home, "CLAUDE.md"))) symlinkSync("AGENTS.md", join(home, "CLAUDE.md"));
 
   // Skills: module skills were copied WHOLE and FLAT into <home>/.agents/skills/<skill>/
@@ -5128,13 +5194,12 @@ function* spawnBody(root, agent, o = {}) {
     // Nothing outside the home exists yet (no worktree, no hooks, no window), so
     // removing the scaffold is the whole rollback.
     let removal = "", removalFailed = false;
-    try { rmSync(home, { recursive: true, force: true }); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
+    try { removeHome(home); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
     const error = oatsError("E_COMPOSITION_INCOMPLETE", `the instance composition did not materialize completely:\n${incomplete.map((m) => `  ${m}`).join("\n")}${removal}`);
     throw removalFailed ? unconfirmedSpawn(error) : error;
   }
 
   // Work tree.
-  let branch;
   let worktreeCanonical; // captured immediately after add, before setup/hooks can mutate/remove it
   if (work === "worktree") {
     branch = plannedBranch;
@@ -5147,14 +5212,20 @@ function* spawnBody(root, agent, o = {}) {
     const filters = workTreeOverrides(["-C", repoAbs], process.env);
     if (!filters.ok) {
       let removal = " — spawn rolled back", removalFailed = false;
-      try { rmSync(home, { recursive: true, force: true }); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
+      try { removeHome(home); } catch (e) { removalFailed = true; removal = ` — rollback INCOMPLETE, remove ${home} manually: ${e.message}`; }
       const error = oatsError("E_WORK_INSPECTION_FAILED", `could not make the instance worktree: git worktree add was not run in ${repoAbs}: ${filters.err}${removal}`);
       throw removalFailed ? unconfirmedSpawn(error) : error;
     }
-    let added = false;
+    // Git goes on with a checkout when this process is killed, so what it makes is owed from here.
+    try { writeSpawnInProgressMarker("tree", {}); } catch (e) { throw rollbackEmptyOrPreparedHome(e); }
+    let made = false, added = false;
     try {
       // (A provider home's tree: no hook of the repository runs, here or in the rollback: PROVIDER_TREE_GIT.)
-      execFileSync("git", [...treeGit, ...filters.args, "-C", repoAbs, "worktree", "add", wt, "-b", branch, plannedBase.oid],
+      // The branch by itself first, as `worktree add -b` does it too: Git refuses it when somebody has made one
+      // of that name since the plan, so the rollback below takes back a branch only when this spawn made it.
+      execFileSync("git", [...treeGit, "-C", repoAbs, "branch", branch, plannedBase.oid], { stdio: ["ignore", "pipe", "pipe"] });
+      made = true;
+      execFileSync("git", [...treeGit, ...filters.args, "-C", repoAbs, "worktree", "add", wt, branch],
         { stdio: ["ignore", "pipe", "pipe"] });
       added = true;
       // Git registers a canonical path. Retain it now: compensation hooks can
@@ -5163,10 +5234,12 @@ function* spawnBody(root, agent, o = {}) {
     } catch (e) {
       const original = e.stderr?.toString().trim() || e.message;
       const incomplete = [];
-      if (added) {
-        // Canonicalization failed AFTER add: cleanup is a transaction too.
-        // Capture every failure and verify Git effects; because canonical
-        // identity was unavailable, never claim confirmed worktree absence.
+      if (made) {
+        // Cleanup is a transaction too: capture every failure and verify Git effects.
+        // When canonicalization failed AFTER add, canonical identity is unavailable:
+        // never claim confirmed worktree absence. When the add itself failed, Git has
+        // taken back what it made of the tree, or a hook of the repository failed
+        // (post-checkout) and the whole tree is there.
         const run = (argv) => {
           try { return { ok: true, out: execFileSync(argv[0], [...treeGit, ...argv.slice(1)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) }; }
           // With encoding:"utf8" a silent command yields stderr === "" — FALSY — so
@@ -5178,15 +5251,16 @@ function* spawnBody(root, agent, o = {}) {
           catch (e2) { return { ok: false, status: e2.status, err: String(e2.stderr ?? e2.message ?? "").trim() }; }
         };
         const remove = run(["git", "-C", repoAbs, "worktree", "remove", "--force", wt]);
-        if (!remove.ok) incomplete.push(`git worktree ${wt}: remove failed (${remove.err || `exit ${remove.status}`})`);
+        if (added && !remove.ok) incomplete.push(`git worktree ${wt}: remove failed (${remove.err || `exit ${remove.status}`})`);
         const prune = run(["git", "-C", repoAbs, "worktree", "prune"]);
         if (!prune.ok) incomplete.push(`git worktree ${wt}: prune failed (${prune.err || `exit ${prune.status}`})`);
         const list = run(["git", "-C", repoAbs, "worktree", "list", "--porcelain", "-z"]);
         if (!list.ok) incomplete.push(`git worktree ${wt}: could not verify removal (${list.err || "worktree list failed"})`);
-        else incomplete.push(`git worktree ${wt}: could not verify removal (canonical path unavailable after add)`);
+        else if (added) incomplete.push(`git worktree ${wt}: could not verify removal (canonical path unavailable after add)`);
+        else if (parseWorktreeList(list.out).some((r) => canonicalHomePath(r.worktree) === canonicalHomePath(wt))) incomplete.push(`git worktree ${wt}: still registered`);
         incomplete.push(...deleteBranchAsCreated(run, repoAbs, branch, plannedBase.oid));
       }
-      try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
+      try { removeHome(home); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       const note = incomplete.length ? ` — rollback INCOMPLETE — clean up manually: ${incomplete.join("; ")}` : "";
       const error = new Error(`git worktree add/canonicalization failed: ${original}${note}`);
       throw incomplete.length ? unconfirmedSpawn(error) : error;
@@ -5197,7 +5271,7 @@ function* spawnBody(root, agent, o = {}) {
   } else if (work === "attached") {
     // Attach to ANOTHER instance's work tree (o.workDir): sibling home, shared tree.
     // The tree belongs to its owner — retire never removes it (work/ is a symlink).
-    if (!o.workDir || !existsSync(o.workDir)) { rmSync(home, { recursive: true, force: true }); throw new Error(`attached mode needs workDir (got: ${o.workDir})`); }
+    if (!o.workDir || !existsSync(o.workDir)) { removeHome(home); throw new Error(`attached mode needs workDir (got: ${o.workDir})`); }
     symlinkSync(resolve(o.workDir), join(home, "work"));
     branch = recordedHeadBranch(o.workDir);
   } else if (work === "workspace") {
@@ -5206,7 +5280,7 @@ function* spawnBody(root, agent, o = {}) {
     // read-context; repo edits are routed, not made.
     const wsRoot = preparedDeployment;
     if (!wsRoot) {
-      rmSync(home, { recursive: true, force: true });
+      removeHome(home);
       throw oatsError("E_LOCAL_MISSING", "workspace mode needs its deployment directory (the one holding oats-local.yaml) so ./work has a root");
     }
     symlinkSync(resolve(wsRoot), join(home, "work"));
@@ -5238,7 +5312,6 @@ function* spawnBody(root, agent, o = {}) {
   // Capability lifecycle hooks (spawn) — the knowledge integration scaffolds instance
   // memory (STATE.md/log.md/notes/ are OKF conventions, not kernel ones); the
   // messaging integration mints the comms identity. Kernel stays memory-agnostic.
-  const preparedSoulId = o.prepared ? preparedSoulIdOf(o.prepared.soulEntry) : undefined;
   // A trigger's event (lib/triggers.mjs): a private copy in the home, named to hooks and the harness
   // as OATS_TRIGGER_EVENT_FILE. Its PR title/body are never in the task: the soul reads them from here.
   let triggerEventFile = null;
@@ -5251,44 +5324,11 @@ function* spawnBody(root, agent, o = {}) {
   // soul), never the swappable agents/<name>/soul pointer: a provider that pins a
   // path must pin this instance's content, and OATS_SOUL_ID is what it keys on.
   const harnessExecutableHanded = harnessExecutableEnv(bin, !!(executable.lookup || launchConfig?.executable?.includes("/")));
-  // What the record says of the workspace and the teams, for the final record and, before it, for
-  // the marker written ahead of the spawn hooks: a retire's hooks read both from the record.
-  // M5/3a: the workspace's name and the deployment directory are recorded, so a home
-  // answers them (inspect/operation run --home, OATS_WORKSPACE_NAME) without discovery.
-  // Team model v2: the teams at spawn, exactly as the providers received them (OATS_TEAMS: mapped
-  // rows only) and the default, recorded as EVIDENCE beside `providers` (never inside that
-  // capability-keyed map). A home's hooks and operations get the LIVE set (liveTeams); this is
-  // what they fall back to when the workspace cannot answer.
-  const workspaceRecord = workspaceRecordOf(o.prepared);
-  // #796: the `worktree` hooks this spawn fires (work: worktree only), their run, and the
-  // in-progress marker that covers a parent killed while its spawn or worktree hooks run.
+  // #796: the `worktree` hooks this spawn fires (work: worktree only), and their run.
   const treeHooks = work === "worktree" ? worktreeHooksOf(resolvedCfg.capabilities) : [];
-  let worktreeRun = null, treeGuard = null, inProgressMarker = false;
-  let hookRes = null;
+  let worktreeRun = null, treeGuard = null;
   // A home on a session provider: what its receipt records before the first launch gives an endpoint.
   const plannedSession = provider ? { backend, provider: provider.capability } : null;
-  const inProgressStartedAt = new Date().toISOString();
-  /** `event`: the hooks the spawn is about to run, or runs, when it writes the marker ("spawn",
-   *  "worktree"). Until the spawn hooks have answered, each capability with a spawn hook may have
-   *  started: the retire hook of every one of them is owed, and there is no receipt of theirs yet,
-   *  but the one a hook has published (`meta`, the hooks' meta with it: runReceiptHook). Its writer
-   *  makes it durable for a home that bears a spawn receipt. */
-  const writeSpawnInProgressMarker = (event, hook, { meta } = {}) => {
-    const attempted = hookRes ? hookRes.order || [] : resolvedCfg.capabilities.filter((c) => c.hooks?.spawn).map((c) => c.id);
-    const retireOwed = new Set(attempted.filter((id) => resolvedCfg.capabilities.find((c) => c.id === id)?.hooks?.retire));
-    // Never through a home a hook put in its place.
-    if (work === "directory") assertDirectoryHome(home, homeReal);
-    writeQuarantineMarker(home, buildQuarantineMarker({
-      instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId,
-      incomplete: [event === "worktree" ? "the spawn is running its worktree hooks; until its process is gone this home is a spawn in progress" : "the spawn has not written its record; until its process is gone this home is a spawn in progress"],
-      failed: [{ capability: "oats.kernel", event }],
-      outstandingHooks: retireOwed, outstandingGit: new Set(work !== "worktree" ? [] : branch ? ["worktree", "branch"] : ["worktree"]),
-      repoAbs, work, branch, resolvedCfg, hookMeta: meta ?? hookRes?.meta ?? {}, launched: false, tmux: { session, window: instance },
-      reason: event === "worktree" ? "spawn interrupted while its worktree hooks ran" : "spawn interrupted before its record was written",
-      workspaceRecord,
-    }), { inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch, baseOid: plannedBase?.oid, ...hook } }, work === "directory" ? 0o600 : undefined);
-    inProgressMarker = true;
-  };
   // The spawn's commit point for the marker: the final instance.json is written. The marker goes
   // before the final baseline is taken: the baseline digests the home, and a home digested with
   // the marker in it would read as changed since spawn at every retire. In a home that bears a
@@ -5342,7 +5382,7 @@ function* spawnBody(root, agent, o = {}) {
   }
   dieAt("spawn:hooks");
   // The group of a hook that publishes its receipt, and whether it survived its ending (runReceiptHook).
-  let receiptGroup = {}, receiptGroupSurvived = false;
+  let receiptGroup = {}, receiptGroupSurvived = false, hooksOwed = false;
   if (refusedBeforeHooks) {
     // No hook runs for a spawn its backend refused: the spawn is undone below as one whose hooks
     // never ran (the home and its work are removed; nothing was registered outside them).
@@ -5353,8 +5393,10 @@ function* spawnBody(root, agent, o = {}) {
   // is written, instance.json is the stub lib/materialize.mjs wrote, which names none of it: a
   // spawn killed in between (SIGKILL, a container stop) would leave a home whose retire could run
   // no hook, with what its spawn hooks registered outside the home still there. Written only when
-  // a spawn hook is about to run whose capability has a retire hook: nothing else is owed yet.
-  if (resolvedCfg.capabilities.some((c) => c.hooks?.spawn && c.hooks?.retire)) writeSpawnInProgressMarker("spawn", {});
+  // a spawn hook is about to run whose capability has a retire hook: else the marker already says
+  // what is owed.
+  hooksOwed = resolvedCfg.capabilities.some((c) => c.hooks?.spawn && c.hooks?.retire);
+  if (hooksOwed) writeSpawnInProgressMarker("spawn", {});
   // A hook that publishes its receipt: its group, recorded before it can do anything long, stays
   // in every marker written while it runs; each frame is in the marker, durably, before its ack.
   const receipts = {
@@ -5380,7 +5422,7 @@ function* spawnBody(root, agent, o = {}) {
   // The spawn hooks' receipt (their `meta`), on disk as soon as there is one: a retire after a kill
   // from here on hands it to the retire hooks.
   // A group that survived its ending keeps its record there: a retire ends it, or refuses, first.
-  if (inProgressMarker) {
+  if (hooksOwed) {
     try { writeSpawnInProgressMarker("spawn", receiptGroupSurvived ? receiptGroup : {}); } catch { /* the marker written before the hooks stands: it owes the same retire hooks, without the receipt */ }
   }
   warnings.push(...hookRes.warnings);
@@ -5610,7 +5652,7 @@ function* spawnBody(root, agent, o = {}) {
         directoryHome: homeReal, recordRetirementBaseline: true,
       });
     } else {
-      try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
+      try { removeHome(home); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       if (existsSync(home) && !incomplete.some((m) => m.startsWith("instance home"))) incomplete.push(`instance home ${home}: still present`);
       note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : ROLLED_BACK;
     }
@@ -6312,6 +6354,32 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
+/** Make the home of a spawn with its first file in it, the spawn's in-progress marker: a folder beside the
+ *  homes, by a name that no listing reads as one, renamed to the home. So a spawn that is killed here leaves
+ *  no home, or one that says whose it is, and a home that is there is never empty. For that a rename takes
+ *  no other's place either (ENOTEMPTY). When anything is at the home by then, this spawn has touched none of
+ *  it: E_PLACEMENT_TAKEN. 0700: the home holds the instance's identity keys, TASK.md and transcripts. */
+function placeNewHome(home, marker) {
+  const taken = () => lstatSync(home, { throwIfNoEntry: false }) !== undefined;
+  const refusal = () => Object.assign(oatsError("E_PLACEMENT_TAKEN", `${basename(home)} already exists at ${home} (a concurrent spawn won the placement); nothing was created by this call`), { instance: basename(home), home });
+  const beside = `.oats-starting-${basename(home)}.`, made = mkdtempSync(join(dirname(home), beside));
+  try {
+    writeFileSync(join(made, ".oats-rollback-incomplete.json"), JSON.stringify(marker, null, 2) + "\n", { mode: 0o600 });
+    // (Asked too, since a rename does take the place of an empty folder: only an earlier version makes one.)
+    if (taken()) throw refusal();
+    renameSync(made, home);
+  } catch (e) {
+    rmSync(made, { recursive: true, force: true });
+    throw e?.code !== "E_PLACEMENT_TAKEN" && taken() ? refusal() : e;
+  }
+  // What a spawn of this name left that was killed before its rename; one that still runs has lost the name.
+  try { for (const left of readdirSync(dirname(home))) if (left.startsWith(beside)) rmSync(join(dirname(home), left), { recursive: true, force: true }); } catch { /* a stray folder harms nobody */ }
+}
+/** Take back a home that holds nothing but its first file. One that holds more stays, with that file gone. */
+function takeBackNewHome(home) {
+  try { rmSync(join(home, ".oats-rollback-incomplete.json"), { force: true }); rmdirSync(home); } catch { /* it is left, and the caller's refusal names it */ }
+}
+
 function quarantineInstanceHome({ home, instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
   const marker = buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
   try {
@@ -6737,6 +6805,12 @@ function worktreeAdminMissing(work) {
   const path = text.slice("gitdir: ".length).replace(/[\r\n]+$/, "");
   if (!path) return true;
   return !existsSync(join(resolve(work, path), "HEAD"));
+}
+/** Whether work/ holds what Git has in a work tree before the tree's entry has its HEAD: nothing, or
+ *  the gitfile alone. Git writes no file of the repository until then, so there is no work in it. */
+function onlyBegunByGit(work) {
+  try { return lstatSync(work).isDirectory() && readdirSync(work, { withFileTypes: true }).every((entry) => entry.name === ".git" && entry.isFile()); }
+  catch { return false; }
 }
 /** A repository's status as Git printed it, as bytes. A path that is not
  *  UTF-8 is in there as it is: the work state compares these bytes
@@ -8478,11 +8552,95 @@ function startClaimed(verb, home, o) {
     if (o.forRestart === true) refuseEndedRestart(real);
     const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
-    try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
+    try { started = (o[TRIAL] ? startOnTrial : startSession)(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
     return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
+}
+/** An option of startSession: this start is on trial (startOnTrial). A symbol, for the same reason as
+ *  REQUESTED_HOME_GUARD. */
+const TRIAL = Symbol("oats.launchTrial");
+/** The start of `home` with another launch (`o.launchConfig` or `o.reselectLaunch`), on trial (feature
+ *  agent-model, lib/agent-model.mjs): the home records the launch only when its program lived for
+ *  `settleMs`. When it did not, the agent is as it was: one that ran runs on the launch that it had, with
+ *  the conversation that it had, and one that did not run stays stopped (E_MODEL_START_FAILED). All of it is
+ *  under the one claim of the home. `recipe`: the launch that was checked (plannedLaunchOf); another one, of a
+ *  setting that was changed since then, is refused. `noTurn`: nothing of the agent was cut, so the way back
+ *  gives it no turn. */
+export function tryInstanceLaunch(home, o, { recipe, settleMs, noTurn = false }) {
+  assertHostRunAdmission();
+  return startClaimed("start", home, { ...o, [TRIAL]: { recipe, settleMs, noTurn, stopped: false, launch: null } });
+}
+/** Whether two launch recipes are one launch: what a setting says of it, and not where its program was found or
+ *  what the capabilities give it at each start. (Through JSON, as a home records it.) */
+export function sameLaunch(a, b) {
+  const said = (recipe) => JSON.parse(JSON.stringify(["harness", "launchConfig", "executableDeclared", "args", "env", "model", "yolo"].map((key) => recipe?.[key] ?? null)));
+  return isDeepStrictEqual(said(a), said(b));
+}
+function startOnTrial(home, o) {
+  const trial = o[TRIAL], nothing = "nothing was stopped or started";
+  const read = () => upgradeHomeMeta(identifiedHomeRecord(home, nothing).meta, home);
+  const meta = read(), recorded = { model: meta.model ?? null, launchConfig: meta.launch?.launchConfig ?? null };
+  // Noted now: a new program that begins an empty conversation is the last one after it.
+  trial.conversation = o.continue === true ? continuedConversation(home, meta, nothing) : resumeConversation(home, meta);
+  // Until the new launch is recorded, the values that a resume compares (lib/start-env.mjs) are those of the one
+  // that the home has: null when they cannot be told, and then none are recorded for this start.
+  const { env: kept, warnings: unverified } = launchCanReturn(home, meta, o);
+  trial.keptEnv = kept;
+  const lives = () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, trial.settleMs);
+    if (inspectInstanceSession(home, { io: o.io }).running === false) throw Object.assign(oatsError("E_SESSION_START_FAILED", `the program of ${meta.instance} ended in its first ${trial.settleMs / 1000} s`), { ended: true });
+  };
+  let failure;
+  try {
+    const started = startSession(home, o);
+    lives();
+    o[REQUESTED_HOME_GUARD]?.();
+    sessionDirectoryGuard(home);
+    const now = read(), env = startEnvOf(trial.launch.launch, o.env || process.env);
+    writeHomeRecord(home, { ...now, ...trial.launch });
+    recordStartEnv(home, now.startId, env.names, env.values);
+    return { ...started, before: recorded, warnings: [...started.warnings, ...unverified] };
+  } catch (error) {
+    // Refused before anything was stopped; or it did not run, and the start itself says what became of it.
+    if (!trial.stopped && !error?.ended) throw error;
+    failure = error;
+  }
+  const failed = { model: trial.recipe.model, launchConfig: trial.recipe.launchConfig, code: failure?.code ?? null }, old = recorded.model ?? "the model that it had";
+  const refusal = (code, message, cause = failure) => Object.assign(oatsError(code, message), { details: { ...recorded, failed }, cause });
+  const tried = `could not be started on ${failed.model} (${failed.code ?? "unknown"})`;
+  if (!trial.stopped) throw refusal("E_MODEL_START_FAILED", `${meta.instance} did not run, and ${tried}: it is still stopped, on ${old}`);
+  const { launchConfig: _config, reselectLaunch: _reselect, launchOffered: _offered, continue: _continue, noTurn: _noTurn, mustRun: _mustRun, ...same } = o;
+  const back = trial.conversation.sessionId ? { continue: true, ...(trial.noTurn ? { noTurn: true } : {}) } : {};
+  try {
+    startSession(home, { ...same, ...back, restart: true, [TRIAL]: { back: true, conversation: trial.conversation } });
+    lives();
+  } catch (error) {
+    throw refusal("E_SESSION_START_FAILED", `${meta.instance} ${tried}, and it could not be started again on ${old} (${error?.code ?? "unknown"})${back.continue ? "; its conversation is kept" : ""}`, error);
+  }
+  throw refusal("E_MODEL_START_FAILED", `${meta.instance} ${tried}: it runs again on ${old}, with ${back.continue ? "its" : "an empty"} conversation`);
+}
+/** The references of a launch, by the names of their sources, with their values now (lib/start-env.mjs). */
+function startEnvOf(recipe, env) {
+  const refs = launchEnvRefs(recipe, env);
+  return { names: refs.map((r) => r.source), values: Object.fromEntries(refs.map((r) => [r.source, r.value])) };
+}
+/** Whether the launch that the home records can be started again, asked before a start on trial stops it: its
+ *  program is there, and so are its references, with the values that the running program was started under
+ *  (as a resume asks it) → `{ env, warnings }`: those values, or null when no start recorded them; or the
+ *  refusal that a start of it would answer. */
+function launchCanReturn(home, meta, o) {
+  const recipe = meta.launch;
+  if (!recipe || typeof recipe !== "object") return { env: null, warnings: [] }; // refused by the start itself (E_LAUNCH_LEGACY)
+  if (o.restart) {
+    const bad = checkLaunchExecutable(recipe.executable, recipe.harness);
+    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `the launch that ${meta.instance} runs could not be started again: ${bad}; nothing was stopped`);
+  }
+  if (!o.restart && o.continue !== true) return { env: null, warnings: [] };
+  const env = startEnvOf(recipe, o.env || process.env), fit = checkStartEnv(home, meta.startId, env.names, env.values);
+  if (fit.changed) throw oatsError("E_LAUNCH_ENV_CHANGED", launchEnvChangedMessage(fit.changed));
+  return fit.unverified ? { env: null, warnings: [launchEnvUnverifiedWarning(meta.instance)] } : { env, warnings: [] };
 }
 /** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
  *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
@@ -8558,7 +8716,7 @@ function startSession(home, o) {
   const rawIo = o.io;
   const guardedExec = (...args) => { checkRoots(); return (rawIo?.exec || execFileSync)(...args); };
   o = { ...o, io: { ...rawIo, exec: guardedExec, kill: (...args) => { checkRoots(); return (rawIo?.kill || process.kill)(...args); } } };
-  const metaPath = join(realHome, "instance.json");
+  const metaPath = join(realHome, "instance.json"), trial = o[TRIAL];
   if (!existsSync(metaPath)) throw oatsError("E_RUNTIME_ENDPOINT_UNKNOWN", `${realHome} is not an OATS instance home (no instance.json); nothing was started`);
   const lock = join(realHome, ".oats-start.lock");
   const pendingPath = join(realHome, ".oats-start-pending.json");
@@ -8594,7 +8752,7 @@ function startSession(home, o) {
   // The independent receipt first (retire and session consult it), then the
   // mutable metadata; both tmp+rename. A failure between them is what the
   // pending receipt exists for.
-  const record = (meta, { id, target, model, command, startedAt, reused, launch, harness: newHarness, yolo: newYolo, stop, nativeRecordId, hookMeta, hookDialogClaims, modelFrom, launchFrom, launchAt, launchDeclared, launchPrompts, launchPromptTarget }, clearPending = true) => {
+  const record = (meta, { id, target, model, command, startedAt, reused, launch, harness: newHarness, yolo: newYolo, stop, nativeRecordId, hookMeta, hookDialogClaims, modelFrom, launchFrom, launchAt, launchDeclared, launchPrompts, launchPromptTarget, trial: onTrial }, clearPending = true) => {
     checkRoots();
     const { path: baselinePath, baseline } = readSessionReceipt(realHome);
     baseline.runtime = { launched: true, tmux: { session: target.session, window: target.window, socket: resolve(target.socket) } };
@@ -8603,9 +8761,11 @@ function startSession(home, o) {
     const recorded = meta.startId === id;
     const restarts = (Array.isArray(meta.restarts) ? meta.restarts : []).slice(recorded ? -20 : -19);
     if (!recorded) restarts.push({ startedAt, model: model ?? null, reused });
-    const next = { ...meta, model, command, launched: true, startId: id, restarts, restartCount: (meta.restartCount || 0) + (recorded ? 0 : 1), ...(modelFrom ? { modelFrom } : {}),
-      ...(launch ? { launch } : {}), ...(newHarness ? { harness: newHarness } : {}), ...(newYolo !== undefined ? { yolo: newYolo } : {}),
-      ...(launchFrom ? { launchFrom, launchAt: launchAt ?? null, launchDeclared: launchDeclared ?? null } : {}),
+    const launched = { model, command, ...(modelFrom ? { modelFrom } : {}), ...(launch ? { launch } : {}), ...(newHarness ? { harness: newHarness } : {}), ...(newYolo !== undefined ? { yolo: newYolo } : {}),
+      ...(launchFrom ? { launchFrom, launchAt: launchAt ?? null, launchDeclared: launchDeclared ?? null } : {}) };
+    // A start on trial (startOnTrial) records the launch itself, once its program has lived. So one that was
+    // killed before that, and is adopted here, leaves the launch that the home had.
+    const next = { ...meta, ...(onTrial ? {} : launched), launched: true, startId: id, restarts, restartCount: (meta.restartCount || 0) + (recorded ? 0 : 1),
       // Launch-hook meta lands per capability over the spawn's record; a hook
       // that answered without meta keeps its previous entry (retire reads it).
       ...(hookMeta ? { capabilityMeta: { ...(meta.capabilityMeta || {}), ...hookMeta } } : {}) };
@@ -8622,7 +8782,9 @@ function startSession(home, o) {
     next.tmux = { session: target.session, window: target.window, socket: resolve(target.socket) };
     writeHomeRecord(realHome, next);
     if (clearPending) { checkRoots(); rmSync(pendingPath, { force: true }); }
-    return { ...(drift.length ? { drift } : {}), instance: meta.instance, agent: meta.agent, home: realHome, harness: next.harness, backend: "tmux", model: model ?? null, launchConfig: next.launch?.launchConfig ?? null, yolo: next.yolo ?? null, target, startedAt, restartCount: next.restartCount, reused, warnings: cleanupWarnings, ...(launchPrompts ? { launchPrompts } : {}), ...(nativeRecordId ? { nativeRecordId } : {}), ...(stop ? { stop } : {}) };
+    if (onTrial && trial && reused !== "adopted") trial.launch = launched;
+    const runs = { ...next, ...launched };
+    return { ...(drift.length ? { drift } : {}), instance: meta.instance, agent: meta.agent, home: realHome, harness: runs.harness, backend: "tmux", model: model ?? null, launchConfig: runs.launch?.launchConfig ?? null, yolo: runs.yolo ?? null, target, startedAt, restartCount: next.restartCount, reused, warnings: cleanupWarnings, ...(launchPrompts ? { launchPrompts } : {}), ...(nativeRecordId ? { nativeRecordId } : {}), ...(stop ? { stop } : {}) };
   };
   refuseStartMutex(realHome, lock);
   // An upgrade holds the home's claim while it applies, and this start holds it now: what an
@@ -8812,7 +8974,7 @@ function startSession(home, o) {
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
     if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
     // (A restart reads it here too, before its stop below: with none, nothing is stopped.)
-    resume = o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
+    resume = trial ? trial.conversation : o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -8842,6 +9004,7 @@ function startSession(home, o) {
     };
     const plan = planLaunch({ home: realHome, instance: meta.instance, meta, contextDir: context, agentLike: agent || { harness: meta.harness, model: meta.model, yolo: meta.yolo }, selection: { launchConfig: o.launchConfig, harness: o.harness, model: o.model, yolo: o.yolo, launchChoices: o.launchChoices }, reselect, resolvedCfg, env: o.env || process.env, assertRoots: checkRoots,
       pane });
+    if (trial && !trial.back && !sameLaunch(plan.recipe, trial.recipe)) throw Object.assign(oatsError("E_MODEL_UNCHECKED", `the launch setting for ${meta.instance} was changed after its model was checked; nothing was stopped or started`), { details: { reason: "setting-changed" } });
     launchPlan = { recipe: plan.recipe, command: plan.command, declaredEnv: plan.declaredEnv, harness: plan.harness, model: plan.model, yolo: plan.yolo, executable: plan.executable, executablePaneSide: plan.executablePaneSide, config: plan.config, launchChoice: plan.launchChoice, trustHome: plan.trustHome, modelFrom: modelFromOf(plan.modelSource, { at: "start", prior: meta.modelFrom ?? null }),
       ...(plan.launchChoice ? { launchFrom: plan.launchChoice.from, launchAt: plan.launchChoice.at, launchDeclared: plan.launchChoice.declared } : {}) };
     // The plan ran preview-aware launch hooks as a preview: their real run, over the planned
@@ -8873,7 +9036,8 @@ function startSession(home, o) {
   const paneEnv = recipeForEnv ? launchEnvRefs(recipeForEnv, o.env || process.env) : [];
   const referenceNames = paneEnv.map((r) => r.source), referenceValues = Object.fromEntries(paneEnv.map((r) => [r.source, r.value]));
   let envUnverified = null;
-  if (resume && recipeForEnv) {
+  // (A start on trial runs another launch, and its way back follows a start of that one: launchCanReturn.)
+  if (resume && recipeForEnv && !trial) {
     const fit = checkStartEnv(realHome, meta.startId, referenceNames, referenceValues);
     if (fit.changed) throw oatsError("E_LAUNCH_ENV_CHANGED", launchEnvChangedMessage(fit.changed));
     if (fit.unverified) warnings.push(envUnverified = launchEnvUnverifiedWarning(meta.instance));
@@ -8944,6 +9108,7 @@ function startSession(home, o) {
     writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
     appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
     if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
+    if (trial) trial.stopped = true;
     try { state = inspectSessionTarget(target, o.io); }
     catch (e) {
       const lost = lostServer(e);
@@ -8996,6 +9161,7 @@ function startSession(home, o) {
   const planExtra = launchPlan ? { launch: launchPlan.recipe, harness: launchPlan.harness, yolo: launchPlan.yolo, ...(launchPlan.modelFrom ? { modelFrom: launchPlan.modelFrom } : {}),
     ...(launchPlan.launchFrom ? { launchFrom: launchPlan.launchFrom, launchAt: launchPlan.launchAt, launchDeclared: launchPlan.launchDeclared } : {}),
     ...(hookMeta ? { hookMeta } : {}), ...(hookDialogClaims ? { hookDialogClaims } : {}) } : (explicitModelFrom ? { modelFrom: explicitModelFrom } : {});
+  if (trial && !trial.back) planExtra.trial = true;
   if (resume?.warning) { warnings.push(resume.warning); appendEvent(realHome, { kind: "launch-warning", data: { message: resume.warning } }); }
   warnings.push(...launchStartNotices(dirname(dirname(dirname(dirname(home)))), launchPlan?.harness || harness, command));
   if (kernelNode().warning) warnings.push(kernelNode().warning);
@@ -9012,7 +9178,10 @@ function startSession(home, o) {
   if (!engaged) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
-  const recordEnv = () => { if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues); };
+  const recordEnv = () => {
+    if (trial && !trial.back) { if (trial.keptEnv) recordStartEnv(realHome, id, trial.keptEnv.names, trial.keptEnv.values); }
+    else if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues);
+  };
   const makeLaunchController = () => engaged ? promptController(realHome, id, { harness: launchHarness, channel, command }, o.io, originalHomeIdentity) : null;
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
@@ -11176,7 +11345,7 @@ function scheduleDeferredSelfRetirement(root, found, name, o, session) {
     // debt instead of an uncaught exception behind a success message.
     child.on("error", (e) => {
       try {
-        writeFileSync(resultPath, JSON.stringify({ instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `${clientCommand()} retire ${name} --home ${found.home}` }, null, 2) + "\n");
+        writeJsonAtomic(resultPath, { instance: name, agent: found.agent.name, requestedAt: intent.requestedAt, completedAt: new Date().toISOString(), ok: false, error: { code: kernelCode(e, "E_SELF_RETIRE_SCHEDULE_FAILED"), message: `the deferred retirement could not start: ${e.message}` }, retry: `${clientCommand()} retire ${name} --home ${found.home}` });
       } catch { /* the marker alone then shows RETIRING; status names its age */ }
     });
     child.unref();
@@ -11268,13 +11437,14 @@ export function completeDeferredRetirement(intentOrMarkerPath, opts = {}) {
     catch (e) { console.error(`deferred retirement: cannot read ${intentOrMarkerPath}: ${e.message}`); return false; }
   }
   if (!isPlainObject(intent) || !intent.instance || !intent.root) { console.error("deferred retirement: intent is not usable"); return false; }
+  // Its readers ask whether the file is there and then read it: it is there whole, or not at all.
   const record = (payload) => {
     if (!intent.resultPath) return;
     try {
-      writeFileSync(intent.resultPath, JSON.stringify({
+      writeJsonAtomic(intent.resultPath, {
         instance: intent.instance, agent: intent.agent, requestedAt: intent.requestedAt,
         completedAt: new Date().toISOString(), ...payload,
-      }, null, 2) + "\n");
+      });
     } catch (e) { console.error(`deferred retirement: cannot write ${intent.resultPath}: ${e.message}`); }
   };
   // An intent an older OATS recorded for `--self --delete-branch`. The
@@ -11642,6 +11812,11 @@ export function claimHomeFor(verb, name, home, { waitMs = 0, [READ_CLAIM_WHEN_UN
     // What this verb does may be the retire hooks' to undo: a retire whose removal failed no longer
     // says that they are done (lib/retire-removal.mjs).
     if (verb !== "retire" && verb !== "stop") {
+      // One whose agent is gone for others is not taken again: nobody could send to it.
+      if (releasedMarker(home)) {
+        releaseClaim(lock, me);
+        throw oatsError("E_INSTANCE_RETIRING", `${name}: ${RELEASED_SAID}; ${CLAIM_NOTHING[verb]}. Run \`${clientCommand()} retire ${name}\` to finish it`);
+      }
       try { dropRemovalRecord(home); } catch (e) { releaseClaim(lock, me); throw claimUnavailable(lock, e); }
     }
     return { lock, me, tookOver };
@@ -11817,11 +11992,30 @@ function retireUnderClaim(root, name, o) {
       // anything of the home. What it returns of the plan binds the retire.
       const confirmed = o[RETIRE_UNDER_CLAIM]?.();
       const bound = confirmed ? { ...o, ...(confirmed.children ? { children: confirmed.children } : {}), ...(confirmed.plannedExtraWorktrees ? { plannedExtraWorktrees: confirmed.plannedExtraWorktrees } : {}), ...(confirmed.ambiguous ? { ambiguous: confirmed.ambiguous } : {}) } : o;
-      return retireClaimed(root, name, { ...bound, [RETIRE_CLAIM]: held }, now);
+      // (removeStaleReceipt is a spawn's: the one that made this home was killed before it came to it.)
+      if (hasEarlierReceipt(now.home)) removeStaleReceipt(now.home);
+      return retireEmptyHome(root, name, o, now) ?? retireClaimed(root, name, { ...bound, [RETIRE_CLAIM]: held }, now);
     } finally {
       releaseHomeClaim(held);
     }
   }
+}
+
+/** The retire of a home that a spawn made and never wrote into (isEmptyStart), under its claim: the
+ *  spawn was of an earlier version, which made the home before its first file (placeNewHome does not), it
+ *  was killed between the two, and has made nothing else, so the folder is all there is.
+ *  It is removed only as an empty folder (`rmdir`): when anything is in it by then, nothing was
+ *  removed, and the answer is null, as for every other home: the ordinary retire reads the home then. */
+function retireEmptyHome(root, name, o, { agent, home }) {
+  if (o.self === true || o.keepDir || !isEmptyStart(root, home)) return null;
+  try { rmdirSync(home); }
+  catch (e) { if (["ENOTEMPTY", "EEXIST", "ENOENT"].includes(e?.code)) return null; throw e; }
+  try { dropRemovalRecord(home); } catch { /* it names the home that it was written for (lib/retire-removal.mjs) */ }
+  appendEvent(home, { kind: "retired", data: { agent: agent.name, keepDir: false, self: false, quarantine: false, workRecovery: null, hooks: [] } }, { workspaceOnly: true });
+  const result = { retired: name, agent: agent.name, retention: null, worktreeRemoved: false, branchDeleted: false, removedDir: true };
+  result[RETIRE_SELECTED_HOME] = home;
+  result[RETIRE_HOOK_DEBT_ONLY] = false;
+  return result;
 }
 
 /** `e` as the answer of a retire at a point where it knows what it has done: a kernel error whose
@@ -12000,15 +12194,19 @@ function retireSteps(root, name, o, found, at) {
   // an incomplete item; --force (which removes the home it sits in) refuses before anything runs.
   // (An own tree: a directory of the home under a record that says `worktree` is no worktree that lost
   // its entry. It is copied and removed with the home, #962.)
-  const orphanedWork = workIs.is === "own-tree" && meta.work === "worktree" && existsSync(workPath) && worktreeAdminMissing(workPath);
+  const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
+  const entryMissing = workIs.is === "own-tree" && meta.work === "worktree" && existsSync(workPath) && worktreeAdminMissing(workPath);
+  // One that a killed spawn's Git had only begun holds nothing that anybody made: it is removed as
+  // the tree that this retire owes, and it is no orphan.
+  const begunTree = entryMissing && owesWorktree && !!quarantine.inProgress && onlyBegunByGit(workPath);
+  const orphanedWork = entryMissing && !begunTree;
   if (orphanedWork && o.force) {
     throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the work directory ${workPath} has no git admin entry in ${meta.repo ?? "its repository"}, so retiring the home would delete it with whatever it holds; move it out or delete it by hand, then retire again; nothing was run or removed`);
   }
   const orphanItem = orphanedWork ? `git worktree ${workPath}: its admin entry is missing; the directory is kept — move it out or delete it by hand, then retire again` : null;
-  const inspectableWorktree = isWorktree && !orphanedWork;
+  const inspectableWorktree = isWorktree && !entryMissing;
   // First inspection is non-destructive. Only after it succeeds may OATS quiesce
   // the managed harness; recovery copying never races a live managed Pi.
-  const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
   const recordedBranch = { repo: meta.repo, branch: meta.branch };
   // Whether this retire removes the worktree, when it gets to that step.
   const worktreeRemoval = { removes: !!(o.discardWorktree || owesWorktree), repo: workMeta.repo };
@@ -12019,7 +12217,7 @@ function retireSteps(root, name, o, found, at) {
   // `readWorkBytes`: whether the worktree's bytes are likely to be read right after this inspection,
   // so that it takes them in its own read (worktreeDigests). A guess either way costs time, never a proof.
   const inspect = (disclosure, readWorkBytes = false) => {
-    try { return inspectRetirementWork(found.home, workPath, inspectableWorktree, { recordedBranch, worktreeRemoval, directory, directoryMode, link, instance: name, orphanedWork, disclosure, readWorkBytes }); }
+    try { return inspectRetirementWork(found.home, workPath, inspectableWorktree, { recordedBranch, worktreeRemoval, directory, directoryMode, link, instance: name, orphanedWork: entryMissing, disclosure, readWorkBytes }); }
     catch (e) { throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `${disclosure}.`, `could not inspect the home of ${name} or its work`); }
   };
   const initialObservation = inspect(nothingYet());
@@ -12093,6 +12291,50 @@ function retireSteps(root, name, o, found, at) {
       throw authorityMismatch(`cannot quiesce ${name}: mutable instance metadata disagrees with independent runtime endpoint authority`, meta, runtimeAuthority);
     }
   }
+  // The hooks of this home, for its release and its retire: those it recorded at spawn. A home an earlier
+  // kernel spawned without them needs explicit --force (retireCleanupAdmission); a captured home cannot run
+  // its hooks. Neither path infers cleanup from missing data.
+  const resolved = hookRepo && !isCapturedHome(meta) ? { ...resolvedFromHome(found.home, meta), capabilities: hooksKnown ? meta.capabilityRuntime : [] } : null;
+  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
+  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
+  // The hooks that end are recorded in this retire's claim as they end, after those a gone
+  // retire it took over from had recorded: a retire that takes this one's claim over does not
+  // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
+  // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
+  // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
+  const claim = o[RETIRE_CLAIM];
+  const finished = new Map(!resolved ? [] : [readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
+  const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
+  const recordEnded = () => {
+    if (!claim?.me || !incarnation) return;
+    try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
+  };
+  const hooksDone = () => ended.filter((hook) => hookCleanupComplete(hook.meta));
+  // The soul this home was spawned from, as recorded (a workspace home records its
+  // per-commit directory; agents/<name>/soul may since point elsewhere) — the same
+  // value spawn's hook saw.
+  const runHooks = (event, more) => runLifecycleHooks(event, {
+    home: found.home, instance: name, agentName: found.agent.name,
+    soulDir: instanceSoulDir(found.home, meta) || found.agent._soulDir || join(found.agent._dir, "soul"),
+    ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
+    contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
+    finished, retry: !!quarantine, ...more,
+  });
+  // A hook's warnings are events as soon as it ran, whatever the retire does next (a refusal, a quarantine),
+  // so an action a hook names outlives the answer (#1749). Recorded as given, in the workspace log only.
+  const recordWarnings = (results) => { for (const message of results.warnings) appendEvent(found.home, { kind: RETIRE_HOOK_WARNING_KIND, data: { message } }, { workspaceOnly: true }); };
+  // What others reach the agent by ends right after its session stopped (lib/retire-release.mjs). An instance
+  // that retires itself and keeps its home is stopped last, and has no such moment.
+  const releases = self || !resolved ? [] : releasesOf(resolved.capabilities).filter((cap) => !finished.has(cap.id));
+  const condition = o.onlyIfNothingOwed;
+  // Whether the agent is gone for others, or may be: an earlier retire can have been cut short in its release.
+  let gone = releasedMarker(found.home) !== undefined;
+  // The condition is asked before anything is stopped; of one that may be gone already, by the release alone.
+  if (condition) {
+    const refusal = !releasesOf(resolved?.capabilities).length ? noRelease(name, `${nothingYet()}.`)
+      : gone || !releases.length ? null : conditionRefusal(name, runHooks("release", { extraEnv: releaseEnv("check", condition) }), `${nothingYet()}.`);
+    if (refusal) throw refusal;
+  }
   // The plan's promise about recorded children (`o.children`, computed the way
   // the plan computes them): stopped first and kept, after every refusal above
   // that changes nothing and before this instance is quiesced. One still running,
@@ -12109,10 +12351,12 @@ function retireSteps(root, name, o, found, at) {
     : "this retire stopped no session";
   // What a refusal before the hooks tells the operator about the retire so far.
   const soFar = (kept) => `${name} is not retired and ${kept}; ${sessionSaid()}`;
-  const beforeHooks = () => `No retire hook has run and nothing was deleted: ${soFar("its home and work are kept")}`;
+  // Once the agent is gone for others, nothing but a next retire goes on from here, and no start does.
+  const goneSaid = () => gone ? `Its address has ended, or may have, so it cannot be started: retire it again to finish (\`${clientCommand()} retire ${name}${conditionFlags(condition)}\`). ` : "";
+  const beforeHooks = () => `${gone ? `${goneSaid()}Nothing` : "No retire hook has run and nothing"} was deleted: ${soFar("its home and work are kept")}`;
   // What a refusal after the hooks tells the operator about the retire so far.
   const hooksSaid = () => at.hooksStarted ? "The retire hooks have run" : "No retire hook was run";
-  const afterHooks = () => `${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
+  const afterHooks = () => `${goneSaid()}${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
   at.phase = "before-hooks";
   at.said = beforeHooks;
   let childrenStopped;
@@ -12229,6 +12473,27 @@ function retireSteps(root, name, o, found, at) {
     }
     ownSession = "stopped";
   }
+  // The release, with nothing between the stop and it: until it ends, somebody can still send to an agent that
+  // nobody runs. Its mark is written first, so that a retire that is cut short in it is found again.
+  let released = null;
+  if (releases.length) {
+    const mark = () => { if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: true, stopped: condition?.stopped?.() }); } catch { /* as a claim's: the hook is run again */ } };
+    const before = ended.length;
+    at.phase = "after-hooks";
+    at.hooksStarted = gone = true;
+    mark();
+    const results = runHooks("release", { extraEnv: releaseEnv("end", condition), onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); mark(); } });
+    recordWarnings(results);
+    if (ended.length === before && !results.failures.length) {
+      // Nothing was ended: the home is a stopped agent's again.
+      dropRemovalRecord(found.home);
+      gone = false;
+    } else released = results;
+    const refusal = condition && conditionRefusal(name, results, gone ? `${beforeHooks()}.` : `Its address was not ended and nothing was removed; ${sessionSaid()}.`);
+    if (refusal) throw refusal;
+    // What the release ended, or could not, is not the retire hook's any more.
+    if (released) for (const { id } of releases) if (!Object.keys(released.releases[id] ?? {}).length) finished.set(id, released.meta[id]);
+  }
   // Its bytes are read before the pre-hook recovery when it has something to preserve, which the
   // first inspection, of the same work before the stop, foretells.
   const stableObservation = inspect(beforeHooks(), initialObservation.classes.length > 0 && initialObservation.workProvable);
@@ -12246,7 +12511,7 @@ function retireSteps(root, name, o, found, at) {
   if (stableObservation.classes.length && stableObservation.workProvable) {
     try { inspectedWorkBytes(stableObservation); }
     catch (e) {
-      throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
+      throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `${goneSaid()}No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
     }
   }
   refuseWhatStays(stableObservation, beforeHooks());
@@ -12259,7 +12524,7 @@ function retireSteps(root, name, o, found, at) {
     // Whatever fails here, not only a copy that could not be verified, says the same.
     try { preHookRecovery = writeRetirementRecovery(stableObservation, workMeta, name, "before-hooks"); }
     catch (e) {
-      throw statedFailure(e, "E_LIFECYCLE_FAILED", `No retire hook has run, no recovery was written and nothing was deleted: ${soFar("its home and work are kept")}`);
+      throw statedFailure(e, "E_LIFECYCLE_FAILED", `${gone ? `${goneSaid()}No` : "No retire hook has run, no"} recovery was written and nothing was deleted: ${soFar("its home and work are kept")}`);
     }
     at.recoveryPath = preHookRecovery.receipt.path;
   }
@@ -12269,47 +12534,17 @@ function retireSteps(root, name, o, found, at) {
   // e.g. aweb signing keys) is removed. The knowledge integration harvests notes/ here;
   // the kernel itself is memory-agnostic.
   let hookResults;
-  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
-  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
-  let hooksDone = [];
-  if (hookRepo && !isCapturedHome(meta)) {
-    // The hooks this home recorded at spawn. A home an earlier kernel spawned
-    // without them needs explicit --force (retireCleanupAdmission); a captured
-    // home cannot run its hooks. Neither path infers cleanup from missing data.
-    const resolved = { ...resolvedFromHome(found.home, meta), capabilities: hooksKnown ? meta.capabilityRuntime : [] };
-    // The soul this home was spawned from, as recorded (a workspace home records its
-    // per-commit directory; agents/<name>/soul may since point elsewhere) — the same
-    // value spawn's hook saw.
+  if (resolved) {
     // From the call on the hooks count as run: one that fails part-way has started some.
     at.phase = "after-hooks";
     at.hooksStarted = true;
-    at.said = () => `The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
-    // The hooks that end are recorded in this retire's claim as they end, after those a gone
-    // retire it took over from had recorded: a retire that takes this one's claim over does not
-    // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
-    // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
-    // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
-    const claim = o[RETIRE_CLAIM];
-    const finished = new Map([readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
-    const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
-    const recordEnded = () => {
-      if (!claim?.me || !incarnation) return;
-      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
-    };
+    at.said = () => `${goneSaid()}The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
     if (ended.length) recordEnded();
-    hookResults = runLifecycleHooks("retire", {
-      home: found.home, instance: name, agentName: found.agent.name,
-      soulDir: instanceSoulDir(found.home, meta) || found.agent._soulDir || join(found.agent._dir, "soul"),
-      ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
-      contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
-      finished, onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); },
-      retry: !!quarantine,
-    });
-    hooksDone = ended.filter((hook) => hookCleanupComplete(hook.meta));
-    // The hooks ran: their warnings are events now, whatever the retire does
-    // next (a refusal, a quarantine), so an action a hook names outlives the
-    // answer (#1749). Recorded as given, in the workspace log only.
-    for (const message of hookResults.warnings || []) appendEvent(found.home, { kind: RETIRE_HOOK_WARNING_KIND, data: { message } }, { workspaceOnly: true });
+    hookResults = runHooks("retire", { onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); } });
+    recordWarnings(hookResults);
+    // What the release said is the retire's answer too.
+    if (released) for (const key of ["warnings", "failures"]) hookResults[key].unshift(...released[key]);
+    if (released) hookResults.refusals = { ...released.refusals, ...hookResults.refusals };
   }
   at.phase = "after-hooks";
   at.said = afterHooks;
@@ -12624,7 +12859,7 @@ function retireSteps(root, name, o, found, at) {
       // HEAD as it is now against HEAD as the final inspection read it: a
       // worktree whose HEAD moved since is not removed, and nothing else is
       // done. Whatever moved it may have made a commit only it reaches.
-      if (existsSync(workPath)) {
+      if (existsSync(workPath) && !begunTree) {
         let now;
         try { now = worktreeHead(workPath); }
         catch (e) { throw oatsError("E_WORK_INSPECTION_FAILED", `${e.message}. The worktree was not removed.${alreadyDone()} The home and the worktree are kept, and so is any recovery the retire wrote; retry the retire.`); }
@@ -12645,7 +12880,16 @@ function retireSteps(root, name, o, found, at) {
         const real = canonicalHomePath(workPath);
         try {
           if (gitDir.error) throw new Error(gitDir.error);
-          if (present) { openFolders([{ path: workPath }]); gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]); }
+          // Git locks a tree while it makes it ("initializing"), and one that is killed leaves the
+          // lock. The spawn that ran this Git is gone, and no process works in the home (above).
+          if (quarantine?.inProgress && parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real && r.locked === "initializing")) gitRepoRun(gitDir.dir, ["worktree", "unlock", workPath]);
+          if (present) openFolders([{ path: workPath }]);
+          if (present && begunTree) {
+            // Git removes no tree whose entry has no HEAD. A file and an empty folder, never a walk.
+            if (!onlyBegunByGit(workPath)) throw new Error("something was written in it since it was inspected");
+            rmSync(join(workPath, ".git"), { force: true });
+            rmdirSync(workPath);
+          } else if (present) gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]);
           gitRepoRun(gitDir.dir, ["worktree", "prune"]);
           if (entryAt(workPath) || parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real)) throw new Error("it is still there after `git worktree remove`");
         } catch (e) {
@@ -12760,7 +13004,9 @@ function retireSteps(root, name, o, found, at) {
         const list = retireGitProbe(workMeta.repo, ["worktree", "list", "--porcelain", "-z"], { encoding: "utf8" });
         const listOk = !list.error && list.status === 0;
         const checkedOut = listOk && list.stdout.split("\0").includes(`branch ${ref}`);
-        if (tip.error || tip.status !== 0 || tip.stderr.length) branchKeptReason = "the branch could not be read";
+        // A spawn killed before Git made the branch has none.
+        if (!tip.error && tip.status === 1 && !tip.stderr.length) { /* nothing to delete: the reading below settles the debt */ }
+        else if (tip.error || tip.status !== 0 || tip.stderr.length) branchKeptReason = "the branch could not be read";
         else if (tip.stdout.trim() !== ip.baseOid) branchKeptReason = `its tip moved from ${ip.baseOid.slice(0, 12)}, where the spawn created it`;
         else if (!listOk) branchKeptReason = "whether it is checked out could not be read";
         else if (checkedOut) branchKeptReason = "it is checked out in a worktree";
@@ -12840,7 +13086,7 @@ function retireSteps(root, name, o, found, at) {
     at.lead = () => `${name}: the directory at ${found.home} could not be removed`;
     // From here on a next retire finds a home whose hooks may be done and what they read may be gone:
     // it is told which are done. A record that cannot be written leaves them to be run again.
-    if (incarnation) try { writeRemovalRecord(found.home, hooksDone, incarnation); } catch { /* see above */ }
+    if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: gone }); } catch { /* see above */ }
     openFolders([{ path: found.home }]);
     removeHome(found.home);
     at.lead = () => `${name}: its home was removed, and a file the retire leaves beside it could not be`;
@@ -12858,9 +13104,11 @@ function retireSteps(root, name, o, found, at) {
     rmSync(retireRetryPath(found.home), { force: true });
     at.lead = null;
   }
+  // A home that is kept, and whose cleanup finished, waits for no retire.
+  else if (gone && !stillIncomplete) try { dropRemovalRecord(found.home); } catch { /* it reads as one to retire again, which ends the same */ }
 
   const [refusal] = Object.entries(hookResults?.refusals || {}).filter(([capId]) => hookResults.meta[capId] && !hookCleanupComplete(hookResults.meta[capId])).map(([, said]) => said);
-  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
+  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, lastLook: lastLookIn(hookResults?.meta), warnings: (() => {
     const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);

@@ -80,7 +80,7 @@ const { DEFAULT_APP_UNREAD, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY } = 
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
-const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { isEmptyHome, readHomeRecord, readQuarantineMarker, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
 const { permanentAgentOf } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
@@ -104,7 +104,7 @@ const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelIm
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
 const { QUIET_RESTART, rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
-const { hearingLine, livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
+const { cutShort, hearingLine, livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
@@ -123,14 +123,15 @@ const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = awai
 const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue, harnessOfFlags } = await kernelImport("argv", () => import("../lib/argv.mjs"));
+const { RETIRE_EXITS, RETIRED_UNREAD_EXIT, lastLookLines } = await kernelImport("retire-release", () => import("../lib/retire-release.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
-const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
+const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, MODEL_USAGE, RENEW_USAGE, REST_USAGE, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, leftOutOfOwed, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
 const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "model", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "host", "onboard", "pane", "reader", "recall", "restart", "retire", "root", "schedule", "server", "session", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
@@ -172,7 +173,22 @@ const AWEB_USAGE = {
     "      cannot go on, or the turn does not end, it stops nothing and says why.",
     "      --now               do not wait: a turn that runs is cut",
     "      --empty             start with an empty conversation, on the agent's task, instead"],
-  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay."],
+  model: [
+    "  aweb model list [<agent>]",
+    "      The models that an agent can run on here: the launch settings that name one. With an agent,",
+    "      also what it runs on now, and what its soul names.",
+    "  aweb model set <agent> (<setting> | --soul)",
+    "      Start an agent's program again on another model, with its conversation. Claude is asked for one",
+    "      word on that model first. When it does not answer, or the new program does not start, the agent",
+    "      runs on the model that it had.",
+    "      --soul              the model that its soul names, in place of a setting",
+    "      --now               do not wait for the end of its turn: a turn that runs is cut",
+    "      --empty             start with an empty conversation, on the agent's task, instead",
+    "      --json              the same as JSON",
+  ],
+  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay.",
+    "  aweb retire <agent> --only-if-nothing-owed [--not <kind>]...", "      The same for an ordinary agent, when nothing is owed in its threads with its person.",
+    "      Exit codes: 0 retired; 10 not retired, something is owed; 11 not retired, that is not known;", "      12 retired, and a message came meanwhile, or nobody could look for one."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
     "      Type the file's text into an agent's session, as one line that it reads as a turn.",
@@ -223,7 +239,7 @@ const AWEB_USAGE = {
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "retire", "session", "program"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "restart", "model", "retire", "session", "program"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -3067,7 +3083,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
     else console.log(`  ${a.name}  [work: ${a.work || "checkout"}, repo: ${soulRepoLabel(a, ws)}]`);
     if (a.description) console.log(`      ${a.description}`);
     for (const i of a.instances) {
-      if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
+      if (cutShort(i) && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
       // One that an earlier version started is listed under its run's name, not its own.
@@ -3629,7 +3645,21 @@ function failedSpawnBranchLine(r, items, { local = false, host } = {}) {
 
 /** Whether this process's retire (retireCmd) has returned from the kernel: set once, read by the dispatch. */
 let retireReturned = false;
-function retireCmd() {
+/** What `retire --only-if-nothing-owed` answers for a refusal `e`: what it stopped runs again, or is named
+ *  (lib/retire-start-again.mjs). `details.stopped`: whether an agent of `ran` is left stopped. */
+async function notRetired(name, home, e, ran) {
+  const { startAgain } = await import("../lib/retire-start-again.mjs");
+  const { startedAgain, notStarted } = await startAgain(ran, async (home) => ({ env: process.env, ...(await homeLiveTeams(home)) }));
+  const startIt = (instance) => `\`${clientCommand()} start ${instance}\` starts it.`;
+  const notRun = () => `${name} did not run before this command, and was not started${readQuarantineMarker(home)
+    ? `. It cannot start: an earlier retire of it did not finish, and \`${clientCommand()} retire ${name}\` finishes that.` : `: ${startIt(name)}`}`;
+  const said = [e.message,
+    ...(startedAgain.length ? [`Started again, with ${startedAgain.length === 1 ? "its conversation" : "their conversations"}: ${startedAgain.join(", ")}.`] : []),
+    ...notStarted.map((n) => `${n.instance} is stopped, and could not be started again (${n.message}): ${startIt(n.instance)}`),
+    ...(ran.some((r) => r.instance === name) ? [] : [notRun()])].join(" ");
+  return lifecycleFail(Object.assign(new Error(JSON_MODE ? said : terminalText(said), { cause: e }), { code: e.code }), "E_LIFECYCLE_FAILED", { ...e.details, stopped: notStarted.length > 0, startedAgain, notStarted }, RETIRE_EXITS[e.code]);
+}
+async function retireCmd() {
   // `retire --self`, as a scheduled run's task says it, is the calling instance.
   const name = args[1] === "--self" && process.env.OATS_INSTANCE ? process.env.OATS_INSTANCE : args[1];
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(RETIRE_USAGE));
@@ -3704,9 +3734,26 @@ function retireCmd() {
     // them, and says what it left the ones attached to a tree it moved or removed with.
     revalidate = () => { const recorded = descendantsOf(root, name); return { ...(recorded.length ? { children: recorded } : {}), ...(recorded.ambiguous?.length ? { ambiguous: recorded.ambiguous } : {}) }; };
   }
+  // On a condition (lib/retire-release.mjs): which of the agent and its recorded children run is read under
+  // the claim too, before the first of them is stopped.
+  // `stopped`: what the mark of the home then names, for the next retire of it.
+  let ran = [], itsHome;
+  const onlyIfNothingOwed = args.includes("--only-if-nothing-owed") ? { not: leftOutOfOwed(args), stopped: () => ran.map((r) => r.home) } : undefined;
+  if (onlyIfNothingOwed) {
+    const { running } = await import("../lib/retire-start-again.mjs"), { stoppedForRetire } = await import("../lib/retire-removal.mjs"), confirm = revalidate;
+    revalidate = () => {
+      const confirmed = confirm(), { home } = resolveInstanceForCli(dirFlag(), root, name, { home: homeFlag });
+      itsHome = home;
+      ran = running([{ instance: name, home }, ...(confirmed.children ?? []).toReversed()], stoppedForRetire(home, readHomeRecord(home).meta?.createdAt));
+      return confirmed;
+    };
+  }
   let r;
-  try { r = retireInstance(root, name, { home: homeFlag, self: isSelf, discardWorktree: args.includes("--discard-worktree"), keepDir: args.includes("--keep-dir"), force: args.includes("--force"), [RETIRE_UNDER_CLAIM]: revalidate }); }
+  try { r = retireInstance(root, name, { home: homeFlag, self: isSelf, discardWorktree: args.includes("--discard-worktree"), keepDir: args.includes("--keep-dir"), force: args.includes("--force"), onlyIfNothingOwed, [RETIRE_UNDER_CLAIM]: revalidate }); }
   catch (e) {
+    if (onlyIfNothingOwed && Object.hasOwn(RETIRE_EXITS, e?.code ?? "")) return notRetired(name, itsHome, e, ran);
+    // (It can hold the words of others: the title of a thread, an answer of the service.)
+    if (onlyIfNothingOwed && !JSON_MODE) e.message = terminalText(e.message);
     // The plan could not be read, or its revision is not the one shown: the answers they always had.
     if (e === planFailure) return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details);
     if (e === stalePlan) return args.includes("--json") ? jsonFail(e.code, e.message, e.details) : die(`the retire plan changed since it was shown; re-run ${clientCommand()} retire ${name} --plan`);
@@ -3748,7 +3795,11 @@ function retireCmd() {
     const branch = failedSpawnBranchLine(r, r.forcedIncomplete, { local: true });
     if (branch) console.error(branch);
   }
-  if (args.includes("--json")) { console.log(JSON.stringify(r, null, 2)); if (r.rollbackIncomplete) process.exit(1); return; }
+  // A message that came while the address ended, which nobody read, or nobody could look for (retire-release.mjs).
+  const unread = !!r.lastLook && (!r.lastLook.made || r.lastLook.messages.length > 0);
+  const answered = () => { if (r.rollbackIncomplete) process.exit(1); if (unread) process.exit(RETIRED_UNREAD_EXIT); };
+  if (args.includes("--json")) { console.log(JSON.stringify(r, null, 2)); return answered(); }
+  if (unread) for (const line of lastLookLines(r.lastLook)) console.error(terminalText(line));
   // An unsuccessful cleanup retry must NOT read as a completed retirement: the
   // home and its external state are still there, and a zero exit would tell
   // both a human and any script that the work is done.
@@ -3774,6 +3825,7 @@ function retireCmd() {
   for (const line of extraWorktreeLines(r)) console.log(line);
   for (const line of warningLines(r)) console.log(line);
   if (isSelf) console.log("This window dies in ~8s — say any goodbyes now.");
+  answered();
 }
 
 /** `oats schedule ...`: workspace-scoped definitions, host-owned execution
@@ -4224,8 +4276,8 @@ function refuseAnotherAgent(root, name, homeFlag) {
 function refuseOthersHome(home) {
   const record = readHomeRecord(home);
   if (record.state === "absent") return;
-  // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
-  const from = record.meta?.workspace ?? readRetireFacts(home).rollbackIncomplete?.cleanup?.workspace;
+  // A spawn that failed, or that still runs, wrote no more of its record than its modules: its marker says whose it is.
+  const from = record.meta?.workspace ?? readQuarantineMarker(home)?.cleanup?.workspace;
   if (from?.commit === null && from.standalone === false) return;
   throw Object.assign(new Error(`${home} is not an agent of this organisation${record.state === "unreadable" ? `: its record cannot be read (${record.reason})` : ", so aweb leaves it alone"}`), { code: "E_HOME_MISMATCH" });
 }
@@ -4301,7 +4353,7 @@ async function startCmd() {
   if (!name || name.startsWith("--")) return cmdFail("E_USAGE", usageOf(commandFlags(args).usage));
   let home;
   try { home = namedInstance(name).home; } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
-  if (readRetireFacts(home).rollbackIncomplete) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
+  if (readRetireFacts(home).rollbackIncomplete || isEmptyHome(home)) return cmdFail("E_INSTANCE_RETIRING", `${name} cannot be started: its start or its removal did not finish. Run \`${clientCommand()} retire ${name}\``);
   args.splice(0, 2, "session", "start", ...(flag("home") === undefined ? ["--home", home] : []));
   await sessionCmd();
 }
@@ -4322,6 +4374,38 @@ async function restartCmd() {
     if (JSON_MODE) { jsonOk(result); return; }
     console.log(`${name}: ${result.restart.wasRunning ? "started again" : "it did not run, and was started"}, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}`);
     for (const w of isFrameworkPair() ? personsWarnings(result.warnings) : result.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
+  } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
+}
+
+/** `oats model list|set` (feature agent-model, lib/agent-model.mjs): what an agent can run on, and its change. */
+async function modelCmd() {
+  const verb = args[1], soul = args.includes("--soul");
+  const [name, setting, ...more] = args.slice(2).filter((arg, i, all) => !arg.startsWith("-") && !["--home", "--dir"].includes(all[i - 1]));
+  if (!["list", "set"].includes(verb) || more.length || (name === undefined && (verb === "set" || flag("home") !== undefined)) || (verb === "set" && (setting !== undefined) === soul)) return cmdFail("E_USAGE", isFrameworkPair() ? usageLinesFor("model").join("\n") : MODEL_USAGE[verb] ?? `${MODEL_USAGE.list}\n${MODEL_USAGE.set}`);
+  const said = (warnings) => { for (const w of isFrameworkPair() ? personsWarnings(warnings) : warnings || []) console.error(`  WARNING: ${terminalText(w)}`); };
+  const on = ({ model, launchConfig }) => `${terminalText(model ?? "the model that Claude chooses")}${launchConfig ? ` (${terminalText(launchConfig)})` : ""}`;
+  try {
+    const { listModels, setModel } = await import("../lib/agent-model.mjs");
+    const home = name === undefined ? null : namedInstance(name).home;
+    if (verb === "list") {
+      const answer = listModels({ dir: dirFlag(), home, launchOffered: home ? await homeLaunchOffered(home) : null });
+      if (JSON_MODE) return jsonOk(answer);
+      if (home) console.log(`${answer.agent} runs on ${on(answer.now)}`);
+      const rows = [...answer.choices.map(({ launchConfig, model }) => [launchConfig, model]), ...(answer.soul ? [["--soul", answer.soul.model]] : [])];
+      const width = Math.max(0, ...rows.map(([choice]) => choice.length));
+      for (const [choice, model] of rows) console.log(`  ${terminalText(choice).padEnd(width)}  ${terminalText(model)}`);
+      console.log(rows.length ? `Change it with: ${clientCommand()} model set ${home ? answer.agent : "<agent>"} <setting>` : "No launch setting here names a model of Claude.");
+      return said(answer.warnings);
+    }
+    // Its own stop would end this command before its start.
+    if (process.env.OATS_INSTANCE_HOME && canonicalHomePath(process.env.OATS_INSTANCE_HOME) === canonicalHomePath(home)) return cmdFail("E_RESTART_SELF", `${name} cannot restart itself: nothing was stopped`);
+    outliveReader();
+    const empty = args.includes("--empty");
+    const result = await setModel(home, { launchConfig: setting, soul, now: args.includes("--now"), empty, env: process.env, ...(await homeLiveTeams(home)), launchOffered: soul ? await homeLaunchOffered(home) : null, say: (line) => console.error(`${clientCommand()}: ${line}`) });
+    if (JSON_MODE) return jsonOk(result);
+    if (!result.changed) return console.log(`${name} is on ${on(result)} already: nothing was stopped or started`);
+    console.log(`${name} runs on ${on(result)} now, with ${empty ? "an empty" : "its"} conversation${result.restart.cut ? "; a turn of it was cut" : ""}. Before: ${on(result.before)}`);
+    said(result.warnings);
   } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.candidates ? { candidates: e.candidates } : e.details); }
 }
 
@@ -5593,7 +5677,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "model", "operation", "package", "pane", "program", "readiness", "restart", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5659,6 +5743,7 @@ else if (cmd === "reader") await readerCmd();
 else if (cmd === "session") await sessionCmd(sessionHome);
 else if (cmd === "start") await startCmd();
 else if (cmd === "restart") await restartCmd();
+else if (cmd === "model") await modelCmd();
 else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
@@ -5671,7 +5756,7 @@ else if (cmd === "spawn") { try { await spawnCmd(); } catch (e) { spawnFail(e); 
 // An exception after the retire has returned (retireReturned) is rethrown, here and by the handler
 // of typed failures below: a crash is read as "not confirmed", which is the truth, where an error
 // answer without `reached` would read as "nothing was done".
-else if (cmd === "retire") { try { retireCmd(); } catch (e) { if (retireReturned || TYPED_CLI_FAILURES.has(e?.code)) throw e; lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details); } }
+else if (cmd === "retire") { try { await retireCmd(); } catch (e) { if (retireReturned || TYPED_CLI_FAILURES.has(e?.code)) throw e; lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details); } }
 else if (cmd === "capture" || cmd === "recall") await recordCmd(cmd);
 // `!HELP_WORDS.has(cmd)`: usage NEVER depends on deployment state. `help` is a
 // word, so without this it reaches the capability dispatch, which resolves the
@@ -6185,6 +6270,11 @@ Usage:
                                              <workspace>/.agents/worktrees/<repo>/<branch>)
                                              unless discarded; no retire deletes a branch
                                              (--delete-branch is refused)
+  ${clientCommand()} retire <instance> --only-if-nothing-owed [--not <kind>]… [--json]
+                                             only when nothing is owed in its threads with its
+                                             person: 0 retired; 10 not retired, something is owed;
+                                             11 not retired, that is not known; 12 retired, and a
+                                             message came meanwhile, or nobody could look for one
   oats root                                  print this package's install root
                                             (adapters resolve the kernel from it)
 

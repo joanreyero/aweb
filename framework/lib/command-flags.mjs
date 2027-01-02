@@ -34,10 +34,35 @@ export function sameWorkDeprecation(argv) {
   if (argv[0] === "spawn" && argv.some((a) => a === "--same-work" || a.startsWith("--same-work="))) return SAME_WORK_ALIASES.flag;
   return undefined;
 }
+/** What each `--not` of `argv` leaves out of what is owed: its kind, or true for one without a value. */
+export function leftOutOfOwed(argv) {
+  const kinds = [];
+  argv.forEach((a, i) => {
+    if (a === "--not") kinds.push(argv[i + 1]?.startsWith("--") ? true : argv[i + 1] || true);
+    else if (a.startsWith("--not=")) kinds.push(a.slice("--not=".length) || true);
+  });
+  return kinds;
+}
+/** Why a retire with the flags of `argv` is refused before anything is read, or undefined. */
+function retireFlagsProblem(argv) {
+  const condition = "--only-if-nothing-owed", not = leftOutOfOwed(argv);
+  const refused = (message) => ({ code: "E_BAD_ARGS", message: `${clientCommand()} retire: ${message}; nothing was read or stopped` });
+  if (not.includes(true)) return refused("--not needs a kind of what is owed");
+  if (!argv.includes(condition)) return not.length ? refused(`--not goes with ${condition}`) : undefined;
+  if (not.includes("question")) return refused(`--not question is not taken with ${condition}: an agent with an open question to the person is not retired by it`);
+  const WHY = { "--self": "an agent that retires itself is still at work, so nothing can be read after its stop", "--plan": "a plan retires nothing",
+    "--plan-revision": "a person confirmed that plan", "--server": "it reads on this computer alone" };
+  const beside = Object.keys(WHY).find((flag) => argv.some((a) => a === flag || a.startsWith(`${flag}=`)));
+  return beside ? refused(`${condition} is not taken with ${beside}: ${WHY[beside]}`) : undefined;
+}
 /** A bare capability setting, `key=value`: one word, never a task. */
 const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
-export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`);
+export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--only-if-nothing-owed [--not <kind>]…] [--json]`);
 export const SPAWN_USAGE = shownUsage(`usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`);
+export const MODEL_USAGE = Object.freeze({
+  list: `usage: ${clientCommand()} model list [<instance> [--home <abs>]] [--dir <d>] [--json]`,
+  set: `usage: ${clientCommand()} model set <instance> (<setting> | --soul) [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`,
+});
 export const RENEW_USAGE = "usage: oats instance renew (<instance> [--home <abs>] | --running) [--dir <d>] [--json]";
 export const REST_USAGE = "usage: oats instance rest (<instance> [--hold | --release] [--home <abs>] | --running) [--dir <d>] [--json]";
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
@@ -113,14 +138,15 @@ const soulLaunch = (verb, values) => ({ command: `soul launch ${verb}`, operands
  *  it says: a missing one is the command's own refusal, and E_USAGE here when `--server` is given);
  *  `values` the flags that take a value, `arity` those that take more than one word (`{ flag: words }`);
  *  `switches` the flags that take none; `refused` the flags it refuses with their own message; `usage`
- *  the line every shared refusal ends with. A row answers in its own words with `unknown(flag)` for a flag
+ *  the line every shared refusal ends with; `flagsProblem(argv)` what it refuses of its flags together, as
+ *  { code, message }. A row answers in its own words with `unknown(flag)` for a flag
  *  it does not define and `extra(args)` for an argument after its last (`args`: every argument it was
  *  given), each → { code, message, details? }; `operandsProblem(args)` refuses arguments it can tell are not
  *  what their place takes. `--json` is a switch of every one. A value flag given no
  *  value is that flag's own refusal, by the command. */
 export const COMMAND_FLAGS = Object.freeze([
-  { command: "retire", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir", "--server"], switches: ["--plan", "--self", "--discard-worktree", "--keep-dir", "--force", "--json"],
-    refused: { "--delete-branch": RETIRE_DELETE_BRANCH_REFUSED }, usage: RETIRE_USAGE },
+  { command: "retire", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir", "--server", "--not"], switches: ["--plan", "--self", "--discard-worktree", "--keep-dir", "--force", "--only-if-nothing-owed", "--json"],
+    refused: { "--delete-branch": RETIRE_DELETE_BRANCH_REFUSED }, flagsProblem: retireFlagsProblem, usage: RETIRE_USAGE },
   // `--instance` is refused by a local spawn (with its replacement) but still travels to an older host
   // through `--server`, whose route reads it. `--max-age` reaches here only on a preview or an apply bound
   // by --expect-decision: the dispatch allow-list (maxAgeRefusal) refuses it otherwise. `--herdr-socket`
@@ -181,6 +207,9 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
   { command: "restart", operands: ["instance"], values: ["--home", "--dir"], switches: ["--now", "--empty", "--json"],
     usage: `usage: ${clientCommand()} restart <instance> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "model list", operands: ["instance"], required: 0, values: ["--home", "--dir"], switches: ["--json"], usage: MODEL_USAGE.list },
+  // (The setting is optional here: `--soul` stands in its place, and the command refuses both, and neither.)
+  { command: "model set", operands: ["instance", "setting"], required: 1, values: ["--home", "--dir"], switches: ["--soul", "--now", "--empty", "--json"], usage: MODEL_USAGE.set },
   // --for-restart, here and on start: the two commands of a quiet restart, and nobody else's (lib/renewal-record.mjs).
   { command: "stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--plan", "--no-recursive", "--for-restart", "--json"],
     usage: `usage: ${clientCommand()} stop <instance> [--plan | --plan-revision <rev> --idempotency-key <key>] [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
@@ -275,7 +304,9 @@ export function commandArgvProblem(argv) {
   const c = commandFlags(argv);
   if (!c) return undefined;
   const { problem, given, extra, routed } = walkArgv(c, argv);
-  if (problem !== undefined || given === undefined) return problem;
+  if (problem !== undefined) return problem;
+  const flags = c.flagsProblem?.(argv);
+  if (flags || given === undefined) return flags;
   if (extra !== null) return c.extra ? c.extra(given) : { code: "E_BAD_ARGS", message: extraArgument(c, extra, given), details: { argument: extra } };
   const operands = c.operandsProblem?.(given);
   if (operands) return operands;

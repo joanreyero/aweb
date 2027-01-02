@@ -263,7 +263,7 @@ current signing key is already held. On a supported custodian host,
 `aweb wake service install` starts the unit under the custodian account and
 `aweb wake service status` reports whether the unit is running, and which
 teams its key holder holds and at which registry, or why it holds none, with
-its last error. An existing
+its last error while that is not over. An existing
 standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
 under the operator's supervisor. The team's published service carries the
 signed request and response. Custody isolation requires a host or OS
@@ -1308,7 +1308,23 @@ that could not be sent is.
   cleanup did not finish, the next retire runs the installed pair's own hook:
   the home's copy had its try, and what it could not settle a later version
   may.
-- Retire removes the home's wake registration with `aweb wake deregister`.
+- **It is the capability's [release hook](capabilities.md#the-release-hook)
+  too.** A retire runs it right after the agent's session stopped, so the team's
+  service takes no more mail for an agent that nobody runs. A permanent agent
+  keeps its address: its release answers `later`.
+- **With `--only-if-nothing-owed`** the hook first runs as a check, while the
+  agent runs: `aweb thread owed` with the seat of the agent and with the
+  `--not` of the caller. After the stop, the client reads the same again and ends
+  the membership in one command: `aweb workspace delete … --only-if-nothing-owed`.
+  This second read leaves out `agent`, `thread` and `task` too: the retire itself
+  has just stopped the agents that this one started, and a Task says nothing of a
+  message that came meanwhile. A hosted team, and a seat that is not connected,
+  are refused in the check. When the end fails and the client says that nothing
+  was ended (`release.nothing_ended`), the hook refuses it as `not_known`, so the
+  agent runs again. When the delete may have come to the service, it does not.
+- Retire removes the home's wake registration with `aweb wake deregister`, once the
+  membership has ended: an agent whose end was refused can start again, and is
+  then woken as before.
 - For a connected own-domain seat it uses the receipt's exact workspace and
   certificate with `aweb workspace delete WORKSPACE_ID --retire-member
   --expect-certificate CERT`. The seat signs its own workspace delete and

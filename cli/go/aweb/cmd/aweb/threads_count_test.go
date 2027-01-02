@@ -36,9 +36,7 @@ func debtsSaid(owed []owedThing, untold []untoldThing) string {
 func TestDebts(t *testing.T) {
 	runs := func(name, state, thread string) statusRow {
 		row := statusRow{Instance: name, LiveState: state, SpawnInProgress: state == ""}
-		row.ForThread = &struct {
-			ConversationID string `json:"conversationId"`
-		}{thread}
+		row.ForThread = &rowTie{ConversationID: thread}
 		return row
 	}
 	read := func(state string) cardTask {

@@ -82,11 +82,12 @@ func TestRetireAgentsOnceTheTeamsKeyMovedToAnotherComputer(t *testing.T) {
 
 	holdTeamKeys(t, ctx, founder)
 
-	// With its own key an agent ends itself, and nobody else.
-	refused(retireBy(second, first, "--key-holder"), "not_own_workspace", "is not this home's own workspace")
+	// With its own key an agent ends itself, and nobody else. What `first`
+	// asked still waits, so the key holder can end it from now on.
+	refused(retireBy(second, keyless, "--key-holder"), "not_own_workspace", "is not this home's own workspace")
 	refused(runCommandLine(t, resolver, seat(second), "id", "team", "leave", "--team", orgcreate.MainTeam, "--namespace", founder.domain,
-		"--cert-id", admittedCertificate(t, first), "--service", founder.stack.ServerURL, "--key-holder"), codeSeatBindingUnavailable, "not readable by this DID")
-	for _, s := range []firstFounderStart{first, second} {
+		"--cert-id", admittedCertificate(t, keyless), "--service", founder.stack.ServerURL, "--key-holder"), codeSeatBindingUnavailable, "not readable by this DID")
+	for _, s := range []firstFounderStart{second, keyless} {
 		if held := status(admittedCertificate(t, s)); held != "active" {
 			t.Fatalf("a membership that nobody ended: %s", held)
 		}

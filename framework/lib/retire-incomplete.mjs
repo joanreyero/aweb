@@ -31,6 +31,7 @@ const list = (items) => items.join(", ");
 /** What a quarantine marker owes, as the clauses of a message; the hooks it owes; and the hooks its
  *  latest attempt left incomplete (`latest`). */
 function quarantineOwes(marker) {
+  if (marker?.released === true) return { said: ["its agent takes no mail any more, and its home is still here"], hooks: [], latest: [] };
   const owed = marker?.cleanup?.outstanding;
   if (!owed || typeof owed !== "object") return { said: ["it is quarantined, and its quarantine marker cannot be read"], hooks: [], latest: hooksNamedIn(marker?.incomplete) };
   const hooks = Array.isArray(owed.hooks) ? owed.hooks.filter((h) => typeof h === "string" && h) : [];

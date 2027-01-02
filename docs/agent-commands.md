@@ -60,7 +60,8 @@ aweb set up (`AWEB_STANDING_IDENTITY_HOME`), never in a person's own terminal.
   runs them in an agent's session when that agent starts a helper.
 - **A file goes into a message only from the agent's own folders:** its home,
   its work trees and the temporary folder, by the file's real path, and never by
-  a second name (a hard link). Any other is refused (`file_outside_agent`). To
+  a second name (a hard link). Any other is refused (`file_outside_agent`), and
+  so is a pipe or a socket, such as a text piped into `--body-file /dev/stdin`. To
   share one, the agent copies it into its home first, and that copying is what
   the harness asks about. The file that is judged is the one that is read.
 - **A key is never sent** (`file_is_key`): nothing from the home of an identity
