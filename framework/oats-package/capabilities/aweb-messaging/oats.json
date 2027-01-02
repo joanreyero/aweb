@@ -33,6 +33,7 @@
       "required": true
     },
     "launch": "bin/aweb-messaging.mjs launch",
+    "release": "bin/aweb-messaging.mjs release",
     "retire": "bin/aweb-messaging.mjs retire",
     "upgrade": "bin/aweb-messaging.mjs upgrade"
   },

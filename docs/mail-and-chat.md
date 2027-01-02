@@ -1827,7 +1827,56 @@ agent on this machine ("An agent tied to a thread"):
 time, and then only those that changed and those that are not kept. They are of one build of the
 client, so run it with the agent's own: another build reads each thread again, and so does the
 agent after it. The answer is of the time of the read: a message that comes after it is not in
-it.
+it. To end the agent on this answer, use the next command, which reads again as it ends it.
+
+### Retire an agent only when nothing is owed
+
+```bash
+aweb retire <agent> --only-if-nothing-owed --not task
+```
+
+It reads what `thread owed` reads, with the same `--not`. When nothing is owed, it stops the
+agent and the agents that it started, reads once more, and ends the agent's address directly
+after that. So a message that comes while the agent stops is not lost: nothing is ended then,
+and the agent and the others run again, with their conversations.
+
+| Exit | Meaning |
+|---|---|
+| 0 | retired, and no message came meanwhile |
+| 10 | not retired: something is owed |
+| 11 | not retired: what is owed is not known, or the address could not be ended now |
+| 12 | retired, and a message came between the second read and the end, or nobody could look for one: the answer names its thread and its ID. Pass it on, as no agent reads it |
+| any other | an error. 1 is also a retire that ended the address and did not finish: `aweb status` shows the agent, and a second `aweb retire` finishes it. Where the address may have ended, it makes the last look too, also without the flag |
+
+- The second read leaves out the agents, the threads under a thread and the Tasks too: the
+  retire has just stopped those agents, and a Task says nothing of a message that came.
+- `--not question` is refused: an agent with an open question to its person is never ended so.
+- The agent that the answer leaves stopped, because its start failed, is named
+  (`details.stopped`, `details.notStarted` with `--json`), with the `aweb start` that is left.
+- It is refused, and nothing is stopped, for a permanent agent, for an agent that retires itself
+  (`--self`), for one in a team that aweb hosts, and for one that an earlier version made.
+
+**Every retire ends the address right after the stop,** also one without the flag: until then a
+person could send to an agent that nobody ran any more. From then on the service refuses a
+message to it, and the sender is told.
+
+**What stays open:**
+
+- Between the second read and the end there are two requests to the service. A message in that
+  time is taken and no agent reads it: that is what the last look is for, with the key of the
+  agent, which can still read its own mail then.
+- A message that the service takes in the same moment as it ends the address may be stored after
+  the last look. Nothing sees it then.
+- A plain `aweb retire` reads nothing, so a message that came while the agent stopped is lost
+  for it, as before; the time for that is now only the stop itself.
+- In a team that aweb hosts, the end is asked for and comes later. What the service does with
+  mail in that time is not known here, so the flag is refused.
+
+The command that does the second read, the end and the last look is the client's own:
+`aweb workspace delete <workspace> --retire-member … --only-if-nothing-owed`, with the exit codes
+of this table (10 and 11 with `release.outcome` `refused`, 12 with `last_look`). Of another
+failure, `release.nothing_ended` says for certain that nothing was ended. An agent's retire runs
+it; nobody needs it by hand.
 
 ### Threads that close by themselves
 

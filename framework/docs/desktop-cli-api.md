@@ -125,6 +125,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `live-rules` | `oats instance renew` and `oats instance rest`; `rules` on `oats status --json` rows; `--no-turn` on `oats start --continue`; `live: true` in the `modules-upgraded` event ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)) | |
 | `agent-restart` | `oats restart <instance> [--now] [--empty]`: the program again with its conversation, or nothing stopped; with an empty one on `--empty`; `restart` in its answer, `details.running` in its refusals, `E_TURN_RUNNING` ([Restart with the conversation](execution-targets.md#restart-with-the-conversation)) | |
 | `agent-model` | `oats model list [<instance>]` and `oats model set <instance> (<setting> \| --soul) [--now] [--empty]`: the models of Claude that an agent can run on, and its change to another one, with its conversation, or nothing changed; `changed`, `before` in its answer, `details.model` and `details.running` in its refusals, `E_MODEL_UNCHECKED`, `E_MODEL_START_FAILED` ([Change the model](execution-targets.md#change-the-model)) | |
+| `retire-release` | the [`release` hook](capabilities.md#the-release-hook): what others reach an agent by ends right after its stop, and `rollbackIncomplete.released` on a home whose retire did not finish after it; `oats retire --only-if-nothing-owed [--not <kind>]…`, with `E_RETIRE_OWED`, `E_RETIRE_NOT_KNOWN`, `E_RETIRE_CONDITION` and `lastLook` ([Retire only when nothing is owed](#retire-only-if-nothing-owed)) | |
 | `spawn-provider-payload` | `oats spawn … --provider <cap> <key>=<value>` | |
 | `served-identity` | `decision.effective.providers`; the served `identity` in inspect and status | |
 | `packages-no-approval` | no package approval anywhere | |
@@ -348,7 +349,7 @@ for `--no-recursive`) is never ignored.
 
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
-| `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
+| `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server`, `--not` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--only-if-nothing-owed`, `--json` | `--delete-branch` | none |
 | `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--answers-to`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
@@ -6737,8 +6738,10 @@ oats retire <instance> --plan [--home <abs>] [--dir <d>] --json
 - The plan changes nothing except appending a `retire-planned` event to the
   workspace log. `pullRequest` is always `"unknown"`. Branch actions use the
   worktree's branch, never `recordedBranch`.
-- `facts.rollbackIncomplete` is the home's quarantine marker, the object
-  its [status row](#row-retire) shows under the same key, when a rollback or
+- `facts.rollbackIncomplete` is the home's quarantine marker (or the mark of a
+  retire that ended the agent's address and did not finish: `{instance,
+  createdAt, released: true, reason, cleanup}`, whose `cleanup` owes nothing:
+  feature `retire-release`), the object its [status row](#row-retire) shows under the same key, when a rollback or
   a retire of the home did not complete, and `null` for every other home. It
   is always present. It is what tells one quarantined home from another that
   has taken its name and its path: a caller that decides from the marker
@@ -7410,7 +7413,7 @@ zombie) has died: its claim is taken over without waiting for that reap
 claim does not end what the killed retire left running: one of its retire
 hooks may still be running when the next retire takes the claim over and
 runs that hook again (#865). <a id="retire-hooks-in-claim"></a>The retire
-that takes over does not run again a retire hook the killed one had
+that takes over does not run again a release or retire hook the killed one had
 finished: a retire records each hook that ended in its claim, as
 `retireHooks: [{capability, meta?}]` (the `meta` that hook answered) with
 `retireHooksFor`, the home's `createdAt`, and the next holder skips those
@@ -7638,6 +7641,58 @@ in chunks, sizes first) and 5 seconds, checked between filesystem calls; when it
 `unreadable` when a tree could not be read). Usage errors are text on
 stderr, not envelopes.
 
+<a id="retire-only-if-nothing-owed"></a>
+**Retire only when nothing is owed: `--only-if-nothing-owed`** (feature
+`retire-release`). `oats retire <instance> --only-if-nothing-owed [--not
+<kind>]…` is for a script that ends a quiet agent. It retires the agent only
+when nothing is owed in its threads with its person, as its messaging
+capability reads it; each `--not` leaves one kind out of that
+([What is owed in all threads of an agent](../../docs/mail-and-chat.md#what-is-owed-in-all-threads-of-an-agent)
+has the kinds).
+
+1. It reads what is owed while the agent runs. When something is, or when that is
+   not known, nothing is stopped.
+2. It stops the recorded children and the agent, as every retire.
+3. The capability reads again, and ends the agent's address directly after it. When
+   something came since the first read, nothing is ended. The command then starts
+   the agent again, with its conversation, and after it each child that it had
+   stopped. An agent that did not run before the command is not started, unless an
+   earlier run of the command stopped it and did not finish.
+   When whether the address ended is not known, the retire stops there with exit 1:
+   no other hook has run. The same command again ends it, or finds that nothing
+   ended and starts it again.
+4. After the end, the capability looks one last time for a message that came
+   between the second read and the end: `lastLook` in the answer. The text form
+   prints its thread and its ID. Nobody else will read that message, so whoever
+   runs the command passes it on. Then the retire goes on as every other.
+
+| Exit | Code | Meaning |
+|---|---|---|
+| 0 | | retired, and the last look found nothing |
+| 10 | `E_RETIRE_OWED` | not retired: something is owed (`details.owed`) |
+| 11 | `E_RETIRE_NOT_KNOWN` | not retired: what is owed could not be read (`details.owed`, when there is an answer), or the address could not be ended now, and nothing was |
+| 12 | | retired, and the last look found a message, or could not be made (`lastLook.made: false`, `lastLook.why`) |
+| 1 | `E_RETIRE_CONDITION` | not retired, nothing was stopped: it cannot be done for this agent, and the message says why |
+| 1 | every other | an error, as of every retire: `details.reached` says how far it got |
+
+- Exit 1 also stands for a retire that ended the address and did not finish. The
+  home then reads `rollbackIncomplete`, and a second retire finishes it, with or
+  without the flag. Where the first one may have ended the address, the second one
+  makes the last look, or repeats it, also without the flag: so a plain retire can
+  exit with 12 too. With the flag it also finds out when nothing was ended.
+- `details.stopped` of a 10 or 11 is `false` when every agent that ran before the
+  command, or that an unfinished run of it had stopped, runs after it.
+  `startedAgain` has the names of those that the command
+  had to start. `true` says that a start failed: `notStarted` has `{instance, home,
+  code, message}` for each, and the message names the command that starts it.
+- The flag is refused before anything is read or stopped (`E_BAD_ARGS`) with
+  `--self`, `--plan`, `--plan-revision` or `--server`. So are `--not question` (an
+  agent with an open question is never ended by it) and `--not` without the flag.
+- `E_RETIRE_CONDITION` is the answer for a permanent agent, for an agent in a team
+  that aweb hosts, and for one whose messaging capability has no
+  [release hook](capabilities.md#the-release-hook) because an earlier version made
+  its home: move that agent to this version, or retire it without the flag.
+
 <a id="retire-reached"></a>
 **What a failed retire had done: `error.details.reached`** (feature
 `lifecycle-kernel-codes`, OATS 0.52.0). Every error a
@@ -7667,7 +7722,9 @@ says nothing.
   it. So `"before-hooks"` says neither that a process was signalled nor that
   the children step was reached; `"before-effects"` is never answered after
   a signal. `"after-hooks"`: from
-  the call of the retire hooks on (the third inspection, the copy's
+  the call of the first hook on, the [release](capabilities.md#the-release-hook)
+  included, which runs right after the stop (then the second inspection and the
+  first copy too, the third inspection, the copy's
   conclusion, the extra trees and the worktree). `"removal"`: from the
   removal of the home on.
 - **In the other four fields the untouched value is a guarantee, and the
@@ -7675,8 +7732,8 @@ says nothing.
   have completed.**
   - `sessionStopAttempted`: `false` = this retire sent no signal to the
     instance's session nor to any child's harness. `true` = it began to.
-  - `hooksStarted`: `false` = no retire hook was started. `true` = the hook
-    runner was called.
+  - `hooksStarted`: `false` = no release hook and no retire hook was started.
+    `true` = the hook runner was called.
   - `home`: `"kept"` = the removal has not begun. Otherwise what is on disk
     when the error is answered: `"partial"` (the removal began and the
     directory is still there: it is no longer guaranteed to be a whole

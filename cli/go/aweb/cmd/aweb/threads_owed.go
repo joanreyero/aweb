@@ -111,10 +111,8 @@ func newThreadOwedCommand() *cobra.Command {
 			"It only reads: it sends nothing, and marks nothing read.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			for _, kind := range not {
-				if !slices.Contains(owedKinds, kind) {
-					return usage("--not %q is no kind of what is owed. The kinds: %s", kind, strings.Join(owedKinds, ", "))
-				}
+			if err := checkOwedKinds(not); err != nil {
+				return err
 			}
 			if within <= 0 {
 				return usage("--within is the longest that the read may take, as 30s")
@@ -136,7 +134,7 @@ func newThreadOwedCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringArrayVar(&not, "not", nil, "Leave this kind out of the answer and of the exit code: "+strings.Join(owedKinds, ", ")+" (several times)")
-	command.Flags().DurationVar(&within, "within", 30*time.Second, "The longest that the read may take: what was not read by then is not known")
+	command.Flags().DurationVar(&within, "within", owedWithin, "The longest that the read may take: what was not read by then is not known")
 	return command
 }
 

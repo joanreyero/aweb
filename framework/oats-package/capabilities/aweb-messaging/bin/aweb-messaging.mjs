@@ -2,6 +2,7 @@
 // aweb.messaging's hooks and readiness check. The kernel runs it as `node <this> <event>`:
 //   spawn          the seat start (required; publishes its receipt on fd 3, reads acks on fd 4)
 //   launch         every later start: a permanent agent's new grant; another agent's launch stays as recorded
+//   release        the end of the seat's address, right after the agent's session stopped (lib/seat-release.mjs)
 //   retire         reconciliation within the seat receipt, answered as the last JSON line
 //   upgrade        a move of this module moves the agent's client: plan answers {adopt}, apply
 //                  {meta, env}, or exits 1 with its reason as the warning (lib/seat-upgrade.mjs)
@@ -14,6 +15,8 @@ import { runNative } from "../lib/native.mjs";
 import { checkReadiness } from "../lib/readiness.mjs";
 import { recordedLaunch } from "../lib/recorded-launch.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
+import { refused } from "../lib/owed-answer.mjs";
+import { releaseSeat } from "../lib/seat-release.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
 import { upgradeSeat } from "../lib/seat-upgrade.mjs";
@@ -70,12 +73,16 @@ if (event === "spawn") {
     }
     console.log(JSON.stringify({ ...answer, warning: withCodexRules(answer) }));
   }
-} else if (event === "retire") {
+} else if (event === "retire" || event === "release") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
   const settings = JSON.parse(process.env.OATS_SETTINGS || "{}");
-  const answer = Object.hasOwn(settings, "permanent_run") || hasPermanentReceipt(receipt) || hasPermanentGrant(process.env.OATS_INSTANCE_HOME)
-    ? retirePermanentRun(process.env, receipt) : retireSeat(process.env);
+  const permanent = Object.hasOwn(settings, "permanent_run") || hasPermanentReceipt(receipt) || hasPermanentGrant(process.env.OATS_INSTANCE_HOME);
+  // A permanent agent keeps its address, and mail waits there for its next run: only its run ends, by the retire hook.
+  const answer = event === "retire" ? (permanent ? retirePermanentRun(process.env, receipt) : retireSeat(process.env))
+    : !permanent ? releaseSeat(process.env)
+    : process.env.OATS_RELEASE_CONDITION ? refused("unsupported", "it is a permanent agent: its address stays when its run ends, and mail waits there for the next one")
+    : { later: true };
   console.log(JSON.stringify(answer));
 } else if (event === "upgrade") {
   const { status, answer } = upgradeSeat(process.env);

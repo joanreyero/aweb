@@ -173,8 +173,9 @@ A self-contained package has an `oats.json`:
   they keep the default and say `default-app-not-asked`. A capability the
   **soul** names is not left out. An existing instance keeps what it was
   spawned with.
-- The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
-  ([The worktree event](#the-worktree-event),
+- The hooks are `spawn`, `launch`, `release`, `retire`, `worktree` and
+  `upgrade` ([The release hook](#the-release-hook),
+  [The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
   command string, or `{ command, required }`. `required: true` is valid **only
   on `spawn` and `worktree`**: a required spawn hook's failure fails the spawn
@@ -182,10 +183,10 @@ A self-contained package has an `oats.json`:
   instead of producing an instance whose capability never configured itself —
   an aweb identity that could not be minted leaves an agent believing it can be
   woken by mail. A required `worktree` hook's failure fails the spawn the same
-  way, or removes the tree `oats worktree add` made. `launch` and `retire` stay
+  way, or removes the tree `oats worktree add` made. `launch`, `release` and `retire` stay
   best-effort and only warn, so advisory work never becomes a spawn blocker.
   `upgrade` has its own adoption and failure protocol and cannot be required.
-  `launch` and `retire` cannot be
+  `launch`, `release` and `retire` cannot be
   required: they run outside a spawn transaction, so there is no moment to
   enforce them. A `soul-scaffold` hook is tolerated and ignored.
 - An **event this kernel does not run** (a newer kernel's) is accepted from
@@ -933,7 +934,7 @@ could not be undone, if anything. A retire hook whose cleanup did not finish
 (`meta.retired: false`) may return one too, for whoever retires: when it is
 all that is left, it is what the retire says. A **spawn or
 launch hook** may also return an `env` object for the launched process;
-returning `env` from a retire or [worktree](#the-worktree-event) hook is an
+returning `env` from a release, retire or [worktree](#the-worktree-event) hook is an
 explicit contract error.
 
 A **spawn or launch hook** may also answer `dialogClaims`: `"reported"` (this
@@ -1133,6 +1134,67 @@ hook running. A later retire takes the home's claim over, does not run again
 the hooks the claim records as finished
 ([one retire at a time](desktop-cli-api.md#retire-hooks-in-claim)), and runs
 the unfinished one again, possibly while the first run of it is still going.
+
+### The release hook
+
+What others reach an agent by, such as its mail address, must end before
+anything else of a retire: while it is there, somebody can still write to an
+agent that nobody runs. A capability that has such a thing declares a `release`
+hook beside its `retire` hook (feature `retire-release`).
+
+- **When.** A retire runs it right after it stopped the agent's session, before
+  it copies the work, runs a retire hook or removes anything. Hooks of several
+  capabilities run in the order of the retire hooks.
+- **It stands for the retire hook too.** It gets what the retire hook gets, and
+  answers as it does: `{"meta": {"retired": true}}`, or `{"retired": false,
+  "reason": …}` for a cleanup that did not finish. The retire hook of that
+  capability is then not run. A release that failed is a retire hook that failed:
+  the home is kept, and the next retire tries again.
+- **`{"later": true}`** leaves it all to the retire hook, in its place. A
+  capability says so for a home whose address outlives the retire.
+- **A `release` without a `retire` hook is not run.** A retire of `--self
+  --keep-dir` runs no release either, since it stops its own session last: its
+  retire hooks do it all. So does the retire of a home that was made before its
+  capability had the hook, and every retire of a kernel that does not know it.
+
+**From the release on the agent is gone for others, while its home is still
+here.** The retire writes that down before it runs the hook, beside the homes. A
+retire that is killed or refused after it leaves a home that `oats status` shows
+as one whose removal did not finish, with `aweb retire` to finish it. No start
+takes that home. The next retire goes on from there, and does not end again what
+has ended.
+
+**On a condition.** `oats retire --only-if-nothing-owed [--not <kind>]…` retires
+an agent only when nothing is owed by it. The kernel does not know what that is:
+the capability judges it, in its release hook. It runs twice, with
+`OATS_RELEASE_PHASE` and the condition in `OATS_RELEASE_CONDITION`:
+`{"onlyIfNothingOwed": true, "not": ["<kind>"]}`.
+
+| Phase | When | It must |
+|---|---|---|
+| `check` | while the agent runs, before anything is stopped | answer, and end nothing |
+| `end` | right after the stop | look again, and end the agent only when nothing is owed, with nothing between the two |
+
+It refuses with `{"refused": {"kind": "<kind>", "message": "<why>", "details":
+{…}}}`, and then it must have ended nothing. `kind` is `owed`, `not_known` (it
+could not tell) or `unsupported` (it can never tell, for this agent). `details`
+is in the retire's error. An `end` that has ended the agent says in
+`meta.lastLook` whether something came in the meantime: `{"made": true,
+"messages": [{conversationId, title, messageId, createdAt}]}`, or `{"made":
+false, "why": "<why>", "messages": []}`.
+
+An `end` that fails, or answers `{"retired": false}` with no `lastLook`, leaves
+open whether the agent has ended. The retire then stops there: no other hook
+runs, and the home keeps its mark. So the capability answers `refused` when it
+can tell for certain that nothing ended, whatever the cause. The next retire on
+the condition runs the `end` again. When that is refused, the agent runs again,
+with the children that the earlier retire stopped.
+
+What the retire answers for each is in
+[Retire only when nothing is owed](desktop-cli-api.md#retire-only-if-nothing-owed).
+Without a condition `OATS_RELEASE_CONDITION` is empty, and the hook runs once, as
+`end`. Both names are reserved, and an inherited value is dropped from every
+hook's environment.
 
 ### A declared name is the provider's
 
@@ -3321,8 +3383,8 @@ the feature.
 - **Hooks first.** The capabilities' spawn hooks (at a spawn) and launch
   hooks (at a start or a restart) run before `launch`, as before a tmux
   window, with `OATS_BACKEND`.
-- **Retire** records `stoppedAt`, calls `stop`, then runs the retire hooks
-  and removes the home. The retire hook is not handed the endpoint: a
+- **Retire** records `stoppedAt`, calls `stop`, then runs the release and
+  retire hooks and removes the home. The retire hook is not handed the endpoint: a
   provider that archives its session finds it by the home.
 - **A launch that fails** leaves the home as it was (stopped, or never
   launched; a spawn is rolled back). When its answer was lost, the kernel

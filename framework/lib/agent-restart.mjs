@@ -61,8 +61,9 @@ async function turnEnded(home, meta, { ran, waitMs, say, again, io }) {
  *  old program was asked to end, a refusal leaves the agent as it was.
  *  `trial`: the start is another launch, chosen in `start`, on trial (core.mjs tryInstanceLaunch, which watches
  *  the new program itself): { recipe: the launch that was checked, again: the command that a refusal names,
- *  running: whether the program ran when the change began, so that a stop since then wins here too }. */
-export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, trial = null, ...start } = {}) {
+ *  running: whether the program ran when the change began, so that a stop since then wins here too }.
+ *  `rested`: the caller stopped the agent itself, and it was at rest then (retire-start-again.mjs). */
+export async function restartAgent(home, { now = false, empty = false, waitMs = TURN_WAIT_MS, settleMs = SETTLE_MS, say, io, trial = null, rested = false, ...start } = {}) {
   let holds = false;
   try {
     const { meta, path } = identifiedHomeRecord(home, "nothing was stopped or started");
@@ -82,7 +83,7 @@ export async function restartAgent(home, { now = false, empty = false, waitMs = 
     const cut = before ? before.turn : false;
     // It gets a turn when it may have something to take up again: what this restart ended, or what ended before
     // it, in an agent that did not run. (An empty conversation begins with its task, always.)
-    const whole = ran && cut === false && doing(home, meta, Date.now()).waits === false;
+    const whole = rested || (ran && cut === false && doing(home, meta, Date.now()).waits === false);
     if (!empty && whole) how.noTurn = true;
     const restart = { wasRunning: running !== false, waitedMs, cut };
     // (The state is read again under the claim: a stop, or a start, that came since then wins.)

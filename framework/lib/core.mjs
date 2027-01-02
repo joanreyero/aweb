@@ -140,6 +140,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
+import { conditionFlags, conditionRefusal, lastLookIn, noRelease, releaseAnswer, releaseEnv, releasesOf } from "./retire-release.mjs";
 import { dropRemovalRecord, foldersThatStay, openFolders, readRemovalRecord, removeHome, writeRefused, writeRemovalRecord } from "./retire-removal.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
@@ -176,7 +177,7 @@ import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
-import { CLAIM_VERBS, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
+import { CLAIM_VERBS, RELEASED_SAID, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, releasedMarker, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
@@ -1595,7 +1596,7 @@ export function runLifecycleHooks(event, o) {
   if (!step.done) throw new Error(`runLifecycleHooks: a ${event} hook here runs only in an async spawn`);
   return step.value;
 }
-/** The hooks of `event` in capability order (reversed for retire), each answer taken by
+/** The hooks of `event` in capability order (reversed for release and retire), each answer taken by
  *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, except the spawn hook
  *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
  *  `receipts` (the spawn's): `{ commit(meta), onStart(group), survived() }`, the marker's writer for
@@ -1603,7 +1604,7 @@ export function runLifecycleHooks(event, o) {
  *  what is told when that group survived its ending. `retry`: a retire of a home whose cleanup did
  *  not finish before (pairHook). */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts, retry = false }) {
-  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
+  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {}, releases: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
   if (!soulDir && home) soulDir = instanceSoulDir(home);
@@ -1617,14 +1618,15 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
   const trusted = (resolved.capabilities || []).map((cap) => trustedCapability(home, cap, trust));
   const envDeclarations = new Map(trusted.map(({ cap }) => [cap.id, { names: new Set(cap.environment || []), namespaces: [...(cap.environmentNamespaces || [])] }]));
   const caps = [...trusted];
-  if (event === "retire") caps.reverse();
+  if (event === "retire" || event === "release") caps.reverse();
   for (const { cap, problem } of caps) {
-    for (const miss of cap.missingRequires || []) {
+    // (A release is one part of a retire, whose own hooks say these.)
+    if (event !== "release") for (const miss of cap.missingRequires || []) {
       results.warnings.push(`${cap.id}${cap.layer ? ` (${cap.layer})` : ""}: required command "${miss.command}" not on PATH — ${miss.why || "needed by this capability"}${miss.install ? ` (install: ${miss.install})` : ""}`);
     }
-    if (cap.executable && !cap.trust?.trusted) results.warnings.push(`${cap.id}: executable surface disabled — ${cap.trust?.reason || "not trusted"}`);
+    if (event !== "release" && cap.executable && !cap.trust?.trusted) results.warnings.push(`${cap.id}: executable surface disabled — ${cap.trust?.reason || "not trusted"}`);
     const cmd = cap.hooks?.[event];
-    if (!cmd) continue;
+    if (!cmd || (event === "release" && !cap.hooks.retire)) continue;
     // A hook that has ended already (`finished`: capability → the meta it answered, or undefined)
     // is not run: it is in the order, with that meta, as if this call had run it.
     if (finished?.has(cap.id)) {
@@ -1693,7 +1695,15 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
     // What whoever retires is told, when its unfinished cleanup is all that is left: in its own words.
-    if (event === "retire" && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
+    if ((event === "retire" || event === "release") && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
+    if (event === "release") {
+      results.releases[cap.id] = releaseAnswer(cap.id, o);
+      // It ended nothing, so nothing of it is done.
+      if (Object.keys(results.releases[cap.id]).length) {
+        if (o.warning) results.warnings.push(o.warning);
+        return undefined;
+      }
+    }
     if (o.brief) results.briefs.push(`- ${o.brief}`);
     if (o.warning) results.warnings.push(o.warning);
     if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
@@ -11802,6 +11812,11 @@ export function claimHomeFor(verb, name, home, { waitMs = 0, [READ_CLAIM_WHEN_UN
     // What this verb does may be the retire hooks' to undo: a retire whose removal failed no longer
     // says that they are done (lib/retire-removal.mjs).
     if (verb !== "retire" && verb !== "stop") {
+      // One whose agent is gone for others is not taken again: nobody could send to it.
+      if (releasedMarker(home)) {
+        releaseClaim(lock, me);
+        throw oatsError("E_INSTANCE_RETIRING", `${name}: ${RELEASED_SAID}; ${CLAIM_NOTHING[verb]}. Run \`${clientCommand()} retire ${name}\` to finish it`);
+      }
       try { dropRemovalRecord(home); } catch (e) { releaseClaim(lock, me); throw claimUnavailable(lock, e); }
     }
     return { lock, me, tookOver };
@@ -12276,6 +12291,50 @@ function retireSteps(root, name, o, found, at) {
       throw authorityMismatch(`cannot quiesce ${name}: mutable instance metadata disagrees with independent runtime endpoint authority`, meta, runtimeAuthority);
     }
   }
+  // The hooks of this home, for its release and its retire: those it recorded at spawn. A home an earlier
+  // kernel spawned without them needs explicit --force (retireCleanupAdmission); a captured home cannot run
+  // its hooks. Neither path infers cleanup from missing data.
+  const resolved = hookRepo && !isCapturedHome(meta) ? { ...resolvedFromHome(found.home, meta), capabilities: hooksKnown ? meta.capabilityRuntime : [] } : null;
+  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
+  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
+  // The hooks that end are recorded in this retire's claim as they end, after those a gone
+  // retire it took over from had recorded: a retire that takes this one's claim over does not
+  // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
+  // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
+  // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
+  const claim = o[RETIRE_CLAIM];
+  const finished = new Map(!resolved ? [] : [readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
+  const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
+  const recordEnded = () => {
+    if (!claim?.me || !incarnation) return;
+    try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
+  };
+  const hooksDone = () => ended.filter((hook) => hookCleanupComplete(hook.meta));
+  // The soul this home was spawned from, as recorded (a workspace home records its
+  // per-commit directory; agents/<name>/soul may since point elsewhere) — the same
+  // value spawn's hook saw.
+  const runHooks = (event, more) => runLifecycleHooks(event, {
+    home: found.home, instance: name, agentName: found.agent.name,
+    soulDir: instanceSoulDir(found.home, meta) || found.agent._soulDir || join(found.agent._dir, "soul"),
+    ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
+    contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
+    finished, retry: !!quarantine, ...more,
+  });
+  // A hook's warnings are events as soon as it ran, whatever the retire does next (a refusal, a quarantine),
+  // so an action a hook names outlives the answer (#1749). Recorded as given, in the workspace log only.
+  const recordWarnings = (results) => { for (const message of results.warnings) appendEvent(found.home, { kind: RETIRE_HOOK_WARNING_KIND, data: { message } }, { workspaceOnly: true }); };
+  // What others reach the agent by ends right after its session stopped (lib/retire-release.mjs). An instance
+  // that retires itself and keeps its home is stopped last, and has no such moment.
+  const releases = self || !resolved ? [] : releasesOf(resolved.capabilities).filter((cap) => !finished.has(cap.id));
+  const condition = o.onlyIfNothingOwed;
+  // Whether the agent is gone for others, or may be: an earlier retire can have been cut short in its release.
+  let gone = releasedMarker(found.home) !== undefined;
+  // The condition is asked before anything is stopped; of one that may be gone already, by the release alone.
+  if (condition) {
+    const refusal = !releasesOf(resolved?.capabilities).length ? noRelease(name, `${nothingYet()}.`)
+      : gone || !releases.length ? null : conditionRefusal(name, runHooks("release", { extraEnv: releaseEnv("check", condition) }), `${nothingYet()}.`);
+    if (refusal) throw refusal;
+  }
   // The plan's promise about recorded children (`o.children`, computed the way
   // the plan computes them): stopped first and kept, after every refusal above
   // that changes nothing and before this instance is quiesced. One still running,
@@ -12292,10 +12351,12 @@ function retireSteps(root, name, o, found, at) {
     : "this retire stopped no session";
   // What a refusal before the hooks tells the operator about the retire so far.
   const soFar = (kept) => `${name} is not retired and ${kept}; ${sessionSaid()}`;
-  const beforeHooks = () => `No retire hook has run and nothing was deleted: ${soFar("its home and work are kept")}`;
+  // Once the agent is gone for others, nothing but a next retire goes on from here, and no start does.
+  const goneSaid = () => gone ? `Its address has ended, or may have, so it cannot be started: retire it again to finish (\`${clientCommand()} retire ${name}${conditionFlags(condition)}\`). ` : "";
+  const beforeHooks = () => `${gone ? `${goneSaid()}Nothing` : "No retire hook has run and nothing"} was deleted: ${soFar("its home and work are kept")}`;
   // What a refusal after the hooks tells the operator about the retire so far.
   const hooksSaid = () => at.hooksStarted ? "The retire hooks have run" : "No retire hook was run";
-  const afterHooks = () => `${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
+  const afterHooks = () => `${goneSaid()}${hooksSaid()}; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
   at.phase = "before-hooks";
   at.said = beforeHooks;
   let childrenStopped;
@@ -12412,6 +12473,27 @@ function retireSteps(root, name, o, found, at) {
     }
     ownSession = "stopped";
   }
+  // The release, with nothing between the stop and it: until it ends, somebody can still send to an agent that
+  // nobody runs. Its mark is written first, so that a retire that is cut short in it is found again.
+  let released = null;
+  if (releases.length) {
+    const mark = () => { if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: true, stopped: condition?.stopped?.() }); } catch { /* as a claim's: the hook is run again */ } };
+    const before = ended.length;
+    at.phase = "after-hooks";
+    at.hooksStarted = gone = true;
+    mark();
+    const results = runHooks("release", { extraEnv: releaseEnv("end", condition), onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); mark(); } });
+    recordWarnings(results);
+    if (ended.length === before && !results.failures.length) {
+      // Nothing was ended: the home is a stopped agent's again.
+      dropRemovalRecord(found.home);
+      gone = false;
+    } else released = results;
+    const refusal = condition && conditionRefusal(name, results, gone ? `${beforeHooks()}.` : `Its address was not ended and nothing was removed; ${sessionSaid()}.`);
+    if (refusal) throw refusal;
+    // What the release ended, or could not, is not the retire hook's any more.
+    if (released) for (const { id } of releases) if (!Object.keys(released.releases[id] ?? {}).length) finished.set(id, released.meta[id]);
+  }
   // Its bytes are read before the pre-hook recovery when it has something to preserve, which the
   // first inspection, of the same work before the stop, foretells.
   const stableObservation = inspect(beforeHooks(), initialObservation.classes.length > 0 && initialObservation.workProvable);
@@ -12429,7 +12511,7 @@ function retireSteps(root, name, o, found, at) {
   if (stableObservation.classes.length && stableObservation.workProvable) {
     try { inspectedWorkBytes(stableObservation); }
     catch (e) {
-      throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
+      throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `${goneSaid()}No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
     }
   }
   refuseWhatStays(stableObservation, beforeHooks());
@@ -12442,7 +12524,7 @@ function retireSteps(root, name, o, found, at) {
     // Whatever fails here, not only a copy that could not be verified, says the same.
     try { preHookRecovery = writeRetirementRecovery(stableObservation, workMeta, name, "before-hooks"); }
     catch (e) {
-      throw statedFailure(e, "E_LIFECYCLE_FAILED", `No retire hook has run, no recovery was written and nothing was deleted: ${soFar("its home and work are kept")}`);
+      throw statedFailure(e, "E_LIFECYCLE_FAILED", `${gone ? `${goneSaid()}No` : "No retire hook has run, no"} recovery was written and nothing was deleted: ${soFar("its home and work are kept")}`);
     }
     at.recoveryPath = preHookRecovery.receipt.path;
   }
@@ -12452,47 +12534,17 @@ function retireSteps(root, name, o, found, at) {
   // e.g. aweb signing keys) is removed. The knowledge integration harvests notes/ here;
   // the kernel itself is memory-agnostic.
   let hookResults;
-  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
-  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
-  let hooksDone = [];
-  if (hookRepo && !isCapturedHome(meta)) {
-    // The hooks this home recorded at spawn. A home an earlier kernel spawned
-    // without them needs explicit --force (retireCleanupAdmission); a captured
-    // home cannot run its hooks. Neither path infers cleanup from missing data.
-    const resolved = { ...resolvedFromHome(found.home, meta), capabilities: hooksKnown ? meta.capabilityRuntime : [] };
-    // The soul this home was spawned from, as recorded (a workspace home records its
-    // per-commit directory; agents/<name>/soul may since point elsewhere) — the same
-    // value spawn's hook saw.
+  if (resolved) {
     // From the call on the hooks count as run: one that fails part-way has started some.
     at.phase = "after-hooks";
     at.hooksStarted = true;
-    at.said = () => `The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
-    // The hooks that end are recorded in this retire's claim as they end, after those a gone
-    // retire it took over from had recorded: a retire that takes this one's claim over does not
-    // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
-    // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
-    // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
-    const claim = o[RETIRE_CLAIM];
-    const finished = new Map([readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
-    const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
-    const recordEnded = () => {
-      if (!claim?.me || !incarnation) return;
-      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
-    };
+    at.said = () => `${goneSaid()}The retire hooks were started and may not all have run; the home, its work and the pre-hook recovery (if any) are kept; ${sessionSaid()}`;
     if (ended.length) recordEnded();
-    hookResults = runLifecycleHooks("retire", {
-      home: found.home, instance: name, agentName: found.agent.name,
-      soulDir: instanceSoulDir(found.home, meta) || found.agent._soulDir || join(found.agent._dir, "soul"),
-      ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
-      contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
-      finished, onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); },
-      retry: !!quarantine,
-    });
-    hooksDone = ended.filter((hook) => hookCleanupComplete(hook.meta));
-    // The hooks ran: their warnings are events now, whatever the retire does
-    // next (a refusal, a quarantine), so an action a hook names outlives the
-    // answer (#1749). Recorded as given, in the workspace log only.
-    for (const message of hookResults.warnings || []) appendEvent(found.home, { kind: RETIRE_HOOK_WARNING_KIND, data: { message } }, { workspaceOnly: true });
+    hookResults = runHooks("retire", { onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); } });
+    recordWarnings(hookResults);
+    // What the release said is the retire's answer too.
+    if (released) for (const key of ["warnings", "failures"]) hookResults[key].unshift(...released[key]);
+    if (released) hookResults.refusals = { ...released.refusals, ...hookResults.refusals };
   }
   at.phase = "after-hooks";
   at.said = afterHooks;
@@ -13034,7 +13086,7 @@ function retireSteps(root, name, o, found, at) {
     at.lead = () => `${name}: the directory at ${found.home} could not be removed`;
     // From here on a next retire finds a home whose hooks may be done and what they read may be gone:
     // it is told which are done. A record that cannot be written leaves them to be run again.
-    if (incarnation) try { writeRemovalRecord(found.home, hooksDone, incarnation); } catch { /* see above */ }
+    if (incarnation) try { writeRemovalRecord(found.home, hooksDone(), incarnation, { released: gone }); } catch { /* see above */ }
     openFolders([{ path: found.home }]);
     removeHome(found.home);
     at.lead = () => `${name}: its home was removed, and a file the retire leaves beside it could not be`;
@@ -13052,9 +13104,11 @@ function retireSteps(root, name, o, found, at) {
     rmSync(retireRetryPath(found.home), { force: true });
     at.lead = null;
   }
+  // A home that is kept, and whose cleanup finished, waits for no retire.
+  else if (gone && !stillIncomplete) try { dropRemovalRecord(found.home); } catch { /* it reads as one to retire again, which ends the same */ }
 
   const [refusal] = Object.entries(hookResults?.refusals || {}).filter(([capId]) => hookResults.meta[capId] && !hookCleanupComplete(hookResults.meta[capId])).map(([, said]) => said);
-  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
+  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, lastLook: lastLookIn(hookResults?.meta), warnings: (() => {
     const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);
